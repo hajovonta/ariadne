@@ -192,6 +192,61 @@
       (is-false (find "dave" results :key #'car :test #'equal)))))
 
 ;; =============================================================================
+;; Correlated [NOT] EXISTS (SPARQL algebra): outer bindings are substituted
+;; into the whole inner pattern, including FILTER, OPTIONAL-filter and BIND
+;; expressions (SPARQL 1.1 §18.6 "substitute").
+;; =============================================================================
+
+(defun correlated-exists-graph ()
+  "a p x, b q x, c p y: only a's object also appears as an object of q."
+  (let ((g (make-graph)))
+    (add-triple g "a" "p" "x")
+    (add-triple g "b" "q" "x")
+    (add-triple g "c" "p" "y")
+    g))
+
+(test exists-outer-var-in-inner-filter
+  "FILTER EXISTS sees an outer variable used only in an inner FILTER"
+  (let ((g (correlated-exists-graph)))
+    (is-true (sparql-via-algebra
+              g "ASK { ?s <p> ?o . FILTER EXISTS { ?t <q> ?u . FILTER(?u = ?o) } }"))
+    (is (equal '(("a"))
+               (sparql-via-algebra
+                g "SELECT ?s WHERE { ?s <p> ?o . FILTER EXISTS { ?t <q> ?u . FILTER(?u = ?o) } }")))))
+
+(test not-exists-outer-var-in-inner-filter
+  "FILTER NOT EXISTS sees an outer variable used only in an inner FILTER"
+  (let ((g (correlated-exists-graph)))
+    (is (equal '(("c"))
+               (sparql-via-algebra
+                g "SELECT ?s WHERE { ?s <p> ?o . FILTER NOT EXISTS { ?t <q> ?u . FILTER(?u = ?o) } }")))
+    (is-false (sparql-via-algebra
+               g "ASK { <a> <p> ?o . FILTER NOT EXISTS { ?t <q> ?u . FILTER(?u = ?o) } }"))))
+
+(test exists-outer-var-in-inner-optional-filter
+  "FILTER EXISTS sees an outer variable used in the filter of an inner OPTIONAL"
+  (let ((g (correlated-exists-graph)))
+    (is (equal '(("a"))
+               (sparql-via-algebra
+                g "SELECT ?s WHERE { ?s <p> ?o .
+                     FILTER EXISTS { ?t <q> ?u OPTIONAL { ?t <q> ?w FILTER(?w = ?o) } FILTER(?w = ?u) } }")))))
+
+(test exists-outer-var-in-inner-bind
+  "FILTER EXISTS sees an outer variable used in an inner BIND expression"
+  (let ((g (correlated-exists-graph)))
+    (is (equal '(("a"))
+               (sparql-via-algebra
+                g "SELECT ?s WHERE { ?s <p> ?o .
+                     FILTER EXISTS { ?t <q> ?u BIND(?o AS ?o2) FILTER(?u = ?o2) } }")))))
+
+(test exists-outer-var-in-inner-triple-pattern
+  "FILTER EXISTS sees an outer variable used in an inner triple pattern"
+  (let ((g (correlated-exists-graph)))
+    (is (equal '(("a"))
+               (sparql-via-algebra
+                g "SELECT ?s WHERE { ?s <p> ?o . FILTER EXISTS { ?t <q> ?o } }")))))
+
+;; =============================================================================
 ;; CONSTRUCT
 ;; =============================================================================
 

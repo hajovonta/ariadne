@@ -88,3 +88,69 @@
     (add-triple g "alice" "knows" "dave")
     (let ((results (sparql-via-algebra g "SELECT ?who WHERE { <alice> <knows> ?who } LIMIT 2")))
       (is (= 2 (length results))))))
+
+;; =============================================================================
+;; String literal escapes (ECHAR [159], UCHAR [26])
+;; Lisp string escaping doubles every backslash: the Lisp text "\"a\\\\b\""
+;; is the SPARQL text "a\\b", whose value is a\b.
+;; =============================================================================
+
+(defun sparql-literal-via-bind (literal-text)
+  "Evaluate the SPARQL literal LITERAL-TEXT via BIND; return the literal."
+  (first (first (sparql-via-algebra
+                 (make-graph)
+                 (format nil "SELECT ?x WHERE { BIND(~A AS ?x) }" literal-text)))))
+
+(test sparql-string-escaped-backslash
+  "\\\\ in a string literal is one backslash"
+  (let ((v (sparql-literal-via-bind "\"a\\\\b\"")))
+    (is (equal "a\\b" (rdf-literal-value v)))
+    (is (= 3 (length (rdf-literal-value v))))))
+
+(test sparql-string-escaped-quotes
+  "\\\" and \\' in a string literal are quote characters; an escaped quote does not end the literal"
+  (is (equal "say \"hi\"" (rdf-literal-value (sparql-literal-via-bind "\"say \\\"hi\\\"\""))))
+  (is (equal "it's" (rdf-literal-value (sparql-literal-via-bind "\"it\\'s\""))))
+  (let ((v (sparql-literal-via-bind "\"a\\\"b\"@en")))
+    (is (equal "a\"b" (rdf-literal-value v)))
+    (is (equal "en" (rdf-literal-language v)))))
+
+(test sparql-string-escaped-control-chars
+  "\\t \\n \\r \\b \\f in a string literal are control characters"
+  (is (equal (format nil "a~Cb~Cc~Cd~Ce~Cf" #\Tab #\Newline #\Return #\Backspace #\Page)
+             (rdf-literal-value (sparql-literal-via-bind "\"a\\tb\\nc\\rd\\be\\ff\"")))))
+
+(test sparql-string-unicode-escapes
+  "\\uXXXX and \\UXXXXXXXX in a string literal are code points"
+  (is (equal (coerce (list #\A (code-char #xE9) (code-char #x1F600)) 'string)
+             (rdf-literal-value (sparql-literal-via-bind "\"\\u0041\\u00E9\\U0001F600\"")))))
+
+(test sparql-string-escapes-in-typed-literal
+  "Escapes are decoded in typed literals too"
+  (is (equal "a\\b"
+             (rdf-literal-value
+              (sparql-literal-via-bind "\"a\\\\b\"^^<http://www.w3.org/2001/XMLSchema#string>")))))
+
+(test sparql-string-invalid-escape-rejected
+  "A backslash followed by anything but an ECHAR/UCHAR letter is a syntax error"
+  (dolist (c '(#\s #\d #\w #\x #\a #\.))
+    (signals error (sparql-literal-via-bind (format nil "\"\\~C\"" c)))))
+
+(test sparql-string-escaped-backslash-in-regex
+  "The SPARQL text \"^\\\\s*[(]\" gives the regex ^\\s*[(] (whitespace class)"
+  (let ((g (make-graph)))
+    (add-triple g "f" "text" (intern-literal "  (defun f () 1)" +xsd-string+))
+    (add-triple g "g" "text" (intern-literal "x(defun g () 2)" +xsd-string+))
+    (is (equal '(("f"))
+               (sparql-via-algebra
+                g "SELECT ?s WHERE { ?s <text> ?t . FILTER(REGEX(STR(?t), \"^\\\\s*[(]\")) }")))))
+
+(test sparql-string-escaped-backslash-matches-stored-literal
+  "A literal with an escaped backslash matches the stored value in a triple pattern and in FILTER"
+  (let ((g (make-graph)))
+    (add-triple g "f" "path" (intern-literal "C:\\dir" +xsd-string+))
+    (is (equal '(("f"))
+               (sparql-via-algebra g "SELECT ?s WHERE { ?s <path> \"C:\\\\dir\" }")))
+    (is (equal '(("f"))
+               (sparql-via-algebra
+                g "SELECT ?s WHERE { ?s <path> ?v . FILTER(?v = \"C:\\\\dir\") }")))))
