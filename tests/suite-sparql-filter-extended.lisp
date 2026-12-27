@@ -29,6 +29,31 @@
     (let ((results (sparql-via-algebra g "SELECT ?s WHERE { ?s <http://ex.org/p> ?o . FILTER (bound(?o)) }")))
       (is (= 1 (length results))))))
 
+(defun bound-optional-graph ()
+  "a and c both have p; only a also has r."
+  (let ((g (make-graph :name "filt-bound-opt")))
+    (add-triple g "a" "p" "x")
+    (add-triple g "a" "r" "z")
+    (add-triple g "c" "p" "y")
+    g))
+
+(test filter-bound-after-optional
+  "bound() is false for a variable an OPTIONAL left unbound"
+  (is (equal '(("a"))
+             (sparql-via-algebra (bound-optional-graph)
+                                 "SELECT ?s WHERE { ?s <p> ?o OPTIONAL { ?s <r> ?w } FILTER(BOUND(?w)) }"))))
+
+(test filter-not-bound-after-optional
+  "!bound() after OPTIONAL selects solutions without the optional part"
+  (is (equal '(("c"))
+             (sparql-via-algebra (bound-optional-graph)
+                                 "SELECT ?s WHERE { ?s <p> ?o OPTIONAL { ?s <r> ?w } FILTER(!BOUND(?w)) }"))))
+
+(test filter-bound-never-mentioned-variable
+  "bound() is false for a variable that appears nowhere else in the query"
+  (is (null (sparql-via-algebra (bound-optional-graph)
+                                "SELECT ?s WHERE { ?s <p> ?o FILTER(BOUND(?nope)) }"))))
+
 (test filter-is-literal
   "FILTER with isLiteral() function"
   (let ((g (make-graph :name "filt-islit")))

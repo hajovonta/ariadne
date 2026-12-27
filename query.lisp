@@ -336,7 +336,9 @@
            ((eq op 'not) (not (first args)))
            ((eq op 'and) (and (first args) (second args)))
            ((eq op 'or) (or (first args) (second args)))
-           ((sym-name-equal op "BOUND") (not (null (first args))))
+           ;; An unbound variable reaches here unsubstituted, as its ?symbol.
+           ((sym-name-equal op "BOUND")
+            (let ((a (first args))) (not (or (null a) (variable-p a)))))
            ((sym-name-equal op "ISNUMERIC") (numberp (lit-val (first args))))
            ((sym-name-equal op "ISLITERAL")
             (or (rdf-literal-p (first args))
