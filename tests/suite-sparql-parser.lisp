@@ -154,3 +154,44 @@
     (is (equal '(("f"))
                (sparql-via-algebra
                 g "SELECT ?s WHERE { ?s <path> ?v . FILTER(?v = \"C:\\\\dir\") }")))))
+
+;; =============================================================================
+;; String literal quoting forms: '...', "...", '''...''', """..."""
+;; =============================================================================
+
+(test sparql-string-single-quoted
+  "'...' is a string literal, with escapes, language tags and datatypes"
+  (let ((v (sparql-literal-via-bind "'a\\\\b'")))
+    (is (equal "a\\b" (rdf-literal-value v)))
+    (is (equal +xsd-string+ (rdf-literal-datatype v))))
+  (is (equal "it's" (rdf-literal-value (sparql-literal-via-bind "'it\\'s'"))))
+  (is (equal "a\"b" (rdf-literal-value (sparql-literal-via-bind "'a\"b'"))))
+  (is (equal "fr" (rdf-literal-language (sparql-literal-via-bind "'chat'@fr"))))
+  (is (eql 7 (rdf-literal-value
+              (sparql-literal-via-bind "'7'^^<http://www.w3.org/2001/XMLSchema#integer>"))))
+  (is (equal "" (rdf-literal-value (sparql-literal-via-bind "''")))))
+
+(test sparql-string-triple-quoted
+  "\"\"\"...\"\"\" and '''...''' are string literals that may contain quotes and newlines"
+  (is (equal "hello" (rdf-literal-value (sparql-literal-via-bind "\"\"\"hello\"\"\""))))
+  (is (equal "a\\b" (rdf-literal-value (sparql-literal-via-bind "\"\"\"a\\\\b\"\"\""))))
+  (is (equal "say \"hi\" and \"\"ok\"\" now"
+             (rdf-literal-value
+              (sparql-literal-via-bind "\"\"\"say \"hi\" and \"\"ok\"\" now\"\"\""))))
+  (is (equal "it's ''fine'' ok"
+             (rdf-literal-value (sparql-literal-via-bind "'''it's ''fine'' ok'''"))))
+  (is (equal (format nil "line1~%line2")
+             (rdf-literal-value (sparql-literal-via-bind (format nil "'''line1~%line2'''")))))
+  (is (equal "en" (rdf-literal-language (sparql-literal-via-bind "\"\"\"hi\"\"\"@en"))))
+  (is (eql 7 (rdf-literal-value
+              (sparql-literal-via-bind "\"\"\"7\"\"\"^^<http://www.w3.org/2001/XMLSchema#integer>")))))
+
+(test sparql-string-quoting-forms-match-stored-literal
+  "Every quoting form matches the same stored literal in a triple pattern and in FILTER"
+  (let ((g (make-graph)))
+    (add-triple g "s" "p" (intern-literal "it's" +xsd-string+))
+    (dolist (lit '("\"it's\"" "'it\\'s'" "\"\"\"it's\"\"\"" "'''it's'''"))
+      (is (equal '(("s")) (sparql-via-algebra g (format nil "SELECT ?s WHERE { ?s <p> ~A }" lit)))
+          "triple pattern with ~A" lit)
+      (is (equal '(("s")) (sparql-via-algebra g (format nil "SELECT ?s WHERE { ?s <p> ?o FILTER(?o = ~A) }" lit)))
+          "FILTER with ~A" lit))))

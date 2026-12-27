@@ -307,16 +307,30 @@ than ECHAR/UCHAR ([159]/[26]), and reject \\u/\\U surrogate codepoints."
               (t (incf i 2))))
           (incf i)))))
 
-(defun sparql-string-token-end (tok quote-char start)
-  "Find the index in TOK of the closing QUOTE-CHAR, scanning from START
-(just past the opening quote) and skipping escaped characters."
-  (let ((i start) (len (length tok)))
+(defun sparql-string-token-p (tok)
+  "True if TOK is a string literal token: '...', \"...\", '''...''' or
+\"\"\"...\"\"\", optionally followed by @lang or ^^type."
+  (and (stringp tok) (> (length tok) 1)
+       (member (char tok 0) '(#\" #\'))))
+
+(defun split-sparql-string-token (tok)
+  "Split a string literal token into its raw (still escaped) content and
+the suffix after the closing quote (\"\", \"@lang\" or \"^^type\")."
+  (let* ((q (char tok 0))
+         (len (length tok))
+         (long (and (>= len 6) (char= q (char tok 1)) (char= q (char tok 2))))
+         (start (if long 3 1))
+         (i start))
     (loop while (< i len) do
       (cond
         ((char= (char tok i) #\\) (incf i 2))
-        ((char= (char tok i) quote-char) (return-from sparql-string-token-end i))
+        ((and (char= (char tok i) q)
+              (or (not long)
+                  (and (<= (+ i 3) len) (char= q (char tok (+ i 1))) (char= q (char tok (+ i 2))))))
+         (return-from split-sparql-string-token
+           (values (subseq tok start i) (subseq tok (+ i (if long 3 1))))))
         (t (incf i))))
-    nil))
+    (error "SPARQL: unterminated string literal ~A" tok)))
 
 (defun unescape-sparql-string (s)
   "Unescape the content of a SPARQL string literal per ECHAR/UCHAR
@@ -1505,8 +1519,8 @@ than ECHAR/UCHAR ([159]/[26]), and reject \\u/\\U surrogate codepoints."
        ;; Empty blank node []
        ((string= term "[]")
         (intern (format nil "?_ANON~A" (incf *sparql-anon-counter*))))
-       ;; Quoted string literal
-       ((and (> (length term) 1) (char= #\" (char term 0)))
+       ;; Quoted string literal ("...", '...', """...""", '''...''')
+       ((sparql-string-token-p term)
         (resolve-sparql-token term prefixes))
        ;; Prefixed name (contains : but not ://)
        ((and (position #\: term) (not (search "://" term)))
@@ -1710,12 +1724,11 @@ than ECHAR/UCHAR ([159]/[26]), and reject \\u/\\U surrogate codepoints."
   (cond
     ((and (> (length tok) 1) (char= #\< (char tok 0)) (char= #\> (char tok (1- (length tok)))))
      (subseq tok 1 (1- (length tok))))
-    ((and (> (length tok) 1) (char= #\" (char tok 0)))
-     (let* ((end (sparql-string-token-end tok #\" 1))
-            (str (unescape-sparql-string (subseq tok 1 end)))
-            (rest (when end (subseq tok (1+ end)))))
+    ((sparql-string-token-p tok)
+     (multiple-value-bind (raw rest) (split-sparql-string-token tok)
+       (let ((str (unescape-sparql-string raw)))
        (cond
-         ((and rest (>= (length rest) 2) (string= "^^" (subseq rest 0 2)))
+         ((and (>= (length rest) 2) (string= "^^" (subseq rest 0 2)))
           (let* ((type-tok (subseq rest 2))
                  (type-uri (if (and (> (length type-tok) 0) (char= #\< (char type-tok 0)))
                                (subseq type-tok 1 (1- (length type-tok)))
@@ -1725,9 +1738,9 @@ than ECHAR/UCHAR ([159]/[26]), and reject \\u/\\U surrogate codepoints."
                                       (base (when prefix (gethash prefix prefixes))))
                                  (if base (concatenate 'string base local) type-tok)))))
             (convert-typed-literal str type-uri)))
-         ((and rest (> (length rest) 0) (char= #\@ (char rest 0)))
+         ((and (> (length rest) 0) (char= #\@ (char rest 0)))
           (intern-literal str +rdf-langstring+ (string-downcase (subseq rest 1))))
-         (t (intern-literal str +xsd-string+)))))
+         (t (intern-literal str +xsd-string+))))))
     ((position #\: tok)
      (let* ((colon (position #\: tok))
             (prefix (subseq tok 0 (1+ colon)))

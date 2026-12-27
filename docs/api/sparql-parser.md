@@ -41,4 +41,4 @@ Parse a SPARQL query string, translate it to the internal DSL, and execute it. S
 
 ### String literals
 
-Escapes in `"..."` literals are decoded as the SPARQL grammar defines them (ECHAR and UCHAR): `\t \n \r \b \f \" \' \\` and `\uXXXX` / `\UXXXXXXXX`. Any other backslash escape is a syntax error. To pass a regex class such as `\s` to `REGEX`, double the backslash in the SPARQL text, `"^\\s*"`. In a Lisp string that is `"\"^\\\\s*\""`.
+All four SPARQL quoting forms are supported: `"..."`, `'...'`, `"""..."""` and `'''...'''`. The long forms can contain newlines and quotes. Escapes are decoded as the SPARQL grammar defines them (ECHAR and UCHAR): `\t \n \r \b \f \" \' \\` and `\uXXXX` / `\UXXXXXXXX`. Any other backslash escape is a syntax error. To pass a regex class such as `\s` to `REGEX`, double the backslash in the SPARQL text, `"^\\s*"`. In a Lisp string that is `"\"^\\\\s*\""`.
