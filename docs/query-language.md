@@ -976,7 +976,7 @@ Supported constraint types:
 - **Logical**: `sh:not`, `sh:and`, `sh:or`, `sh:xone`
 - **Shape-based**: `sh:node`, `sh:property`, `sh:qualifiedValueShape`
 - **Other**: `sh:in`, `sh:hasValue`, `sh:closed`, `sh:ignoredProperties`, `sh:languageIn`, `sh:uniqueLang`
-- **SPARQL-based**: `sh:sparql` with SELECT and ASK validators, custom `sh:ConstraintComponent` with parameter binding per spec B.3.4.2
+- **SPARQL-based**: `sh:sparql` constraints (`sh:select`), custom `sh:ConstraintComponent` with SELECT or ASK validators and parameter binding per spec B.3.4.2. An `sh:sparql` node with only `sh:ask` is ignored (see `docs/api/shacl.md`)
 
 ---
 

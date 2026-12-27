@@ -24,6 +24,18 @@ Validate graph G against all SHACL shapes defined within it. Shapes and data can
 
 **Value types:** Numbers, strings, booleans, language-tagged strings, `xsd:dateTime` (via local-time), `xsd:byte`/`short`/`int` range validation
 
+### SPARQL-based Constraints (SHACL-SPARQL)
+
+**`sh:sparql`:** each constraint runs its `sh:select` query once per focus node. Every result row is a violation, with the columns `$this ?path ?value`.
+
+**Custom constraint components:** `sh:ConstraintComponent` with `sh:parameter`, and `sh:validator`, `sh:nodeValidator` or `sh:propertyValidator` using `sh:select` or `sh:ask`.
+
+**Pre-bound variables:** `$this`, `$PATH`, `$shapesGraph` and `$currentShape` are replaced in the query text before it runs. For `$this`, a node stored as an `rdf-literal` becomes a literal. Any other node (a plain string) becomes an IRI, `<...>`, whatever its spelling. For example, `urn:x:y`, `mailto:a@b` and `_:b1` all become IRIs.
+
+**Rejected queries:** `MINUS`, `VALUES`, `SERVICE`, SPARQL Update keywords, and `BIND(... AS $this)` (or `?this`, `$PATH`, `$shapesGraph`, `$currentShape`) signal an error.
+
+**`sh:ask` on `sh:sparql` is not a constraint.** SHACL defines SPARQL-based constraints by `sh:select` only. `sh:ask` belongs to validators of constraint components. An `sh:sparql` node that has `sh:ask` but no `sh:select` is ignored, so it never reports a violation, and Ariadne does not warn about it. To use an ASK query, define a constraint component with an `sh:ask` validator.
+
 ### Example
 
 ```lisp
