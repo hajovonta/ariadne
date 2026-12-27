@@ -261,3 +261,42 @@ ex:shape a sh:NodeShape ;
   sh:targetSubjectsOf ex:p ;
   sh:sparql [ sh:message \"always fails\" ; sh:ask \"ASK { FILTER(false) }\" ] .")
     (is-true (getf (shacl-validate g) :conforms))))
+
+;;; ==========================================================================
+;;; Regression: forbidden-keyword scan must not match inside string literals,
+;;; IRIs or comments (2026-12-27 form-graph trial, REPORT.md bug 2).
+;;; ==========================================================================
+
+(test shacl-sparql-forbidden-keyword-in-string-literal-allowed
+  "A string literal that happens to contain a forbidden-keyword spelling
+(e.g. \"LOAD\") is not mistaken for the LOAD update operation"
+  (let ((g (make-graph :name "shsp-kw-literal")))
+    (add-triple g (ex "fn") (ex "name") "LOAD")
+    (shacl-sparql-shapes g "
+ex:shape a sh:NodeShape ;
+  sh:targetObjectsOf ex:name ;
+  sh:sparql [ sh:message \"tagged\" ; sh:select \"\"\"
+    SELECT $this ?path ?value WHERE { ?value <http://example.org/name> $this . FILTER($this = \"LOAD\") }\"\"\" ] .")
+    (is-false (getf (shacl-validate g) :conforms))))
+
+(test shacl-sparql-forbidden-keyword-in-iri-allowed
+  "A forbidden-keyword spelling inside an IRI is not mistaken for a SPARQL
+update operation"
+  (let ((g (make-graph :name "shsp-kw-iri")))
+    (add-triple g (ex "n") (ex "p") (ex "o"))
+    (shacl-sparql-shapes g "
+ex:shape a sh:NodeShape ;
+  sh:targetSubjectsOf ex:p ;
+  sh:sparql [ sh:message \"ok\" ; sh:select \"SELECT $this ?path ?value WHERE { $this <http://example.org/load> ?v . BIND($this AS ?value) }\" ] .")
+    (is-true (getf (shacl-validate g) :conforms))))
+
+(test shacl-sparql-forbidden-keyword-still-rejected-as-update
+  "A real LOAD operation in the query text (not inside a literal/IRI) is
+still rejected"
+  (let ((g (make-graph :name "shsp-kw-real")))
+    (add-triple g (ex "n") (ex "p") (ex "o"))
+    (shacl-sparql-shapes g "
+ex:shape a sh:NodeShape ;
+  sh:targetSubjectsOf ex:p ;
+  sh:sparql [ sh:message \"bad\" ; sh:select \"SELECT $this ?path ?value WHERE { $this ?value ?o } ; LOAD <http://example.org/g>\" ] .")
+    (signals error (shacl-validate g))))

@@ -498,3 +498,49 @@
     (add-triple g (ex "alice") (ex "val") 42)
     (let ((report (shacl-validate g)))
       (is-false (getf report :conforms)))))
+
+;;; ==========================================================================
+;;; Regression: sh:or (and sibling logical operators) member shapes that are
+;;; property shapes must be checked via their own sh:path, not against the
+;;; focus node directly (2026-12-27 form-graph trial, REPORT.md bug 1).
+;;; ==========================================================================
+
+(test shacl-or-property-shape-member-uses-its-own-path
+  "A member of sh:or with sh:path is checked by resolving that path from the
+value, not by applying its constraints to the value itself"
+  (let ((g (make-graph :name "shacl-or-path")))
+    (add-triple g (ex "S1") (rdf "type") (sh "NodeShape"))
+    (add-triple g (ex "S1") (sh "targetClass") (ex "Call"))
+    (add-triple g (ex "S1") (sh "or") (ex "Or1"))
+    (add-triple g (ex "S1") (sh "or") (ex "Or2"))
+    (add-triple g (ex "Or1") (sh "path") (ex "head"))
+    (add-triple g (ex "Or1") (sh "hasValue") (ex "car"))
+    (add-triple g (ex "Or2") (sh "path") (ex "head"))
+    (add-triple g (ex "Or2") (sh "hasValue") (ex "nothing"))
+    ;; c1's ex:head is ex:eval — matches neither member's path value, so it
+    ;; must be reported; c2's ex:head is ex:car — matches Or1 via its path.
+    (add-triple g (ex "c1") (rdf "type") (ex "Call"))
+    (add-triple g (ex "c1") (ex "head") (ex "eval"))
+    (add-triple g (ex "c2") (rdf "type") (ex "Call"))
+    (add-triple g (ex "c2") (ex "head") (ex "car"))
+    (let ((report (shacl-validate g)))
+      (is-false (getf report :conforms))
+      (is (equal (list (ex "c1"))
+                 (mapcar (lambda (r) (getf r :focus-node)) (getf report :results)))))))
+
+(test shacl-or-property-shape-member-pass
+  "sh:or of property-shape members passes once one member's path resolves
+to the required value"
+  (let ((g (make-graph :name "shacl-or-path-ok")))
+    (add-triple g (ex "S1") (rdf "type") (sh "NodeShape"))
+    (add-triple g (ex "S1") (sh "targetClass") (ex "Call"))
+    (add-triple g (ex "S1") (sh "or") (ex "Or1"))
+    (add-triple g (ex "S1") (sh "or") (ex "Or2"))
+    (add-triple g (ex "Or1") (sh "path") (ex "head"))
+    (add-triple g (ex "Or1") (sh "hasValue") (ex "car"))
+    (add-triple g (ex "Or2") (sh "path") (ex "head"))
+    (add-triple g (ex "Or2") (sh "hasValue") (ex "nothing"))
+    (add-triple g (ex "c2") (rdf "type") (ex "Call"))
+    (add-triple g (ex "c2") (ex "head") (ex "car"))
+    (let ((report (shacl-validate g)))
+      (is-true (getf report :conforms)))))

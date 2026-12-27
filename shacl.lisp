@@ -542,7 +542,15 @@ number, boolean, timestamp) is a literal."
 ;;; ==========================================================================
 
 (defun check-value-against-subshape (g val sub-shape)
-  "Check a single value against a sub-shape's constraints. Returns T if valid."
+  "Check a single value against a sub-shape's constraints. Returns T if valid.
+Per SHACL 4.6.2, a member of sh:and/sh:or/sh:not/sh:xone/sh:node is itself a
+shape; VAL conforms to it as a focus node. If SUB-SHAPE has sh:path, it is a
+property shape, so conformance is checked by resolving the path from VAL,
+not by applying its value constraints to VAL directly."
+  (let ((path (prop-shape-path g sub-shape)))
+    (when path
+      (return-from check-value-against-subshape
+        (null (check-property-shape g val sub-shape sub-shape)))))
   (let ((dt (prop-shape-value g sub-shape "datatype"))
         (pat (prop-shape-value g sub-shape "pattern"))
         (nk (prop-shape-value g sub-shape "nodeKind"))
@@ -954,12 +962,64 @@ Returns a plist with :conforms (boolean) and :results (list of violations)."
     "COPY" "MOVE" "ADD")
   "SPARQL keywords forbidden in SHACL constraint queries.")
 
+(defun strip-sparql-noise (str)
+  "Remove string literals, IRIs (<...>), and #-comments from a SPARQL query
+string, replacing each with a space. Used before naive keyword scans so that
+words inside string literals, IRIs or comments are not mistaken for query
+syntax."
+  (let ((out (make-string-output-stream))
+        (len (length str))
+        (i 0))
+    (loop while (< i len) do
+      (let ((c (char str i)))
+        (cond
+          ;; # comment to end of line
+          ((char= c #\#)
+           (loop while (and (< i len) (char/= (char str i) #\Newline))
+                 do (incf i))
+           (write-char #\Space out))
+          ;; IRI <...>
+          ((char= c #\<)
+           (let ((end (position #\> str :start i)))
+             (if end
+                 (progn (setf i (1+ end)) (write-char #\Space out))
+                 (progn (write-char c out) (incf i)))))
+          ;; Triple-quoted string literal """...""" or '''...'''
+          ((and (member c '(#\" #\'))
+                (<= (+ i 3) len)
+                (char= c (char str (1+ i)))
+                (char= c (char str (+ i 2))))
+           (incf i 3)
+           (loop while (< i len) do
+             (cond
+               ((and (<= (+ i 3) len)
+                     (char= c (char str i))
+                     (char= c (char str (1+ i)))
+                     (char= c (char str (+ i 2))))
+                (incf i 3) (return))
+               ((char= #\\ (char str i)) (incf i 2))
+               (t (incf i))))
+           (write-char #\Space out))
+          ;; Single-quoted string literal "..." or '...'
+          ((member c '(#\" #\'))
+           (incf i)
+           (loop while (and (< i len) (char/= c (char str i)))
+                 do (when (char= #\\ (char str i)) (incf i))
+                    (incf i))
+           (when (< i len) (incf i))
+           (write-char #\Space out))
+          (t (write-char c out) (incf i)))))
+    (get-output-stream-string out)))
+
 (defun check-shacl-sparql-allowed (query-str)
   "Signal error if SPARQL query uses features forbidden in SHACL constraints."
-  (let ((upper (string-upcase query-str)))
-    ;; Forbidden keywords
+  (let ((upper (string-upcase query-str))
+        (upper-clean (string-upcase (strip-sparql-noise query-str))))
+    ;; Forbidden keywords (checked on text with string literals, IRIs and
+    ;; comments stripped, so e.g. a FILTER comparing against the literal
+    ;; "LOAD" is not mistaken for the LOAD update operation)
     (dolist (kw *shacl-sparql-forbidden*)
-      (when (cl-ppcre:scan (format nil "\\b~A\\b" kw) upper)
+      (when (cl-ppcre:scan (format nil "\\b~A\\b" kw) upper-clean)
         (error "SHACL-SPARQL: ~A not allowed in constraint queries" kw)))
     ;; Nested SELECT with SELECT * or different variables — unsupported
     (let ((first-select (search "SELECT" upper))
