@@ -278,12 +278,19 @@
             (<= #x0300 code #x036F)
             (<= #x203F code #x2040)))))
 
+(defparameter *sparql-string-escape-chars* '(#\t #\n #\r #\b #\f #\" #\' #\\ #\u #\U)
+  "Characters allowed right after a backslash in a SPARQL string literal,
+per the ECHAR ([159]) and UCHAR ([26]) grammar productions.")
+
 (defun validate-string-escapes (s)
-  "Validate unicode escapes in string token. Reject surrogate codepoints."
+  "Validate escapes in a string token. Reject any backslash escape other
+than ECHAR/UCHAR ([159]/[26]), and reject \\u/\\U surrogate codepoints."
   (let ((i 0) (len (length s)))
     (loop while (< i len) do
       (if (and (char= #\\ (char s i)) (< (1+ i) len))
           (let ((nc (char s (1+ i))))
+            (unless (member nc *sparql-string-escape-chars*)
+              (error "SPARQL: invalid escape sequence \\~A in string literal" nc))
             (cond
               ((char= nc #\u)
                (when (< (+ i 6) len)
@@ -299,6 +306,47 @@
                (incf i 10))
               (t (incf i 2))))
           (incf i)))))
+
+(defun sparql-string-token-end (tok quote-char start)
+  "Find the index in TOK of the closing QUOTE-CHAR, scanning from START
+(just past the opening quote) and skipping escaped characters."
+  (let ((i start) (len (length tok)))
+    (loop while (< i len) do
+      (cond
+        ((char= (char tok i) #\\) (incf i 2))
+        ((char= (char tok i) quote-char) (return-from sparql-string-token-end i))
+        (t (incf i))))
+    nil))
+
+(defun unescape-sparql-string (s)
+  "Unescape the content of a SPARQL string literal per ECHAR/UCHAR
+([159]/[26]). Assumes S has already passed VALIDATE-STRING-ESCAPES."
+  (let ((out (make-string-output-stream))
+        (i 0) (len (length s)))
+    (loop while (< i len) do
+      (let ((c (char s i)))
+        (if (and (char= c #\\) (< (1+ i) len))
+            (let ((nc (char s (1+ i))))
+              (case nc
+                (#\t (write-char #\Tab out) (incf i 2))
+                (#\n (write-char #\Newline out) (incf i 2))
+                (#\r (write-char #\Return out) (incf i 2))
+                (#\b (write-char #\Backspace out) (incf i 2))
+                (#\f (write-char #\Page out) (incf i 2))
+                (#\" (write-char #\" out) (incf i 2))
+                (#\' (write-char #\' out) (incf i 2))
+                (#\\ (write-char #\\ out) (incf i 2))
+                (#\u (write-char (code-char
+                                   (parse-integer s :start (+ i 2) :end (+ i 6) :radix 16))
+                                  out)
+                     (incf i 6))
+                (#\U (write-char (code-char
+                                   (parse-integer s :start (+ i 2) :end (+ i 10) :radix 16))
+                                  out)
+                     (incf i 10))
+                (t (error "SPARQL: invalid escape sequence \\~A in string literal" nc))))
+            (progn (write-char c out) (incf i)))))
+    (get-output-stream-string out)))
 
 (defun sparql-tokenize (str)
   "Tokenize a SPARQL query string per SPARQL 1.1 grammar."
@@ -1663,8 +1711,8 @@
     ((and (> (length tok) 1) (char= #\< (char tok 0)) (char= #\> (char tok (1- (length tok)))))
      (subseq tok 1 (1- (length tok))))
     ((and (> (length tok) 1) (char= #\" (char tok 0)))
-     (let* ((end (position #\" tok :start 1))
-            (str (subseq tok 1 end))
+     (let* ((end (sparql-string-token-end tok #\" 1))
+            (str (unescape-sparql-string (subseq tok 1 end)))
             (rest (when end (subseq tok (1+ end)))))
        (cond
          ((and rest (>= (length rest) 2) (string= "^^" (subseq rest 0 2)))
