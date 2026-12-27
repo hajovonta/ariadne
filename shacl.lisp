@@ -975,7 +975,8 @@ Returns a plist with :conforms (boolean) and :results (list of violations)."
           (unless (cl-ppcre:scan "^SELECT\\s+\\$THIS\\b" after)
             (error "SHACL-SPARQL: unsupported subquery")))))
     ;; BIND reassigning pre-bound variables ($this, $PATH, $shapesGraph, $currentShape)
-    (when (cl-ppcre:scan "\\bBIND\\b.*\\bAS\\b.*\\$" upper)
+    (when (cl-ppcre:scan "(?i)\\bBIND\\b[^)]*\\bAS\\s*[?$](this|PATH|shapesGraph|currentShape)\\b"
+                         query-str)
       (error "SHACL-SPARQL: BIND cannot reassign pre-bound variables"))
     ;; Unresolved pre-bound variables other than $this
     (let ((cleaned (cl-ppcre:regex-replace-all "(?i)\\$this\\b|\\$PATH\\b|\\$shapesGraph\\b|\\$currentShape\\b" query-str "")))
