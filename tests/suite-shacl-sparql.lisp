@@ -96,6 +96,115 @@ ex:shape a sh:NodeShape ;
                (mapcar #'car (shacl-sparql-results g))))))
 
 ;;; ==========================================================================
+;;; Literal pre-binding: datatype, language and escapes survive substitution
+;;; ==========================================================================
+
+(defun shacl-sparql-value-shape (g predicate)
+  "Add a shape targeting objects of ex:PREDICATE whose sh:select reports
+the subject pointing at each focus node through that predicate."
+  (shacl-sparql-shapes g (format nil "
+ex:shape a sh:NodeShape ;
+  sh:targetObjectsOf ex:~A ;
+  sh:sparql [ sh:message \"m\" ;
+    sh:select \"\"\"SELECT $this ?path ?value WHERE { ?value <http://example.org/~A> $this }\"\"\" ] ." predicate predicate)))
+
+(test shacl-sparql-this-typed-literal
+  "$this keeps a typed literal's datatype (\"42\"^^xsd:integer, not \"42\")"
+  (let ((g (make-graph :name "shsp-typed")))
+    (shacl-sparql-shapes g "ex:alice ex:age 42 .")
+    (shacl-sparql-value-shape g "age")
+    (is (equal (list (cons 42 (ex "alice"))) (shacl-sparql-results g)))))
+
+(test shacl-sparql-this-lang-literal
+  "$this keeps a literal's language tag"
+  (let ((g (make-graph :name "shsp-lang")))
+    (shacl-sparql-shapes g "ex:alice ex:label \"Alice\"@en .")
+    (shacl-sparql-value-shape g "label")
+    (is (equal (list (cons "Alice" (ex "alice"))) (shacl-sparql-results g)))))
+
+(test shacl-sparql-this-literal-with-quote-and-backslash
+  "$this escapes quotes and backslashes in a literal"
+  (let ((g (make-graph :name "shsp-esc")))
+    (add-triple g (ex "f") (ex "path") (intern-literal "C:\\dir \"x\"" +xsd-string+))
+    (shacl-sparql-value-shape g "path")
+    (is (equal (list (cons "C:\\dir \"x\"" (ex "f"))) (shacl-sparql-results g)))))
+
+(test shacl-sparql-this-in-ask-uses-same-term-rules
+  "$this in an sh:ask next to sh:select is substituted like in sh:select"
+  (let ((g (make-graph :name "shsp-ask-lit")))
+    (add-triple g (ex "alice") (ex "name") (intern-literal "Alice" +xsd-string+))
+    (shacl-sparql-shapes g "
+ex:shape a sh:NodeShape ;
+  sh:targetObjectsOf ex:name ;
+  sh:sparql [ sh:message \"m\" ;
+    sh:select \"SELECT $this WHERE { FILTER(false) }\" ;
+    sh:ask \"ASK { FILTER(isLiteral($this)) }\" ] .")
+    (is-true (getf (shacl-validate g) :conforms))))
+
+;;; ==========================================================================
+;;; Constraint component parameters and $value
+;;; ==========================================================================
+
+(test shacl-sparql-component-iri-parameter
+  "An IRI parameter value is substituted as an IRI"
+  (let ((g (make-graph :name "shsp-comp-iri-param")))
+    (add-triple g (ex "fn") (ex "inPackage") (ex "pkg"))
+    (shacl-sparql-shapes g "
+ex:MemberComponent a sh:ConstraintComponent ;
+  sh:parameter [ sh:path ex:memberPredicate ] ;
+  sh:nodeValidator [ sh:message \"member\" ;
+    sh:select \"\"\"SELECT $this ?value WHERE { ?value $memberPredicate $this }\"\"\" ] .
+ex:shape a sh:NodeShape ;
+  sh:targetObjectsOf ex:inPackage ;
+  ex:memberPredicate ex:inPackage .")
+    (is (equal (list (ex "pkg")) (mapcar #'car (shacl-sparql-results g))))))
+
+(test shacl-sparql-component-literal-parameter-escaped
+  "A literal parameter value with a backslash and quotes is substituted intact"
+  (let ((g (make-graph :name "shsp-comp-lit-param")))
+    (add-triple g (ex "f") (ex "path") (intern-literal "C:\\dir \"x\"" +xsd-string+))
+    (add-triple g (ex "g") (ex "path") (intern-literal "D:\\ok" +xsd-string+))
+    (shacl-sparql-shapes g "
+ex:ForbiddenComponent a sh:ConstraintComponent ;
+  sh:parameter [ sh:path ex:forbidden ] ;
+  sh:nodeValidator [ sh:message \"forbidden\" ;
+    sh:select \"\"\"SELECT $this ?value WHERE { $this <http://example.org/path> ?value FILTER(?value = $forbidden) }\"\"\" ] .
+ex:shape a sh:NodeShape ;
+  sh:targetSubjectsOf ex:path ;
+  ex:forbidden \"C:\\\\dir \\\"x\\\"\" .")
+    (is (equal (list (ex "f")) (mapcar #'car (shacl-sparql-results g))))))
+
+(defun shacl-sparql-ask-validator-graph (ask &rest values)
+  "A shape whose ex:p values are checked by a property validator with ASK.
+VALUES are the objects of ex:p on ex:s."
+  (let ((g (make-graph :name "shsp-ask-validator")))
+    (dolist (v values) (add-triple g (ex "s") (ex "p") v))
+    (shacl-sparql-shapes g (format nil "
+ex:AskComponent a sh:ConstraintComponent ;
+  sh:parameter [ sh:path ex:check ] ;
+  sh:propertyValidator [ sh:message \"m\" ; sh:ask \"\"\"~A\"\"\" ] .
+ex:shape a sh:NodeShape ;
+  sh:targetSubjectsOf ex:p ;
+  sh:property [ sh:path ex:p ; ex:check true ] ." ask))
+    g))
+
+(test shacl-sparql-ask-validator-value-iri
+  "$value in an ASK validator is an IRI for IRI values, with or without \"://\""
+  (is-true (getf (shacl-validate (shacl-sparql-ask-validator-graph
+                                  "ASK { FILTER(isIRI($value)) }"
+                                  (ex "o") "urn:example:o"))
+                 :conforms)))
+
+(test shacl-sparql-ask-validator-value-literal
+  "$value in an ASK validator is a literal for literal values; a false ASK is a violation"
+  (let ((g (shacl-sparql-ask-validator-graph
+            "ASK { FILTER(STRSTARTS(STR($value), \"ok\")) }"
+            (intern-literal "ok \"quoted\" \\ value" +xsd-string+)
+            (intern-literal "bad \"quoted\" \\ value" +xsd-string+))))
+    (is (equal '("bad \"quoted\" \\ value")
+               (mapcar #'cdr (shacl-sparql-results g))))))
+
+;;; ==========================================================================
 ;;; BIND and pre-bound variables
 ;;; ==========================================================================
 

@@ -30,7 +30,12 @@ Validate graph G against all SHACL shapes defined within it. Shapes and data can
 
 **Custom constraint components:** `sh:ConstraintComponent` with `sh:parameter`, and `sh:validator`, `sh:nodeValidator` or `sh:propertyValidator` using `sh:select` or `sh:ask`.
 
-**Pre-bound variables:** `$this`, `$PATH`, `$shapesGraph` and `$currentShape` are replaced in the query text before it runs. For `$this`, a node stored as an `rdf-literal` becomes a literal. Any other node (a plain string) becomes an IRI, `<...>`, whatever its spelling. For example, `urn:x:y`, `mailto:a@b` and `_:b1` all become IRIs.
+**Pre-bound variables:** `$this`, `$PATH`, `$shapesGraph` and `$currentShape` are replaced in the query text before it runs. In component validators, so are `$value` and the parameter variables. A node becomes a SPARQL term according to its type, not its spelling:
+- A plain string becomes an IRI, `<...>`. For example, `urn:x:y`, `mailto:a@b` and `_:b1` all become IRIs.
+- An `rdf-literal` becomes a literal that keeps its datatype, language tag and escaped characters.
+- Lisp numbers and booleans become bare SPARQL numbers and `true`/`false`.
+
+`sh:nodeKind` uses the same rule.
 
 **Rejected queries:** `MINUS`, `VALUES`, `SERVICE`, SPARQL Update keywords, and `BIND(... AS $this)` (or `?this`, `$PATH`, `$shapesGraph`, `$currentShape`) signal an error.
 

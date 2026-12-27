@@ -520,17 +520,22 @@ PATH can be a simple URI or a blank node with path operators."
           (t t)))))
 
 (defun value-matches-node-kind-p (val node-kind)
-  "Check if VAL matches the expected sh:nodeKind."
-  (cond
-    ((equal node-kind (sh-uri "IRI"))
-     (and (stringp val) (not (rdf-literal-p val)) (search "://" val)))
-    ((equal node-kind (sh-uri "Literal"))
-     (or (rdf-literal-p val) (numberp val)))
-    ((equal node-kind (sh-uri "BlankNode"))
-     (and (stringp val) (not (rdf-literal-p val))
-          (>= (length val) 2)
-          (char= #\_ (char val 0)) (char= #\: (char val 1))))
-    (t t)))
+  "Check if VAL matches the expected sh:nodeKind.
+Kind is decided by type, as elsewhere in Ariadne: a string is a blank node
+if it starts with _: and an IRI otherwise; anything else (rdf-literal,
+number, boolean, timestamp) is a literal."
+  (let ((kind (cond ((not (stringp val)) :literal)
+                    ((blank-node-p val) :blank-node)
+                    (t :iri))))
+    (flet ((kind-in (&rest kinds) (member kind kinds)))
+      (cond
+        ((equal node-kind (sh-uri "IRI")) (kind-in :iri))
+        ((equal node-kind (sh-uri "Literal")) (kind-in :literal))
+        ((equal node-kind (sh-uri "BlankNode")) (kind-in :blank-node))
+        ((equal node-kind (sh-uri "BlankNodeOrIRI")) (kind-in :blank-node :iri))
+        ((equal node-kind (sh-uri "IRIOrLiteral")) (kind-in :iri :literal))
+        ((equal node-kind (sh-uri "BlankNodeOrLiteral")) (kind-in :blank-node :literal))
+        (t t)))))
 
 ;;; ==========================================================================
 ;;; Sub-shape checking (for logical operators)
@@ -887,8 +892,8 @@ Returns a plist with :conforms (boolean) and :results (list of violations)."
           (flet ((substitute-params (q)
                    (let ((result (remove #\Return q)))
                      ;; Replace $this with value (SHACL B.3.4.2)
-                     (setf result (cl-ppcre:regex-replace-all
-                                   "\\$this" result (shacl-sparql-term focus-node)))
+                     (setf result (shacl-replace-var
+                                   "\\$this\\b" result (shacl-sparql-term focus-node)))
                      ;; Fix SELECT clauses: literals/URIs can't be projected
                      (let ((term-pat (concatenate 'string
                                      "(?i)(SELECT\\s+(?:DISTINCT\\s+)?(?:(?:\\?\\w+|\\([^)]+\\))\\s+)*)"
@@ -903,15 +908,11 @@ Returns a plist with :conforms (boolean) and :results (list of violations)."
                                      "\\$PATH" result (format nil "<~A>" path))))
                      ;; Replace parameter variables ($name and ?name)
                      (dolist (pb param-bindings)
-                       (let* ((name (car pb))
-                              (val (cdr pb))
-                              (sv (lit-val val))
-                              (replacement (if (stringp sv)
-                                               (format nil "\"~A\"" sv)
-                                               (princ-to-string sv))))
-                         (setf result (cl-ppcre:regex-replace-all
+                       (let ((name (car pb))
+                             (replacement (shacl-sparql-term (cdr pb))))
+                         (setf result (shacl-replace-var
                                        (format nil "\\$~A\\b" name) result replacement))
-                         (setf result (cl-ppcre:regex-replace-all
+                         (setf result (shacl-replace-var
                                        (format nil "\\?~A\\b" name) result replacement))))
                      (concatenate 'string prefix-str result))))
             (when select-q
@@ -933,12 +934,8 @@ Returns a plist with :conforms (boolean) and :results (list of violations)."
                            (list focus-node)))
                      (q-template (substitute-params ask-q)))
                 (dolist (val values-to-check)
-                  (let* ((sv (lit-val val))
-                         (q (cl-ppcre:regex-replace-all
-                             "[?$]value\\b" q-template
-                             (if (stringp sv)
-                                 (format nil "\"~A\"" sv)
-                                 (format nil "<~A>" sv))))
+                  (let* ((q (shacl-replace-var
+                             "[?$]value\\b" q-template (shacl-sparql-term val)))
                          (result (handler-case (sparql-via-algebra g q) (error () t))))
                     (unless result
                       (push (make-violation focus-node
@@ -1005,14 +1002,25 @@ Returns a plist with :conforms (boolean) and :results (list of violations)."
     (if prefix-strs (format nil "~{~A~%~}" (nreverse prefix-strs)) "")))
 
 (defun shacl-sparql-term (node)
-  "Format a SHACL node as a SPARQL term (URI or literal).
-Nodes are discriminated by type, not by spelling: an RDF-LITERAL struct is
-always a literal; any other node is a plain string, which is always an IRI
-or blank node identifier in Ariadne's data-graph representation, regardless
-of whether it looks like one (e.g. urn:example:pkg, mailto:..., pkg:my-pkg)."
-  (if (stringp node)
-      (format nil "<~A>" node)
-      (format nil "\"~A\"" (lit-val node))))
+  "Format a data-graph node as SPARQL term text for pre-binding.
+Kind is decided by type, not spelling: a plain string is an IRI or blank
+node (e.g. urn:example:pkg, mailto:..., _:b1) and becomes <...>. A literal
+is written so that it parses back to the same value: rdf-literals keep
+their datatype, language tag and escapes; Lisp booleans and numbers use
+SPARQL's bare forms."
+  (cond ((stringp node) (format nil "<~A>" node))
+        ((eq node t) "true")
+        ((null node) "false")
+        ((integerp node) (princ-to-string node))
+        ((realp node) (format nil "~F" node))
+        ((rdf-literal-p node) (format-nt-term node))
+        (t (format nil "\"~A\"" (escape-nt-string (princ-to-string node))))))
+
+(defun shacl-replace-var (regex query term)
+  "Replace each match of REGEX in QUERY with TERM, taken literally (TERM may
+contain backslashes, which a replacement string would interpret)."
+  (cl-ppcre:regex-replace-all regex query (lambda (&rest args) (declare (ignore args)) term)
+                              :simple-calls t))
 
 (defun check-sparql-constraint (g focus-node constraint shape &key path)
   "Execute a sh:sparql constraint against focus-node. Returns list of violations."
@@ -1026,8 +1034,8 @@ of whether it looks like one (e.g. urn:example:pkg, mailto:..., pkg:my-pkg)."
       (let ((clean-query (remove #\Return select-query)))
         (check-shacl-sparql-allowed clean-query)
       ;; Pre-binding per SHACL B.3.4.2: substitute variables with values
-      (let ((fixed-query (cl-ppcre:regex-replace-all
-                           "\\$this" clean-query (shacl-sparql-term focus-node))))
+      (let ((fixed-query (shacl-replace-var
+                           "\\$this\\b" clean-query (shacl-sparql-term focus-node))))
         (when path
           (setf fixed-query (cl-ppcre:regex-replace-all
                               "\\$PATH" fixed-query (format nil "<~A>" path))))
@@ -1059,10 +1067,10 @@ of whether it looks like one (e.g. urn:example:pkg, mailto:..., pkg:my-pkg)."
     (when ask-query
       (let ((clean-ask (remove #\Return ask-query)))
         (check-shacl-sparql-allowed clean-ask)
-        (let* ((query-str (cl-ppcre:regex-replace-all
-                           "\\$this"
+        (let* ((query-str (shacl-replace-var
+                           "\\$this\\b"
                            clean-ask
-                           (format nil "<~A>" focus-node)))
+                           (shacl-sparql-term focus-node)))
                (result (sparql-via-algebra g (concatenate 'string prefix-str query-str))))
           (unless result
             (push (make-violation focus-node nil shape

@@ -172,9 +172,28 @@
     (add-triple g (ex "P1") (sh "path") (ex "knows"))
     (add-triple g (ex "P1") (sh "nodeKind") (sh "IRI"))
     (add-triple g (ex "alice") (rdf "type") (ex "Person"))
-    (add-triple g (ex "alice") (ex "knows") "just-a-string")
+    (add-triple g (ex "alice") (ex "knows") (intern-literal "just-a-string" +xsd-string+))
     (let ((report (shacl-validate g)))
       (is-false (getf report :conforms)))))
+
+(test shacl-node-kind-by-type
+  "sh:nodeKind decides IRI / blank node / literal by node type, not spelling"
+  (let ((values (list (ex "x") "urn:example:x" "mailto:a@example.org" "_:b1"
+                      (intern-literal "s" +xsd-string+) (intern-literal "s" +rdf-langstring+ "en")
+                      42 t))
+        ;; expected match per value, in the order above
+        (table '(("IRI"                t   t   t   nil nil nil nil nil)
+                 ("BlankNode"          nil nil nil t   nil nil nil nil)
+                 ("Literal"            nil nil nil nil t   t   t   t)
+                 ("BlankNodeOrIRI"     t   t   t   t   nil nil nil nil)
+                 ("IRIOrLiteral"       t   t   t   nil t   t   t   t)
+                 ("BlankNodeOrLiteral" nil nil nil t   t   t   t   t))))
+    (dolist (row table)
+      (loop for val in values
+            for expected in (rest row)
+            do (is (eq expected
+                       (not (null (ariadne::value-matches-node-kind-p val (sh (first row))))))
+                   "sh:~A on ~S: expected ~A" (first row) val expected)))))
 
 ;;; ==========================================================================
 ;;; sh:in constraint
@@ -424,7 +443,7 @@
     (add-triple g (ex "Or2") (sh "nodeKind") (sh "IRI"))
     ;; "hello" matches neither
     (add-triple g (ex "alice") (rdf "type") (ex "Person"))
-    (add-triple g (ex "alice") (ex "contact") "hello")
+    (add-triple g (ex "alice") (ex "contact") (intern-literal "hello" +xsd-string+))
     (let ((report (shacl-validate g)))
       (is-false (getf report :conforms)))))
 
@@ -440,7 +459,7 @@
     (add-triple g (ex "Or1") (sh "pattern") "^.+@.+$")
     (add-triple g (ex "Or2") (sh "nodeKind") (sh "IRI"))
     (add-triple g (ex "alice") (rdf "type") (ex "Person"))
-    (add-triple g (ex "alice") (ex "contact") "alice@example.org")
+    (add-triple g (ex "alice") (ex "contact") (intern-literal "alice@example.org" +xsd-string+))
     (let ((report (shacl-validate g)))
       (is-true (getf report :conforms)))))
 
