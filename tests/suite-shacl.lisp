@@ -544,3 +544,42 @@ to the required value"
     (add-triple g (ex "c2") (ex "head") (ex "car"))
     (let ((report (shacl-validate g)))
       (is-true (getf report :conforms)))))
+
+;;; ==========================================================================
+;;; Regression: sh:hasValue must hold against the whole value set, so it must
+;;; still catch a violation when the path reaches zero values, and must
+;;; report exactly one violation (not one per value) when it reaches several
+;;; (2026-12-27 form-graph trial, REPORT.md bug 3).
+;;; ==========================================================================
+
+(test shacl-has-value-path-reaches-nothing
+  "sh:hasValue is violated when its path reaches no values at all, not just
+when it reaches a different value"
+  (let ((g (make-graph :name "shacl-hv-empty")))
+    (add-triple g (ex "S1") (rdf "type") (sh "NodeShape"))
+    (add-triple g (ex "S1") (sh "targetClass") (ex "Call"))
+    (add-triple g (ex "S1") (sh "property") (ex "P1"))
+    (add-triple g (ex "P1") (sh "path") (ex "tag"))
+    (add-triple g (ex "P1") (sh "hasValue") "x")
+    (add-triple g (ex "c") (rdf "type") (ex "Call"))
+    ;; ex:c has no ex:tag at all.
+    (let ((report (shacl-validate g)))
+      (is-false (getf report :conforms))
+      (is (equal (list (ex "c"))
+                 (mapcar (lambda (r) (getf r :focus-node)) (getf report :results)))))))
+
+(test shacl-has-value-multiple-values-one-violation
+  "sh:hasValue reports exactly one violation even when several values fail
+to satisfy it"
+  (let ((g (make-graph :name "shacl-hv-multi")))
+    (add-triple g (ex "S1") (rdf "type") (sh "NodeShape"))
+    (add-triple g (ex "S1") (sh "targetClass") (ex "Call"))
+    (add-triple g (ex "S1") (sh "property") (ex "P1"))
+    (add-triple g (ex "P1") (sh "path") (ex "tag"))
+    (add-triple g (ex "P1") (sh "hasValue") "x")
+    (add-triple g (ex "c") (rdf "type") (ex "Call"))
+    (add-triple g (ex "c") (ex "tag") "y")
+    (add-triple g (ex "c") (ex "tag") "z")
+    (let ((report (shacl-validate g)))
+      (is-false (getf report :conforms))
+      (is (= 1 (length (getf report :results)))))))

@@ -239,6 +239,14 @@ PATH can be a simple URI or a blank node with path operators."
             (push (make-violation focus-node path shape
                                   (format nil "maxCount ~A but found ~A" n count))
                   violations)))))
+    ;; sh:hasValue — a check on the whole value set (SHACL 4.8.3): at least
+    ;; one value node must equal the required value. Must run even when
+    ;; VALUES is empty, and must push at most one violation, not one per value.
+    (let ((required (prop-shape-value g prop-shape "hasValue")))
+      (when (and required (not (member required values :test #'equal)))
+        (push (make-violation focus-node path shape
+                              (format nil "missing required value ~A" required))
+              violations)))
     ;; Per-value constraints
     (dolist (val values)
       (let ((sval (lit-val val)))
@@ -321,12 +329,6 @@ PATH can be a simple URI or a blank node with path operators."
                                     (format nil "length ~A > maxLength ~A" (length sval) n)
                                     :value val)
                     violations)))))
-      ;; sh:hasValue
-      (let ((required (prop-shape-value g prop-shape "hasValue")))
-        (when (and required (not (member required values :test #'equal)))
-          (push (make-violation focus-node path shape
-                                (format nil "missing required value ~A" required))
-                violations)))
       ;; sh:class
       (let ((cls (prop-shape-value g prop-shape "class")))
         (when (and cls (stringp sval))
