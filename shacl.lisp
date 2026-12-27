@@ -1004,10 +1004,14 @@ Returns a plist with :conforms (boolean) and :results (list of violations)."
     (if prefix-strs (format nil "~{~A~%~}" (nreverse prefix-strs)) "")))
 
 (defun shacl-sparql-term (node)
-  "Format a SHACL node as a SPARQL term (URI or literal)."
-  (if (and (stringp node) (or (search "://" node) (and (> (length node) 0) (char= #\_ (char node 0)))))
+  "Format a SHACL node as a SPARQL term (URI or literal).
+Nodes are discriminated by type, not by spelling: an RDF-LITERAL struct is
+always a literal; any other node is a plain string, which is always an IRI
+or blank node identifier in Ariadne's data-graph representation, regardless
+of whether it looks like one (e.g. urn:example:pkg, mailto:..., pkg:my-pkg)."
+  (if (stringp node)
       (format nil "<~A>" node)
-      (format nil "\"~A\"" (if (stringp node) node (lit-val node)))))
+      (format nil "\"~A\"" (lit-val node))))
 
 (defun check-sparql-constraint (g focus-node constraint shape &key path)
   "Execute a sh:sparql constraint against focus-node. Returns list of violations."
