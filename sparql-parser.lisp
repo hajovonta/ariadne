@@ -6,9 +6,14 @@
 (defvar *sparql-anon-counter* 0)
 
 (defun sparql (g query-string)
-  "Parse and execute a SPARQL query string against graph G."
-  (let ((expr (parse-sparql query-string)))
-    (query g expr)))
+  "Parse and execute a SPARQL query string against graph G.
+Delegates to SPARQL-VIA-ALGEBRA, the W3C-conformant algebra evaluator
+(328/328 on the SPARQL 1.1 query test suite). Earlier versions ran the
+string through the older s-expression query-DSL interpreter instead,
+which never supported a UNION of three or more branches, or a property
+path inside FILTER EXISTS / FILTER NOT EXISTS, when reached via the
+string parser. See CHANGELOG.md."
+  (sparql-via-algebra g query-string))
 
 (defun parse-sparql (str)
   "Parse a SPARQL query string into an Ariadne DSL expression."

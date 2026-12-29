@@ -255,10 +255,13 @@ Query DSL expression
 | `streaming.lisp` | Line-by-line streaming import for large files |
 | `repl.lisp` | REPL result formatting |
 | `persistence.lisp` | Save/load to disk |
+| `sparql-parser.lisp` | SPARQL 1.1 query string parsing (`sparql`, `parse-sparql`) |
+| `sparql-algebra.lisp` | SPARQL 1.1 algebra evaluator (`sparql-via-algebra`) — what `sparql` runs on, and what the W3C conformance numbers below are measured against |
 
 ## Documentation
 
 - **[Ariadne Query Language Reference](docs/query-language.md)** — Comprehensive guide to all query interfaces, with examples and complete API reference
+- **[Changelog](CHANGELOG.md)** — Notable changes, including behavior changes to public functions
 
 ## License
 

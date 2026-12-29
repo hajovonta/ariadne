@@ -1,0 +1,68 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
+and this project uses [Semantic Versioning](https://semver.org/). This file
+starts from 2026-12-29; changes before that are only in the git history
+(`git log`).
+
+## [Unreleased]
+
+### Changed
+
+- **`sparql` now executes through `sparql-via-algebra` instead of the
+  older query-DSL interpreter.** `(sparql g "SELECT ...")` is the
+  documented, exported entry point for running a SPARQL query string, and
+  the README/docs claim "Full W3C conformance: 328/328 tests" for it —
+  but that conformance run has only ever exercised `sparql-via-algebra`,
+  a separate (also exported, but undocumented as a public entry point)
+  evaluator. The two had diverged: reached through the string parser,
+  the old interpreter failed on any `UNION` (even a plain two-branch one)
+  and on any property path inside `FILTER EXISTS` / `FILTER NOT EXISTS`,
+  either erroring or silently returning wrong results. `sparql` now uses
+  the evaluator that is actually tested against the W3C suite, so the
+  documented conformance claim is true of the function it names.
+
+  No internal code called `sparql` (only `sparql-via-algebra`), and no
+  test exercised it directly either, so this should only affect external
+  callers of `(sparql g "...")` — and only by fixing previously-broken
+  queries. Returned result shapes (list-of-lists, `rdf-literal` wrapper
+  for typed/lang literals) are unchanged. The native s-expression query
+  DSL (`(query g '(select ...))`, documented separately) is untouched.
+
+### Fixed
+
+- SHACL SPARQL constraints: a string literal containing the word
+  `SELECT` (e.g. `FILTER(CONTAINS(?t, "SELECT"))`) was mistaken for a
+  nested subquery and the whole shape was rejected with
+  `SHACL-SPARQL: unsupported subquery`. The subquery check now searches
+  the comment/literal/IRI-stripped text, like the forbidden-keyword
+  check just above it already did.
+- `sparql-via-algebra`: `FILTER(EXISTS { ... })` and
+  `FILTER(!EXISTS { ... })` (the expression form) silently dropped any
+  `FILTER` inside the `EXISTS` group, so e.g.
+  `FILTER(EXISTS { ?s ex:p ?o . FILTER(?o = "x") })` ignored the inner
+  filter and matched on the triple pattern alone. The statement form
+  (`FILTER EXISTS { ... }`) was not affected. Root cause was in the
+  parser, not the evaluator: it discarded the inner filters instead of
+  re-attaching them.
+- `sparql-via-algebra`: a `UNION` of three or more branches (e.g.
+  `{A} UNION {B} UNION {C}`) matched every solution of the surrounding
+  pattern, as if the `UNION` were not there, instead of only the rows
+  allowed by at least one branch. Two-branch unions, and binary unions
+  nested inside another union's branch, were unaffected. Caused by the
+  parser building a left-nested chain of binary `UNION` clauses instead
+  of one flat N-ary `UNION` node.
+- `sparql-via-algebra`: a property path `p*` (Kleene star) inside
+  `FILTER EXISTS` / `FILTER NOT EXISTS`, with both ends already bound,
+  matched even when the target was not reachable from the start — so
+  `FILTER NOT EXISTS { ?s ex:p* ?o }` could be false when it should have
+  been true. `p+` and `p*` outside `EXISTS` were unaffected. Caused by
+  an unconditional zero-length self-pair that didn't check it was
+  actually related to the bound start.
+
+## [0.1.0] — 2026-04-15
+
+First tagged release. See `git log v0.1.0` for history up to this point,
+and `ROADMAP.md` for the status snapshot at the time.
