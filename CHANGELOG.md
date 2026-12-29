@@ -61,6 +61,14 @@ starts from 2026-12-29; changes before that are only in the git history
   been true. `p+` and `p*` outside `EXISTS` were unaffected. Caused by
   an unconditional zero-length self-pair that didn't check it was
   actually related to the bound start.
+- `sparql-via-algebra`: a `FILTER EXISTS` / `FILTER NOT EXISTS` nested
+  inside another `EXISTS`'s group (statement or expression form, e.g.
+  `FILTER EXISTS { P . FILTER EXISTS { Q } }`) treated a variable of Q
+  that was bound further out, in the main pattern, as unbound when Q was
+  checked — only bindings made by P itself reached Q correctly. Caused
+  by the substitution step that pushes the outer solution down into the
+  outer EXISTS's own pattern not recursing into a nested EXISTS found
+  inside a filter expression there.
 
 ## [0.1.0] — 2026-04-15
 
