@@ -553,8 +553,18 @@
     (not (null (cl-ppcre:scan scanner string)))))
 
 (defun subst-vars (expr env)
+  "Substitute ENV's bindings into EXPR. EXPR may be an arbitrary filter
+expression, including an embedded EXISTS/NOT-EXISTS algebra node (an
+ALG-EXISTS struct, from FILTER(EXISTS {...}) nested inside another
+EXISTS's group); such a node is not a cons, so without this case it
+would fall through to the generic atom branch and be returned
+unchanged, losing ENV's bindings for any variable the inner EXISTS
+shares with the outer one."
   (cond
     ((variable-p expr) (or (lookup-binding expr env) expr))
+    ((alg-exists-p expr)
+     (make-alg-exists (substitute-algebra (alg-exists-pattern expr) env)
+                       (alg-exists-negated expr)))
     ((atom expr) expr)
     (t (mapcar (lambda (x) (subst-vars x env)) expr))))
 
