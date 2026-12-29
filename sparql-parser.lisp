@@ -920,11 +920,11 @@ the suffix after the closing quote (\"\", \"@lang\" or \"^^type\")."
        (pop toks))
      (multiple-value-bind (pats filts rest)
          (sparql-parse-body toks prefixes)
-       (declare (ignore filts))
        (setf toks rest)
        (when (and toks (stringp (car toks)) (string= (car toks) "}"))
          (pop toks))
-       (values (cons 'not-exists pats) toks)))
+       (let ((elts (if filts (append pats (mapcar (lambda (f) (list 'filter f)) filts)) pats)))
+         (values (cons 'not-exists elts) toks))))
     ;; EXISTS { ... }
     ((and toks (stringp (car toks)) (string-equal (car toks) "EXISTS"))
      (pop toks)
@@ -932,11 +932,11 @@ the suffix after the closing quote (\"\", \"@lang\" or \"^^type\")."
        (pop toks))
      (multiple-value-bind (pats filts rest)
          (sparql-parse-body toks prefixes)
-       (declare (ignore filts))
        (setf toks rest)
        (when (and toks (stringp (car toks)) (string= (car toks) "}"))
          (pop toks))
-       (values (cons 'exists pats) toks)))
+       (let ((elts (if filts (append pats (mapcar (lambda (f) (list 'filter f)) filts)) pats)))
+         (values (cons 'exists elts) toks))))
     ;; ! (NOT) — also handles ! EXISTS { ... }
     ((and toks (symbolp (car toks)) (string= (symbol-name (car toks)) "!"))
      (pop toks)
@@ -948,11 +948,11 @@ the suffix after the closing quote (\"\", \"@lang\" or \"^^type\")."
              (pop toks))
            (multiple-value-bind (pats filts rest)
                (sparql-parse-body toks prefixes)
-             (declare (ignore filts))
              (setf toks rest)
              (when (and toks (stringp (car toks)) (string= (car toks) "}"))
                (pop toks))
-             (values (cons 'not-exists pats) toks)))
+             (let ((elts (if filts (append pats (mapcar (lambda (f) (list 'filter f)) filts)) pats)))
+               (values (cons 'not-exists elts) toks))))
          (multiple-value-bind (expr rest) (parse-primary-expr toks prefixes)
            (values (list 'not expr) rest))))
     (t (parse-primary-expr toks prefixes))))
@@ -1253,12 +1253,14 @@ the suffix after the closing quote (\"\", \"@lang\" or \"^^type\")."
                                      (append u-pats (mapcar (lambda (f) (list 'filter f)) u-filts))
                                      u-pats)))))
                      (push (cons 'where branch) branches)))
-                 ;; Build nested UNION: (union b1 (union b2 b3))
-                 (let ((result (nreverse branches)))
-                   (let ((u (pop result)))
-                     (dolist (b result)
-                       (setf u (list 'union u b)))
-                     (push u patterns))))
+                 ;; Build one flat N-ary UNION: (union b1 b2 b3 ...). Each
+                 ;; branch bN is itself a (WHERE . elements) list; nesting
+                 ;; two of them inside another UNION clause here (instead of
+                 ;; listing all branches under one UNION tag) would hand
+                 ;; translate-group a UNION clause where it expects a
+                 ;; WHERE-wrapped element list, which it silently treats as
+                 ;; an empty pattern.
+                 (push (cons 'union (nreverse branches)) patterns))
                ;; Not UNION — just nested group
                (push (cons 'group first-branch) patterns))))
         ;; Bare SubSelect: SELECT ... appearing directly in group (must be first)

@@ -1137,11 +1137,15 @@ Bound constants score 2, variables already bound by prior patterns score 1, unbo
                              (push (cons node next) results)
                              (walk next)))))
                 (walk node))))))
-    ;; For zero-length path: bound terms always match themselves
-    (when (and target (not (variable-p target)))
+    ;; For zero-length path with an *unbound* start: the target is itself a
+    ;; valid starting point (the zero-length hop), so it must be added as a
+    ;; candidate. This must NOT run when start is bound: the zero-length
+    ;; self-pair for a bound start was already pushed above, and adding
+    ;; (target . target) unconditionally here made every bound (start,
+    ;; target) pair succeed regardless of whether target is reachable from
+    ;; start, because the final filter below only checks cdr = target.
+    (when (and (not bound-start) target (not (variable-p target)))
       (pushnew (cons target target) results :test #'equal))
-    (when (and bound-start (not (variable-p start)))
-      (pushnew (cons bound-start bound-start) results :test #'equal))
     (if (and target (not (variable-p target)))
         (remove-if-not (lambda (pair) (equal (cdr pair) target)) results)
         results)))

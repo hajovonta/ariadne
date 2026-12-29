@@ -1015,22 +1015,24 @@ syntax."
 
 (defun check-shacl-sparql-allowed (query-str)
   "Signal error if SPARQL query uses features forbidden in SHACL constraints."
-  (let ((upper (string-upcase query-str))
-        (upper-clean (string-upcase (strip-sparql-noise query-str))))
+  (let ((upper-clean (string-upcase (strip-sparql-noise query-str))))
     ;; Forbidden keywords (checked on text with string literals, IRIs and
     ;; comments stripped, so e.g. a FILTER comparing against the literal
     ;; "LOAD" is not mistaken for the LOAD update operation)
     (dolist (kw *shacl-sparql-forbidden*)
       (when (cl-ppcre:scan (format nil "\\b~A\\b" kw) upper-clean)
         (error "SHACL-SPARQL: ~A not allowed in constraint queries" kw)))
-    ;; Nested SELECT with SELECT * or different variables — unsupported
-    (let ((first-select (search "SELECT" upper))
+    ;; Nested SELECT with SELECT * or different variables — unsupported.
+    ;; Searched on upper-clean (literals, IRIs and comments stripped) so a
+    ;; literal that merely contains the word SELECT isn't mistaken for a
+    ;; second query.
+    (let ((first-select (search "SELECT" upper-clean))
           (second-select nil))
       (when first-select
-        (setf second-select (search "SELECT" upper :start2 (+ first-select 6))))
+        (setf second-select (search "SELECT" upper-clean :start2 (+ first-select 6))))
       (when second-select
         ;; Allow if inner SELECT uses $THIS, reject SELECT * or other vars
-        (let ((after (subseq upper second-select)))
+        (let ((after (subseq upper-clean second-select)))
           (unless (cl-ppcre:scan "^SELECT\\s+\\$THIS\\b" after)
             (error "SHACL-SPARQL: unsupported subquery")))))
     ;; BIND reassigning pre-bound variables ($this, $PATH, $shapesGraph, $currentShape)
