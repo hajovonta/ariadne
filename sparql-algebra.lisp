@@ -45,9 +45,7 @@
   (etypecase node
     (null         (list nil))  ; empty pattern = Ω0
     (alg-bgp     (eval-bgp-alg (alg-bgp-triples node) graph))
-    (alg-join     (eval-join-alg
-                   (eval-algebra (alg-join-left node) graph dataset)
-                   (eval-algebra (alg-join-right node) graph dataset)))
+    (alg-join     (eval-join-dispatch (alg-join-left node) (alg-join-right node) graph dataset))
     (alg-left-join (eval-left-join-alg
                     (eval-algebra (alg-left-join-left node) graph dataset)
                     (eval-algebra (alg-left-join-right node) graph dataset)
@@ -117,6 +115,56 @@
   (if (null triples)
       (list nil)
       (match-patterns-with-envs graph triples (list nil))))
+
+(defun path-op-zero-length-free-p (path-expr)
+  "Is PATH-EXPR's operator free of the zero-length-path edge case that
+makes substituting an outer join's binding into it before evaluation
+unsafe? Only \"+\" and \"INV+\" (pure transitive closure, with no
+zero-hop case at all) qualify. Every other operator either has a
+zero-hop case itself (*, ?, a RANGE with a zero minimum) or might wrap
+one (ALT, SEQ, INV, NEG): SPARQL defines that zero-hop case, when the
+path's own endpoint is written as a variable, to range only over the
+nodes already in the graph (the dawg \"ZeroOrX ... should only return
+terms in the graph and not also terms defined in the query\" and
+\"values_and_path\" tests exist specifically to pin this down). If we
+substitute an outer join's binding into such a path before evaluating
+it, the endpoint looks pre-bound instead of variable, and that
+graph-nodes restriction is skipped, changing the result — e.g.
+VALUES ?v { 1 } . ?v <p>? ?v must find nothing on an empty graph, since
+1 is not a node of it, but substituting ?v=1 into the path up front
+and then evaluating `1 <p>? 1` would wrongly treat 1 as a bound
+endpoint and return the trivial self-loop. +/INV+ never have a
+zero-hop case, so this substitution is always safe for them."
+  (and (consp path-expr)
+       (member (symbol-name (first path-expr)) '("+" "INV+") :test #'string-equal)))
+
+(defun eval-join-dispatch (left-node right-node graph dataset)
+  "Evaluate Join(left-node, right-node). When the right operand is a
+property path (whose operator is PATH-OP-ZERO-LENGTH-FREE-P) whose start
+or end is a variable that the left operand's own first solution already
+binds, evaluate the path once per left solution with that solution
+substituted in first, instead of evaluating it unbound and
+nested-loop-joining the two full result sets afterward. A property path
+is always cheaper to evaluate with a bound endpoint (an indexed graph
+walk) than unbound (a scan from every node in the graph), so this only
+ever helps when it applies; it is skipped whenever the path doesn't
+actually share a variable with the left side, so an unrelated path is
+still evaluated exactly once, as before, rather than once per left
+solution for no benefit."
+  (let ((omega1 (eval-algebra left-node graph dataset)))
+    (if (and omega1 (alg-path-p right-node)
+             (path-op-zero-length-free-p (alg-path-path-expr right-node))
+             (let ((s (alg-path-subject right-node))
+                   (o (alg-path-object right-node))
+                   (mu1 (first omega1)))
+               (or (and (variable-p s) (assoc s mu1))
+                   (and o (variable-p o) (assoc o mu1)))))
+        (let ((results nil))
+          (dolist (mu1 omega1 (nreverse results))
+            (dolist (mu2 (eval-algebra (substitute-algebra right-node mu1) graph dataset))
+              (when (mappings-compatible-p mu1 mu2)
+                (push (merge-solutions mu1 mu2) results)))))
+        (eval-join-alg omega1 (eval-algebra right-node graph dataset)))))
 
 (defun eval-join-alg (omega1 omega2)
   "Join(Ω1, Ω2)"
@@ -727,11 +775,63 @@
 ;;; Translate Group Graph Pattern (Section 18.2.2.6)
 ;;; ============================================================
 
+(defun filter-free-vars (expr)
+  "Collect every SPARQL variable mentioned anywhere in a filter expression,
+for the filter-pushdown eligibility check in TRANSLATE-GROUP. Only
+meaningful for expressions that don't embed an ALG-EXISTS node (checked
+separately by the caller): an EXISTS's own locally-bound variables aren't
+free in the outer scope, and telling those apart from genuinely-correlated
+ones needs real analysis, so a filter containing EXISTS/NOT-EXISTS is
+simply never considered for pushdown."
+  (cond ((null expr) nil)
+        ((variable-p expr) (list expr))
+        ((atom expr) nil)
+        (t (append (filter-free-vars (car expr)) (filter-free-vars (cdr expr))))))
+
+(defun element-safe-bound-vars (e)
+  "Variables unconditionally bound by group element E, for the
+filter-pushdown check in TRANSLATE-GROUP: plain triples, property-path
+triples, BIND, and VALUES. OPTIONAL, MINUS, UNION, GRAPH,
+EXISTS/NOT-EXISTS, SUBQUERY, nested GROUP, and SERVICE are deliberately
+left out, even though some of them bind variables too — OPTIONAL/UNION
+bindings aren't unconditionally present, and the rest would need real
+analysis to be sure. Leaving them out only means a filter needing one of
+their variables is applied at the end of the group, exactly as it was
+before pushdown existed: never wrong, just not sped up."
+  (cond
+    ((and (consp e) (symbolp (car e))
+          (or (sym-name-equal (car e) "BIND") (sym-name-equal (car e) "INLINE-BIND")))
+     (when (variable-p (second e)) (list (second e))))
+    ((and (consp e) (symbolp (car e)) (sym-name-equal (car e) "VALUES"))
+     (let ((spec (second e)))
+       (if (variable-p spec) (list spec) (remove-if-not #'variable-p spec))))
+    ;; Property path triple: (s (path-op ...) o)
+    ((and (consp e) (= 3 (length e))
+          (consp (second e)) (symbolp (first (second e))))
+     (remove-if-not #'variable-p (list (first e) (third e))))
+    ;; Plain triple pattern
+    ((and (consp e) (= 3 (length e)))
+     (remove-if-not #'variable-p e))
+    (t nil)))
+
 (defun translate-group (elements)
   "Translate a group graph pattern into an algebra node.
-   Implements the algorithm from Section 18.2.2.6."
+   Implements the algorithm from Section 18.2.2.6.
+
+   FILTERs are pushed down to the earliest point in this same group where
+   all of their variables are already bound by a preceding triple,
+   property-path triple, BIND, or VALUES (ELEMENT-SAFE-BOUND-VARS).
+   Applying a filter there instead of at the end of the group can only
+   discard the same rows sooner: a FILTER's truth value depends only on
+   the bindings it mentions, not on where it is written or evaluated, so
+   this never changes the result, it only avoids building large
+   intermediate joins that the filter would have pruned anyway. A filter
+   that embeds EXISTS/NOT-EXISTS, or whose variables are only bound by
+   something not in that safe list (OPTIONAL, UNION, GRAPH, ...), is
+   applied at the end of the group exactly as before pushdown existed."
   (when (null elements) (return-from translate-group nil))
   (let ((filters nil)
+        (pushdown-candidates nil)
         (g nil))  ; starts as empty pattern (nil = Ω0)
     ;; First pass: collect FILTERs (they apply to the whole group)
     ;; and translate EXISTS/NOT-EXISTS within them
@@ -739,12 +839,14 @@
       (dolist (e elements)
         (if (and (consp e) (symbolp (car e)) (sym-name-equal (car e) "FILTER"))
             (dolist (f (rest e))
-              (push (translate-filter-expr f) filters))
+              (push (translate-filter-expr f) pushdown-candidates))
             (push e non-filter-elements)))
       (setf non-filter-elements (nreverse non-filter-elements))
+      (setf pushdown-candidates (nreverse pushdown-candidates))
       ;; Second pass: process each element in order
       ;; Adjacent triple patterns are collected into a single BGP (Section 18.2.2.5)
-      (let ((pending-triples nil))
+      (let ((pending-triples nil)
+            (bound-vars nil))
         (flet ((flush-bgp ()
                  (when pending-triples
                    (setf g (make-join g (make-bgp (nreverse pending-triples))))
@@ -820,10 +922,26 @@
           ((and (consp e) (= 3 (length e)))
            (push e pending-triples))
           ;; Unknown — skip
-          (t nil)))
+          (t nil))
+        ;; Filter pushdown: apply any pending candidate whose variables are
+        ;; now all bound, as soon as possible after this element.
+        (dolist (v (element-safe-bound-vars e)) (pushnew v bound-vars :test #'eq))
+        (when pushdown-candidates
+          (let ((still-pending nil))
+            (dolist (f pushdown-candidates)
+              (if (and (not (some #'alg-exists-p (flatten-expr f)))
+                       (subsetp (filter-free-vars f) bound-vars :test #'eq))
+                  (progn (flush-bgp) (setf g (make-alg-filter f g)))
+                  (push f still-pending)))
+            (setf pushdown-candidates (nreverse still-pending)))))
       ;; Flush any remaining pending triples
       (flush-bgp))))
-    ;; Apply collected filters to the whole group
+    ;; Apply any FILTER-clause filters that never became eligible for
+    ;; pushdown (e.g. they reference a variable only OPTIONAL/UNION binds,
+    ;; or they embed EXISTS/NOT-EXISTS)
+    (dolist (f pushdown-candidates)
+      (setf g (make-alg-filter f g)))
+    ;; Apply EXISTS/NOT-EXISTS-as-pattern filters (always at the end, as before)
     (dolist (f (nreverse filters))
       (setf g (make-alg-filter f g)))
     ;; Simplification: Join(nil, A) → A
