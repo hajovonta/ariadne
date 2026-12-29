@@ -7,18 +7,25 @@
 ;;; String Interning
 ;;; ==========================================================================
 
-(defvar *intern-table* (make-hash-table :test 'equal))
+(defvar *intern-table* (make-hash-table :test 'equal :weakness :value :synchronized t))
 (defvar *intern-lock* (bt:make-lock "intern-lock"))
 
 (defun intern-string (s)
-  "Return a shared copy of string S, deduplicating repeated strings."
+  "Return a shared copy of string S, deduplicating repeated strings.
+Entries are held weakly: once nothing but this table references an interned
+string, it can be GC'd and the slot reused for a new value."
   (bt:with-lock-held (*intern-lock*)
     (or (gethash s *intern-table*)
         (setf (gethash s *intern-table*) s))))
 
 (defun clear-intern-table ()
+  "Drop all interned strings and literals.
+Only safe when no live graph still references them: this breaks the EQ
+sharing those graphs rely on. With the tables now weak on value, this is
+rarely needed; GC reclaims dead entries on its own."
   (bt:with-lock-held (*intern-lock*)
-    (clrhash *intern-table*)))
+    (clrhash *intern-table*)
+    (clrhash *literal-intern*)))
 
 ;;; ==========================================================================
 ;;; Triple
@@ -30,14 +37,16 @@
 (defstruct (rdf-literal (:constructor %make-rdf-literal (value datatype &optional language)))
   value datatype language)
 
-(defvar *literal-intern* (make-hash-table :test 'equal))
+(defvar *literal-intern* (make-hash-table :test 'equal :weakness :value :synchronized t))
 
 (defun intern-literal (value datatype &optional language)
-  "Return an interned rdf-literal. Identical literals are EQ."
+  "Return an interned rdf-literal. Identical literals are EQ.
+Entries are held weakly, same as *intern-table*: see intern-string."
   (let ((key (list value datatype language)))
-    (or (gethash key *literal-intern*)
-        (setf (gethash key *literal-intern*)
-              (%make-rdf-literal value datatype language)))))
+    (bt:with-lock-held (*intern-lock*)
+      (or (gethash key *literal-intern*)
+          (setf (gethash key *literal-intern*)
+                (%make-rdf-literal value datatype language))))))
 
 (defmethod print-object ((lit rdf-literal) stream)
   (if *print-escape*
