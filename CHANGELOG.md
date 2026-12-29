@@ -70,6 +70,28 @@ starts from 2026-12-29; changes before that are only in the git history
   outer EXISTS's own pattern not recursing into a nested EXISTS found
   inside a filter expression there.
 
+### Performance
+
+- `sparql-via-algebra`: a group with two independent, separately
+  filtered triple patterns (e.g. `?a ex:name ?x . FILTER(?x = "n0")
+  ?b ex:name ?y . FILTER(?y = "n1")`) cross-joined the two patterns in
+  full — O(n²) rows and memory — before either filter had a chance to
+  prune anything, because every `FILTER` in a group was applied only
+  after the whole group was joined. Filters are now applied as soon as
+  a preceding triple, property-path triple, `BIND`, or `VALUES` in the
+  same group has bound all of their variables, which can only discard
+  the same rows sooner and never changes the result.
+- `sparql-via-algebra`: a property path whose start or end was already
+  bound by an earlier pattern in the same group (e.g. `?a ex:name "n0" .
+  ?a ex:next+ ?z`) still evaluated as if that endpoint were free — a
+  full scan from every node in the graph instead of the cheap indexed
+  walk a bound endpoint allows — because a `Join`'s two sides were
+  always evaluated independently before being combined. Worse than
+  quadratic in practice; a chain of 400 nodes timed out at 20s where it
+  now takes a few milliseconds. Scoped to path operators that can't
+  exhibit SPARQL's zero-length-path edge case (`+` and `INV+` only —
+  see the commit for why `*`/`?`/a zero-minimum `RANGE` are excluded).
+
 ## [0.1.0] — 2026-04-15
 
 First tagged release. See `git log v0.1.0` for history up to this point,
