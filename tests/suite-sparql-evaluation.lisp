@@ -1,0 +1,356 @@
+;;;; tests/suite-sparql-evaluation.lisp
+;;;; Regression tests for the SPARQL algebra evaluator (sparql-via-algebra,
+;;;; and sparql, which runs on it): EXISTS in filter expressions, N-ary
+;;;; UNION, property paths in joins and EXISTS, and evaluation cost.
+;;;; Bug reports: /tmp/ariadne-bugs/2026-12-28-* .. 2026-12-30-* (janus-forms).
+
+(in-package #:ariadne/tests)
+
+(in-suite :sparql-evaluation)
+
+(defparameter *sev-ns* "http://example.org/")
+
+(defun sev-iri (name) (concatenate 'string *sev-ns* name))
+
+(defun sev-local (term)
+  "TERM with the example namespace removed, for readable expected values."
+  (if (and (stringp term)
+           (> (length term) (length *sev-ns*))
+           (string= *sev-ns* term :end2 (length *sev-ns*)))
+      (subseq term (length *sev-ns*))
+      term))
+
+(defun sev-query (g where &key (select "?s") (fn #'sparql-via-algebra))
+  "Run SELECT SELECT WHERE { WHERE } on G with ex: predeclared."
+  (funcall fn g (format nil "PREFIX ex: <~A> SELECT ~A WHERE { ~A }" *sev-ns* select where)))
+
+(defun sev-rows (g where &rest args)
+  "Rows of SEV-QUERY with local names, sorted, for order-independent comparison."
+  (sort (mapcar (lambda (row) (mapcar #'sev-local row)) (apply #'sev-query g where args))
+        #'string< :key #'prin1-to-string))
+
+(defun sev-add (g s p o)
+  (add-triple g (sev-iri s) (sev-iri p) (if (stringp o) (sev-iri o) o)))
+
+;;; ==========================================================================
+;;; EXISTS used as an expression keeps the FILTERs inside its group
+;;; (2026-12-28-exists-expression-filter)
+;;; ==========================================================================
+
+(defun sev-name-graph ()
+  (let ((g (make-graph :name "sev-name")))
+    (sev-add g "s" "name" (intern-literal "car" +xsd-string+))
+    g))
+
+(test exists-expression-applies-inner-filter
+  "FILTER(EXISTS { ... FILTER(...) }) applies the inner FILTER, like the
+statement form FILTER EXISTS { ... } does"
+  (let ((g (sev-name-graph)))
+    (is (null (sev-rows g "?s ex:name ?any . FILTER EXISTS { ?s ex:name ?n . FILTER(?n = \"nope\") }")))
+    (is (null (sev-rows g "?s ex:name ?any . FILTER(EXISTS { ?s ex:name ?n . FILTER(?n = \"nope\") })")))
+    (is (equal '(("s"))
+               (sev-rows g "?s ex:name ?any . FILTER(EXISTS { ?s ex:name ?n . FILTER(?n = \"car\") })")))))
+
+(test exists-expression-inside-or-applies-inner-filter
+  "EXISTS inside || applies the FILTER inside its group"
+  (let ((g (sev-name-graph)))
+    (is (null (sev-rows g "?s ex:name ?any . FILTER(EXISTS { ?s ex:name ?n . FILTER(?n = \"nope\") } || 1 = 2)")))
+    (is (equal '(("s"))
+               (sev-rows g "?s ex:name ?any . FILTER(EXISTS { ?s ex:name ?n . FILTER(?n = \"car\") } || 1 = 2)")))))
+
+(test not-exists-expression-applies-inner-filter
+  "FILTER(!EXISTS { ... }) and FILTER(NOT EXISTS { ... }) apply the inner FILTER"
+  (let ((g (sev-name-graph)))
+    (is (equal '(("s"))
+               (sev-rows g "?s ex:name ?any . FILTER(!EXISTS { ?s ex:name ?n . FILTER(?n = \"nope\") })")))
+    (is (equal '(("s"))
+               (sev-rows g "?s ex:name ?any . FILTER(NOT EXISTS { ?s ex:name ?n . FILTER(?n = \"nope\") })")))
+    (is (null (sev-rows g "?s ex:name ?any . FILTER(!EXISTS { ?s ex:name ?n . FILTER(?n = \"car\") })")))))
+
+;;; ==========================================================================
+;;; A nested EXISTS sees variables bound outside the enclosing EXISTS
+;;; (2026-12-29-nested-exists-expression)
+;;; ==========================================================================
+
+(defun sev-nested-exists-graph ()
+  "ex:a ex:p ex:b . ex:c ex:q ex:d (ex:a has no ex:q, ex:c does)."
+  (let ((g (make-graph :name "sev-nested-exists")))
+    (sev-add g "a" "p" "b")
+    (sev-add g "c" "q" "d")
+    g))
+
+(test nested-exists-sees-outer-binding
+  "In FILTER EXISTS { P . FILTER EXISTS { Q } }, a variable of Q bound by
+the main pattern keeps its binding when Q is evaluated"
+  (let ((g (sev-nested-exists-graph)))
+    (is (null (sev-rows g "?s ex:p ?o . FILTER EXISTS { ?s ex:p ?x . FILTER EXISTS { ?s ex:q ?y } }")))
+    (is (null (sev-rows g "?s ex:p ?o . FILTER EXISTS { ?s ex:p ?x . FILTER(EXISTS { ?s ex:q ?y }) }")))
+    (is (equal '(("a"))
+               (sev-rows g "?s ex:p ?o . FILTER NOT EXISTS { ?s ex:p ?x . FILTER(EXISTS { ?s ex:q ?y }) }")))
+    (is (equal '(("a"))
+               (sev-rows g "?s ex:p ?o . FILTER EXISTS { ?s ex:p ?x . FILTER(NOT EXISTS { ?s ex:q ?y }) }")))))
+
+;;; ==========================================================================
+;;; UNION with three or more branches (2026-12-28-nested-union)
+;;; ==========================================================================
+
+(defun sev-union-graph ()
+  "?v ex:type ?t matches v1, v2, w and nope; the UNIONs select among them."
+  (let ((g (make-graph :name "sev-union")))
+    (sev-add g "v1" "type" "A")
+    (sev-add g "v2" "type" "B")
+    (sev-add g "v2" "p" "w")
+    (sev-add g "w" "type" "C")
+    (sev-add g "nope" "type" "Z")
+    g))
+
+(defun sev-union-rows (where &key (fn #'sparql-via-algebra))
+  (sev-rows (sev-union-graph) (concatenate 'string "?v ex:type ?t . " where)
+            :select "DISTINCT ?v" :fn fn))
+
+(test union-three-flat-branches
+  "{A} UNION {B} UNION {C} keeps only rows allowed by one of the branches"
+  (is (equal '(("v1") ("v2"))
+             (sev-union-rows "{ ?v ex:type ex:E } UNION { ?v ex:type ex:A } UNION { ?v ex:type ex:B }")))
+  (is (equal '(("v1"))
+             (sev-union-rows "{ ?v ex:type ex:A } UNION { ?v ex:type ex:E } UNION { ?v ex:type ex:F }")))
+  (is (equal '(("v1"))
+             (sev-union-rows "{ ?v ex:type ex:E } UNION { ?v ex:type ex:F } UNION { ?v ex:type ex:A }"))))
+
+(test union-three-branches-nested-union-in-middle
+  "A three-branch UNION whose middle branch has its own UNION"
+  (is (equal '(("v1") ("v2"))
+             (sev-union-rows "{ ?v ex:type ex:A } UNION { ?v ex:type ex:B ; ex:p ?w . { ?w ex:type ex:C } UNION { ?w ex:type ex:D } } UNION { ?v ex:type ex:E }"))))
+
+(test union-binary-nesting-unchanged
+  "Two-branch unions, nested in either branch, give the same result"
+  (is (equal '(("v1") ("v2"))
+             (sev-union-rows "{ { ?v ex:type ex:E } UNION { ?v ex:type ex:A } } UNION { ?v ex:type ex:B }")))
+  (is (equal '(("v1") ("v2"))
+             (sev-union-rows "{ ?v ex:type ex:E } UNION { { ?v ex:type ex:A } UNION { ?v ex:type ex:B } }"))))
+
+;;; ==========================================================================
+;;; Property paths inside FILTER EXISTS / NOT EXISTS
+;;; (2026-12-28-star-path-in-exists)
+;;; ==========================================================================
+
+(defun sev-reach-graph ()
+  "ex:a -p-> ex:b -p-> ex:c; ex:x is not reachable from ex:a. ex:a is
+tagged root; ex:a, ex:c and ex:x are tagged cand."
+  (let ((g (make-graph :name "sev-reach")))
+    (sev-add g "a" "p" "b")
+    (sev-add g "b" "p" "c")
+    (sev-add g "a" "tag" "root")
+    (dolist (o '("a" "c" "x")) (sev-add g o "tag" "cand"))
+    g))
+
+(defun sev-reach-rows (filter &key (fn #'sparql-via-algebra))
+  (sev-rows (sev-reach-graph)
+            (concatenate 'string "?s ex:tag ex:root . ?o ex:tag ex:cand . " filter)
+            :select "?o" :fn fn))
+
+(test star-path-in-exists-checks-reachability
+  "FILTER [NOT] EXISTS { ?s p* ?o } with both ends bound is true only for
+reachable ?o (including ?o = ?s)"
+  (is (equal '(("a") ("c")) (sev-reach-rows "FILTER EXISTS { ?s ex:p* ?o }")))
+  (is (equal '(("x")) (sev-reach-rows "FILTER NOT EXISTS { ?s ex:p* ?o }")))
+  (is (equal '(("a") ("c")) (sev-reach-rows "FILTER EXISTS { ex:a ex:p* ?o }"))))
+
+(test plus-path-in-exists-unchanged
+  "p+ inside EXISTS excludes the zero-length match"
+  (is (equal '(("c")) (sev-reach-rows "FILTER EXISTS { ?s ex:p+ ?o }")))
+  (is (equal '(("a") ("x")) (sev-reach-rows "FILTER NOT EXISTS { ?s ex:p+ ?o }"))))
+
+;;; ==========================================================================
+;;; sparql runs on the algebra evaluator (CHANGELOG, "Changed")
+;;; ==========================================================================
+
+(test sparql-entry-point-handles-union-and-paths-in-exists
+  "The documented sparql function handles queries the old query-DSL
+interpreter failed on when reached through the string parser"
+  (is (equal '(("v1") ("v2"))
+             (sev-union-rows "{ ?v ex:type ex:A } UNION { ?v ex:type ex:B }" :fn #'sparql)))
+  (is (equal '(("v1") ("v2"))
+             (sev-union-rows "{ ?v ex:type ex:E } UNION { ?v ex:type ex:A } UNION { ?v ex:type ex:B }"
+                             :fn #'sparql)))
+  (is (equal '(("a") ("c")) (sev-reach-rows "FILTER EXISTS { ?s ex:p* ?o }" :fn #'sparql)))
+  (is (equal '(("c")) (sev-reach-rows "FILTER EXISTS { ?s ex:p+ ?o }" :fn #'sparql))))
+
+;;; ==========================================================================
+;;; Zero-length paths in a join (SPARQL 1.1 section 18.4): with both ends
+;;; variables, the zero-length step only matches nodes of the graph; with a
+;;; constant end, the constant matches itself even if not in the graph.
+;;; ==========================================================================
+
+(defun sev-path-graph ()
+  "a -p-> b -p-> c, d -p-> d, _:b1 -p-> a; a, b and x are tagged root (x
+has no p edges); a ex:n 1."
+  (let ((g (make-graph :name "sev-path")))
+    (sev-add g "a" "p" "b")
+    (sev-add g "b" "p" "c")
+    (sev-add g "d" "p" "d")
+    (add-triple g "_:b1" (sev-iri "p") (sev-iri "a"))
+    (dolist (s '("a" "b" "x")) (sev-add g s "tag" "root"))
+    (sev-add g "a" "n" (intern-literal 1 +xsd-integer+))
+    g))
+
+(test zero-length-path-joined-with-earlier-pattern
+  "* and ? after a pattern that binds one end give the same rows as the
+plain join"
+  (let ((g (sev-path-graph)))
+    (is (equal '(("a" "a") ("a" "b") ("a" "c") ("b" "b") ("b" "c") ("x" "x"))
+               (sev-rows g "?s ex:tag ex:root . ?s ex:p* ?o" :select "?s ?o")))
+    (is (equal '(("a" "a") ("a" "b") ("b" "b") ("b" "c") ("x" "x"))
+               (sev-rows g "?s ex:tag ex:root . ?s ex:p? ?o" :select "?s ?o")))
+    (is (equal '(("a" "_:b1") ("a" "a") ("b" "_:b1") ("b" "a") ("b" "b") ("x" "x"))
+               (sev-rows g "?s ex:tag ex:root . ?o ex:p* ?s" :select "?s ?o")))))
+
+(test zero-length-path-value-not-in-graph
+  "A value bound by VALUES that is not a node of the graph matches nothing
+through the zero-length step when both path ends are variables"
+  (let ((g (sev-path-graph))
+        (empty (make-graph :name "sev-empty")))
+    (is (null (sev-rows g "VALUES ?v { ex:zz } ?v ex:p* ?o" :select "?v ?o")))
+    (is (null (sev-rows g "VALUES ?v { ex:zz } ?v ex:p? ?o" :select "?v ?o")))
+    (is (null (sev-rows g "VALUES ?o { ex:zz } ?s ex:p* ?o" :select "?s ?o")))
+    (is (null (sev-rows empty "VALUES ?v { 1 } ?v ex:p? ?v" :select "?v")))
+    (is (null (sev-rows empty "VALUES ?v { 1 } ?v ex:p* ?v" :select "?v")))
+    ;; 1 is a node of G (object of ex:n), so here it matches itself
+    (is (= 1 (length (sev-rows g "VALUES ?v { 1 } ?v ex:p? ?v" :select "?v"))))))
+
+(test zero-length-path-constant-end-matches-itself
+  "With a constant end, the constant matches itself even if it is not a
+node of the graph"
+  (let ((g (sev-path-graph)))
+    (is (equal '(("zz")) (sev-rows g "VALUES ?o { ex:zz } ex:zz ex:p* ?o" :select "?o")))
+    (is (equal '(("zz")) (sev-rows g "VALUES ?o { ex:zz } ex:zz ex:p? ?o" :select "?o")))
+    (is (equal '(("zz")) (sev-rows g "VALUES ?s { ex:a ex:zz } ?s ex:p* ex:zz" :select "?s")))))
+
+(test zero-length-path-literal-end
+  "A literal bound by an earlier pattern still matches itself through p*"
+  (let ((rows (sev-query (sev-path-graph) "?s ex:n ?n . ?n ex:p* ?m" :select "?s ?n ?m")))
+    (is (= 1 (length rows)))
+    (is (equal "a" (sev-local (first (first rows)))))
+    (is (equal (ariadne::lit-val (second (first rows))) (ariadne::lit-val (third (first rows)))))))
+
+;;; ==========================================================================
+;;; Same variable at both ends of a path
+;;; ==========================================================================
+
+(defun sev-cycle-graph ()
+  "a -p-> b -p-> c, d -p-> d (self loop), e -p-> f -p-> e (2-cycle)."
+  (let ((g (make-graph :name "sev-cycle")))
+    (dolist (edge '(("a" "b") ("b" "c") ("d" "d") ("e" "f") ("f" "e")))
+      (sev-add g (first edge) "p" (second edge)))
+    g))
+
+(test same-variable-path-ends-unbound
+  "?s P ?s returns only nodes the path leads back to themselves"
+  (let ((g (sev-cycle-graph)))
+    (is (equal '(("d") ("e") ("f")) (sev-rows g "?s ex:p+ ?s")))
+    (is (equal '(("a") ("b") ("c") ("d") ("e") ("f")) (sev-rows g "?s ex:p* ?s")))
+    (is (equal '(("a") ("b") ("c") ("d") ("e") ("f")) (sev-rows g "?s ex:p? ?s")))
+    (is (equal '(("d") ("e") ("f")) (sev-rows g "?s ex:p/ex:p ?s")))))
+
+(test same-variable-path-binds-once
+  "SELECT * over ?s P ?s has one column: the variable is bound once"
+  (let ((rows (sev-query (sev-cycle-graph) "?s ex:p* ?s" :select "*")))
+    (is (= 6 (length rows)))
+    (is (every (lambda (row) (= 1 (length row))) rows))))
+
+(test same-variable-path-after-earlier-pattern
+  "?s P ?s after a pattern that binds ?s returns each ?s once"
+  (let ((g (sev-path-graph)))
+    (is (equal '(("a") ("b") ("x")) (sev-rows g "?s ex:tag ex:root . ?s ex:p* ?s")))
+    (is (equal '(("a") ("b") ("x")) (sev-rows g "?s ex:tag ex:root . ?s ex:p? ?s")))
+    (is (null (sev-rows g "?s ex:tag ex:root . ?s ex:p+ ?s")))))
+
+;;; ==========================================================================
+;;; Evaluation cost. Each test counts the triple lookups (GET-TRIPLES calls)
+;;; one query makes, which is deterministic, unlike time. The limits are
+;;; several times the current count; before the fixes the counts grew with
+;;; the square of the graph size (at N = 100: thousands to tens of
+;;; thousands of lookups for one or two result rows).
+;;; (2026-12-29-filter-after-join, 2026-12-30-pushdown-splits-bgp)
+;;; ==========================================================================
+
+(defclass sev-counting-graph (ariadne::graph)
+  ((lookups :initform 0 :accessor sev-lookups))
+  (:documentation "A graph that counts GET-TRIPLES calls."))
+
+(defmethod get-triples :around ((g sev-counting-graph) &key subject predicate object)
+  (declare (ignore subject predicate object))
+  (incf (sev-lookups g))
+  (call-next-method))
+
+(defun sev-chain-graph (n)
+  "N nodes ex:cI with ex:name \"nI\", chained by ex:next."
+  (let ((g (make-instance 'sev-counting-graph :name "sev-chain")))
+    (dotimes (i n)
+      (sev-add g (format nil "c~D" i) "name" (intern-literal (format nil "n~D" i) +xsd-string+))
+      (when (> i 0)
+        (sev-add g (format nil "c~D" (1- i)) "next" (format nil "c~D" i))))
+    g))
+
+(defun sev-family-graph (n)
+  "N parents ex:pI, each with children ex:pI-a and ex:pI-b; each child has
+ex:index and ex:sym. Only ex:p0 is ex:kind ex:Wanted."
+  (let ((g (make-instance 'sev-counting-graph :name "sev-family")))
+    (sev-add g "p0" "kind" "Wanted")
+    (dotimes (i n)
+      (let ((p (format nil "p~D" i)))
+        (loop for suffix in '("a" "b")
+              for idx from 1
+              for c = (format nil "~A-~A" p suffix)
+              do (sev-add g p "child" c)
+                 (sev-add g c "index" (intern-literal idx +xsd-integer+))
+                 (sev-add g c "sym" (if (= idx 1) "KEY" "OTHER")))))
+    g))
+
+(defun sev-count-lookups (g where &key (select "?a"))
+  "Run the query on counting graph G; return (values row-count lookups)."
+  (setf (sev-lookups g) 0)
+  (let ((rows (sev-query g where :select select)))
+    (values (length rows) (sev-lookups g))))
+
+(defmacro sev-is-cheap (form max-lookups expected-rows)
+  `(multiple-value-bind (rows lookups) ,form
+     (is (= ,expected-rows rows))
+     (is (<= lookups ,max-lookups)
+         "~D triple lookups, limit ~D" lookups ,max-lookups)))
+
+(test cost-filter-applied-before-cross-join
+  "Two independent filtered patterns are filtered before they are joined"
+  (sev-is-cheap (sev-count-lookups (sev-chain-graph 100)
+                                   "?a ex:name ?x . FILTER(?x = \"n0\") ?b ex:name ?y . FILTER(?y = \"n1\")")
+                10 1))
+
+(test cost-plus-path-from-bound-start
+  "?a ex:next+ ?z with ?a bound by an earlier pattern walks from ?a only"
+  (sev-is-cheap (sev-count-lookups (sev-chain-graph 100)
+                                   "?a ex:name \"n0\" . ?a ex:next+ ?z . ?z ex:name \"n3\"")
+                500 1))
+
+(test cost-star-path-from-bound-start
+  "?a ex:next* ?z with ?a bound by an earlier pattern walks from ?a only"
+  (sev-is-cheap (sev-count-lookups (sev-chain-graph 100)
+                                   "?a ex:name \"n0\" . ?a ex:next* ?z . ?z ex:name \"n3\"")
+                500 1))
+
+(test cost-path-after-empty-pattern
+  "A path after a pattern with no solutions is not evaluated"
+  (sev-is-cheap (sev-count-lookups (sev-chain-graph 100)
+                                   "?a ex:name \"none\" . ?a ex:next+ ?z . ?z ex:name \"n3\"")
+                10 0))
+
+(test cost-filter-does-not-split-bgp
+  "A FILTER on a variable bound in the middle of a chain of patterns does
+not split the chain into separately evaluated parts"
+  (dolist (filter-place '(:middle :end))
+    (sev-is-cheap (sev-count-lookups
+                   (sev-family-graph 100)
+                   (format nil "?p ex:kind ex:Wanted . ?p ex:child ?k . ?k ex:sym ?ks ; ex:index ?ki . ~A ?p ex:child ?v . ?v ex:index ?vi . ~A"
+                           (if (eq filter-place :middle) "FILTER(?ks IN (ex:KEY))" "")
+                           (if (eq filter-place :end) "FILTER(?ks IN (ex:KEY))" ""))
+                   :select "?p ?v")
+                  100 2)))

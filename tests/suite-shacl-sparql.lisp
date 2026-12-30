@@ -300,3 +300,38 @@ ex:shape a sh:NodeShape ;
   sh:targetSubjectsOf ex:p ;
   sh:sparql [ sh:message \"bad\" ; sh:select \"SELECT $this ?path ?value WHERE { $this ?value ?o } ; LOAD <http://example.org/g>\" ] .")
     (signals error (shacl-validate g))))
+
+;;; ==========================================================================
+;;; Regression: the nested-SELECT check must not match SELECT inside a
+;;; string literal (2026-12-28-select-in-literal).
+;;; ==========================================================================
+
+(defun shacl-sparql-text-shape (g needle)
+  "Shape flagging ex:text values that contain NEEDLE."
+  (shacl-sparql-shapes g (format nil "
+ex:shape a sh:NodeShape ;
+  sh:targetSubjectsOf ex:text ;
+  sh:sparql [ sh:message \"sql\" ; sh:select \"\"\"
+    PREFIX ex: <http://example.org/>
+    SELECT $this WHERE { $this ex:text ?t . FILTER(CONTAINS(?t, \"~A\")) }\"\"\" ] ." needle)))
+
+(test shacl-sparql-select-in-string-literal-allowed
+  "A string literal containing SELECT is not taken for a nested subquery"
+  (dolist (needle '("SELECT" "FROM"))
+    (let ((g (make-graph :name "shsp-select-literal")))
+      (add-triple g (ex "q") (ex "text")
+                  (intern-literal "SELECT * FROM users WHERE id = 1" +xsd-string+))
+      (shacl-sparql-text-shape g needle)
+      (is (= 1 (length (getf (shacl-validate g) :results)))
+          "needle ~S" needle))))
+
+(test shacl-sparql-unsupported-subquery-still-rejected
+  "A real nested SELECT * is still rejected"
+  (let ((g (make-graph :name "shsp-subquery")))
+    (add-triple g (ex "q") (ex "text") "x")
+    (shacl-sparql-shapes g "
+ex:shape a sh:NodeShape ;
+  sh:targetSubjectsOf ex:text ;
+  sh:sparql [ sh:message \"m\" ; sh:select \"\"\"
+    SELECT $this WHERE { $this <http://example.org/text> ?t . { SELECT * WHERE { ?a ?b ?c } } }\"\"\" ] .")
+    (signals error (shacl-validate g))))

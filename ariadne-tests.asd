@@ -71,6 +71,7 @@
                              (:file "suite-shacl")
                              (:file "suite-shacl-w3c")
                              (:file "suite-shacl-sparql")
-                             (:file "suite-sparql-filter-extended"))))
+                             (:file "suite-sparql-filter-extended")
+                             (:file "suite-sparql-evaluation"))))
   :perform (asdf:test-op (o c)
                     (uiop:symbol-call :fiveam :run! :ariadne)))

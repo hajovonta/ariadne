@@ -318,6 +318,10 @@
   :description "Extended SPARQL FILTER: functions, boolean ops, URI comparison"
   :in :ariadne)
 
+(def-suite :sparql-evaluation
+  :description "SPARQL algebra evaluation: EXISTS, UNION, property paths in joins, evaluation cost"
+  :in :ariadne)
+
 ;; =============================================================================
 ;; Helper functions
 ;; =============================================================================

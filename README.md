@@ -170,6 +170,7 @@ Tested on SBCL and ECL.
 | `:sparql-parser-extended` | CONSTRUCT, OPTIONAL, UNION, GROUP BY, HAVING, OFFSET |
 | `:sparql-parser-paths` | Property paths and BIND in SPARQL parser |
 | `:sparql-filter-extended` | FILTER: boolean operators, NOT, BOUND, isLiteral, true/false |
+| `:sparql-evaluation` | Algebra evaluator: EXISTS with inner FILTERs, nested EXISTS, N-ary UNION, property paths in joins and EXISTS, zero-length paths, evaluation cost |
 | `:sparql-update` | SPARQL UPDATE: INSERT DATA, DELETE DATA |
 | `:sparql-endpoint` | SPARQL HTTP endpoint |
 | `:compact-index` | Compact index correctness |
@@ -187,7 +188,7 @@ Tested on SBCL and ECL.
 | `:pagination` | Query result pagination |
 | `:backup` | Backup/restore with versioning |
 | `:prefix-registry` | Prefix registry for short URIs |
-| `:memory-usage` | Memory usage reporting |
+| `:memory-usage` | Memory usage reporting, intern tables release strings of dead graphs |
 | `:skolemization` | Blank node skolemization |
 | `:delete-where` | DELETE WHERE and SPARQL DESCRIBE |
 | `:full-text-search` | Full-text search over literals |
