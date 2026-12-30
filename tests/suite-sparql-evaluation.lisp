@@ -369,3 +369,48 @@ not split the chain into separately evaluated parts"
                            (if (eq filter-place :end) "FILTER(?ks IN (ex:KEY))" ""))
                    :select "?p ?v")
                   100 2)))
+
+;;; ==========================================================================
+;;; FILTER (NOT) EXISTS is evaluated once per distinct value of the
+;;; variables in its group, not once per row (2026-12-30-exists-per-row)
+;;; ==========================================================================
+
+(defun sev-parent-graph (n &key (class 'sev-counting-graph))
+  "One parent ex:p of type ex:P with N items ex:cI, chained by ex:child
+from ex:p, so ex:p ex:child+ reaches all of them."
+  (let ((g (make-instance class :name "sev-parent")))
+    (sev-add g "p" "type" "P")
+    (dotimes (i n)
+      (let ((c (format nil "c~D" i)))
+        (sev-add g "p" "item" c)
+        (sev-add g (if (zerop i) "p" (format nil "c~D" (1- i))) "child" c)))
+    g))
+
+(test cost-exists-once-per-distinct-binding
+  "A NOT EXISTS that only depends on ?p is evaluated once, not once per
+?i row, wherever it is written in the group"
+  (dolist (where '("?p ex:type ex:P . FILTER NOT EXISTS { ?p ex:child+ ?x . ?x ex:type ex:Absent } ?p ex:item ?i ."
+                   "?p ex:type ex:P . ?p ex:item ?i . FILTER NOT EXISTS { ?p ex:child+ ?x . ?x ex:type ex:Absent }"))
+    (sev-is-cheap (sev-count-lookups (sev-parent-graph 100) where :select "?i")
+                  500 100)))
+
+(test exists-depending-on-row-variable-still-per-row
+  "An EXISTS that uses a variable that differs per row gives a result per row"
+  (let ((g (make-graph :name "sev-exists-per-row")))
+    (dolist (i '("i1" "i2" "i3")) (sev-add g "p" "item" i))
+    (sev-add g "i2" "tag" "t")
+    (is (equal '(("i2")) (sev-rows g "ex:p ex:item ?i . FILTER EXISTS { ?i ex:tag ?t }" :select "?i")))
+    (is (equal '(("i1") ("i3")) (sev-rows g "ex:p ex:item ?i . FILTER NOT EXISTS { ?i ex:tag ?t }" :select "?i")))
+    (is (equal '(("i1") ("i3"))
+               (sev-rows g "ex:p ex:item ?i . FILTER EXISTS { ex:p ex:item ?j . FILTER(?j != ?i) . FILTER NOT EXISTS { ?i ex:tag ?t } }"
+                         :select "?i")))))
+
+(test exists-with-rand-not-cached
+  "An EXISTS whose group calls RAND() is evaluated per row: on 200 rows
+with RAND() < 0.5, some rows pass and some don't (chance of a false
+failure: about 2^-199)"
+  (let ((g (make-graph :name "sev-rand")))
+    (dotimes (i 200) (sev-add g "p" "item" (format nil "i~D" i)))
+    (let ((n (length (sev-query g "ex:p ex:item ?i . FILTER EXISTS { ex:p ex:item ex:i0 FILTER(RAND() < 0.5) }"
+                                :select "?i"))))
+      (is (< 0 n 200) "~D of 200 rows passed" n))))

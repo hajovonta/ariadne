@@ -564,7 +564,8 @@ shares with the outer one."
     ((variable-p expr) (or (lookup-binding expr env) expr))
     ((alg-exists-p expr)
      (make-alg-exists (substitute-algebra (alg-exists-pattern expr) env)
-                       (alg-exists-negated expr)))
+                       (alg-exists-negated expr)
+                       (alg-exists-vars expr)))
     ((atom expr) expr)
     (t (mapcar (lambda (x) (subst-vars x env)) expr))))
 

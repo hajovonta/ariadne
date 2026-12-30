@@ -32,7 +32,11 @@
 ;; AggregateJoin(A1,...,An) — Section 18.5.1
 (defstruct (alg-agg-join (:constructor make-agg-join (aggregations group-node)))
   aggregations group-node)
-(defstruct (alg-exists (:constructor make-alg-exists (pattern negated))) pattern negated)
+;; VARS: the variables written anywhere in the EXISTS group, or :UNKNOWN.
+;; A superset of the variables the EXISTS result depends on, so the
+;; result can be cached per solution by their values (EVAL-FILTER-EXPR-ALG).
+(defstruct (alg-exists (:constructor make-alg-exists (pattern negated &optional (vars :unknown))))
+  pattern negated vars)
 (defstruct (alg-subquery (:constructor make-alg-subquery (query))) query)
 
 ;;; ============================================================
@@ -228,11 +232,34 @@ EVAL-JOIN-ALG on the unbound evaluation (SPARQL 1.1 section 18.4):
         (unless matched
           (push mu1 results))))))
 
+(defvar *exists-cache* nil
+  "While EVAL-FILTER-NODE filters a solution sequence: an EQ hash table
+from ALG-EXISTS node to an EQUAL hash table from EXISTS-CACHE-KEY to the
+EXISTS result.")
+
+(defun exists-cache-key (vars mu graph)
+  "Active graph and the values of VARS in MU, for caching an EXISTS
+result. NIL stands for unbound."
+  (cons graph (mapcar (lambda (v) (cdr (assoc v mu))) vars)))
+
 (defun eval-filter-node (expr omega graph dataset)
-  "Filter(expr, Ω)"
-  (remove-if-not
-   (lambda (mu) (eval-filter-expr-alg expr mu graph dataset))
-   omega))
+  "Filter(expr, Ω). An EXISTS in EXPR is evaluated once per distinct
+combination of values of the variables written in its group, not once
+per solution: solutions that agree on those values get the same result.
+Rows in Ω are often many copies of the same values for those variables,
+e.g. FILTER NOT EXISTS { ?p ... } after a pattern that multiplies the
+?p rows."
+  (let ((*exists-cache* (make-hash-table :test 'eq)))
+    (remove-if-not
+     (lambda (mu) (eval-filter-expr-alg expr mu graph dataset))
+     omega)))
+
+(defun eval-exists-uncached (expr mu graph dataset)
+  (let* ((inner (alg-exists-pattern expr))
+         (subst-inner (substitute-algebra inner mu))
+         (result (eval-algebra subst-inner graph dataset)))
+    (let ((found (some (lambda (mu2) (mappings-compatible-p mu mu2)) result)))
+      (if (alg-exists-negated expr) (not found) found))))
 
 (defun eval-filter-expr-alg (expr mu graph dataset)
   "Evaluate a filter expression against a solution mapping.
@@ -241,11 +268,18 @@ EVAL-JOIN-ALG on the unbound evaluation (SPARQL 1.1 section 18.4):
     ((eq expr t) t)
     ((null expr) t)
     ((alg-exists-p expr)
-     (let* ((inner (alg-exists-pattern expr))
-            (subst-inner (substitute-algebra inner mu))
-            (result (eval-algebra subst-inner graph dataset)))
-       (let ((found (some (lambda (mu2) (mappings-compatible-p mu mu2)) result)))
-         (if (alg-exists-negated expr) (not found) found))))
+     (let ((vars (alg-exists-vars expr)))
+       (if (and *exists-cache* (listp vars))
+           (let ((table (or (gethash expr *exists-cache*)
+                            (setf (gethash expr *exists-cache*)
+                                  (make-hash-table :test 'equal))))
+                 (key (exists-cache-key vars mu graph)))
+             (multiple-value-bind (hit found) (gethash key table)
+               (if found
+                   hit
+                   (setf (gethash key table)
+                         (eval-exists-uncached expr mu graph dataset)))))
+           (eval-exists-uncached expr mu graph dataset))))
     ;; Compound expressions that may contain EXISTS
     ((and (consp expr) (symbolp (car expr))
           (string-equal (symbol-name (car expr)) "OR"))
@@ -331,7 +365,8 @@ EVAL-JOIN-ALG on the unbound evaluation (SPARQL 1.1 section 18.4):
     (alg-project (make-alg-project (alg-project-vars node)
                                    (substitute-algebra (alg-project-pattern node) mu)))
     (alg-exists (make-alg-exists (substitute-algebra (alg-exists-pattern node) mu)
-                                 (alg-exists-negated node)))))
+                                 (alg-exists-negated node)
+                                 (alg-exists-vars node)))))
 
 (defun subst-var-in-term (term mu)
   "If term is a variable bound in μ, return its value; otherwise return term."
@@ -823,6 +858,25 @@ EVAL-JOIN-ALG on the unbound evaluation (SPARQL 1.1 section 18.4):
 ;;; Translate Group Graph Pattern (Section 18.2.2.6)
 ;;; ============================================================
 
+(defun group-syntax-vars (elements)
+  "Variables written anywhere in the parsed group ELEMENTS, including
+nested groups, subqueries and filters, or :UNKNOWN if the group calls
+RAND, UUID, STRUUID or BNODE, which return a new value per call. A
+superset of the variables the group's EXISTS result can depend on (see
+ALG-EXISTS-VARS)."
+  (let ((vars nil))
+    (labels ((walk (x)
+               (cond ((variable-p x) (pushnew x vars :test #'eq))
+                     ((consp x)
+                      (when (and (symbolp (car x))
+                                 (member (symbol-name (car x)) '("RAND" "UUID" "STRUUID" "BNODE")
+                                         :test #'string-equal))
+                        (return-from group-syntax-vars :unknown))
+                      (walk (car x))
+                      (walk (cdr x))))))
+      (walk elements))
+    (nreverse vars)))
+
 (defun filter-free-vars (expr)
   "Collect every SPARQL variable mentioned anywhere in a filter expression,
 for the filter-pushdown eligibility check in TRANSLATE-GROUP. Only
@@ -948,11 +1002,11 @@ is applied at the end of the group, as without pushdown."
           ;; NOT-EXISTS (as pattern, not in filter)
           ((and (consp e) (symbolp (car e)) (sym-name-equal (car e) "NOT-EXISTS"))
            (flush-bgp)
-           (push (make-alg-exists (translate-group (rest e)) t) filters))
+           (push (make-alg-exists (translate-group (rest e)) t (group-syntax-vars (rest e))) filters))
           ;; EXISTS (as pattern, not in filter)
           ((and (consp e) (symbolp (car e)) (sym-name-equal (car e) "EXISTS"))
            (flush-bgp)
-           (push (make-alg-exists (translate-group (rest e)) nil) filters))
+           (push (make-alg-exists (translate-group (rest e)) nil (group-syntax-vars (rest e))) filters))
           ;; SUBQUERY
           ((and (consp e) (symbolp (car e)) (sym-name-equal (car e) "SUBQUERY"))
            (flush-bgp)
@@ -1027,9 +1081,9 @@ is applied at the end of the group, as without pushdown."
   (cond
     ((atom expr) expr)
     ((and (symbolp (car expr)) (sym-name-equal (car expr) "NOT-EXISTS"))
-     (make-alg-exists (translate-group (rest expr)) t))
+     (make-alg-exists (translate-group (rest expr)) t (group-syntax-vars (rest expr))))
     ((and (symbolp (car expr)) (sym-name-equal (car expr) "EXISTS"))
-     (make-alg-exists (translate-group (rest expr)) nil))
+     (make-alg-exists (translate-group (rest expr)) nil (group-syntax-vars (rest expr))))
     ;; Recurse into compound expressions (AND, OR, NOT, etc.)
     ((and (symbolp (car expr))
           (member (symbol-name (car expr)) '("AND" "OR" "NOT") :test #'string-equal))

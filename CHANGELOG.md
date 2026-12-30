@@ -122,6 +122,13 @@ starts from 2026-12-29; changes before that are only in the git history
   per endpoint value, so many left rows sharing one endpoint (e.g.
   instances of one class, `?x a ?c . ?c rdfs:subClassOf* ?s`) walk the
   path once.
+- `sparql-via-algebra`: a `FILTER EXISTS` / `FILTER NOT EXISTS` is now
+  evaluated once per distinct combination of values of the variables
+  used in its group, instead of once per row. For example
+  `?p ex:type ex:P . ?p ex:item ?i . FILTER NOT EXISTS { ?p ex:child+ ?x
+  . ... }` evaluated the path once per `?i` row (O(n²) over n items) and
+  now evaluates it once. An `EXISTS` whose group calls `RAND()`,
+  `UUID()`, `STRUUID()` or `BNODE()` is still evaluated per row.
 - `sparql-via-algebra`: a `Join` whose left side has no solutions no
   longer evaluates its right side (e.g. `?a ex:name "none" .
   ?a ex:next+ ?z` evaluated the path over the whole graph and then
