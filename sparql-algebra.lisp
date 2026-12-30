@@ -116,55 +116,95 @@
       (list nil)
       (match-patterns-with-envs graph triples (list nil))))
 
-(defun path-op-zero-length-free-p (path-expr)
-  "Is PATH-EXPR's operator free of the zero-length-path edge case that
-makes substituting an outer join's binding into it before evaluation
-unsafe? Only \"+\" and \"INV+\" (pure transitive closure, with no
-zero-hop case at all) qualify. Every other operator either has a
-zero-hop case itself (*, ?, a RANGE with a zero minimum) or might wrap
-one (ALT, SEQ, INV, NEG): SPARQL defines that zero-hop case, when the
-path's own endpoint is written as a variable, to range only over the
-nodes already in the graph (the dawg \"ZeroOrX ... should only return
-terms in the graph and not also terms defined in the query\" and
-\"values_and_path\" tests exist specifically to pin this down). If we
-substitute an outer join's binding into such a path before evaluating
-it, the endpoint looks pre-bound instead of variable, and that
-graph-nodes restriction is skipped, changing the result — e.g.
-VALUES ?v { 1 } . ?v <p>? ?v must find nothing on an empty graph, since
-1 is not a node of it, but substituting ?v=1 into the path up front
-and then evaluating `1 <p>? 1` would wrongly treat 1 as a bound
-endpoint and return the trivial self-loop. +/INV+ never have a
-zero-hop case, so this substitution is always safe for them."
+(defun per-solution-path-op-p (path-expr)
+  "Top-level path operators that EVAL-JOIN-DISPATCH may evaluate once per
+left solution with that solution's endpoint values substituted in: +
+and INV+ (no zero-length step), and * and ? (ZEROORONE), whose
+zero-length step EVAL-JOIN-PATH-PER-SOLUTION handles with the nodes(G)
+check. ALT, SEQ, INV, NEG and RANGE can wrap a zero-length step at any
+depth, so they keep the plain join."
   (and (consp path-expr)
-       (member (symbol-name (first path-expr)) '("+" "INV+") :test #'string-equal)))
+       (member (symbol-name (first path-expr)) '("+" "INV+" "*" "?" "ZEROORONE")
+               :test #'string-equal)))
+
+(defun graph-node-p (g term)
+  "Is TERM in nodes(G), i.e. the subject or object of some triple of G?"
+  (or (nth-value 1 (gethash term (graph-s g)))
+      (nth-value 1 (gethash term (graph-o g)))))
+
+(defun eval-join-path-per-solution (omega1 path graph dataset)
+  "Join(OMEGA1, PATH), evaluating PATH once per distinct pair of endpoint
+values from OMEGA1 instead of once unbound. Gives the same solutions as
+EVAL-JOIN-ALG on the unbound evaluation (SPARQL 1.1 section 18.4):
+
+- When both endpoints of PATH are variables, the zero-length step of *
+  and ? only ranges over nodes(G). A substituted endpoint value would
+  look like a constant, and a constant always matches itself, even when
+  it is not in the graph. A value that is not in nodes(G) has no edges
+  either, so for that left solution the join is empty, and it is
+  skipped without evaluating.
+- Only IRI/blank-node strings are substituted. The plain join compares
+  terms with RDF-TERM-EQUAL-P, which is looser than the EQUAL lookups of
+  the path evaluator; a left solution with another kind of endpoint
+  value is joined against the unbound evaluation, computed at most once.
+- Results are cached by endpoint values, so left solutions that share
+  values do not walk the same path again."
+  (let* ((s (alg-path-subject path))
+         (o (alg-path-object path))
+         (both-vars (and (variable-p s) (variable-p o)))
+         (cache (make-hash-table :test 'equal))
+         (unbound-omega :unevaluated)
+         (results nil))
+    (dolist (mu1 omega1 (nreverse results))
+      (let* ((sv (subst-var-in-term s mu1))
+             (ov (subst-var-in-term o mu1))
+             (new-vals (loop for term in (list s o)
+                             for val in (list sv ov)
+                             when (and (variable-p term) (not (variable-p val)))
+                               collect val))
+             (omega2
+               (cond
+                 ((notevery #'stringp new-vals)
+                  (when (eq unbound-omega :unevaluated)
+                    (setf unbound-omega (eval-algebra path graph dataset)))
+                  unbound-omega)
+                 ((and both-vars
+                       (notevery (lambda (v) (graph-node-p graph v)) new-vals))
+                  nil)
+                 (t
+                  (let ((key (list sv ov)))
+                    (multiple-value-bind (hit found) (gethash key cache)
+                      (if found
+                          hit
+                          (setf (gethash key cache)
+                                (eval-algebra (substitute-algebra path mu1)
+                                              graph dataset)))))))))
+        (dolist (mu2 omega2)
+          (when (mappings-compatible-p mu1 mu2)
+            (push (merge-solutions mu1 mu2) results)))))))
 
 (defun eval-join-dispatch (left-node right-node graph dataset)
-  "Evaluate Join(left-node, right-node). When the right operand is a
-property path (whose operator is PATH-OP-ZERO-LENGTH-FREE-P) whose start
-or end is a variable that the left operand's own first solution already
-binds, evaluate the path once per left solution with that solution
-substituted in first, instead of evaluating it unbound and
-nested-loop-joining the two full result sets afterward. A property path
-is always cheaper to evaluate with a bound endpoint (an indexed graph
-walk) than unbound (a scan from every node in the graph), so this only
-ever helps when it applies; it is skipped whenever the path doesn't
-actually share a variable with the left side, so an unrelated path is
-still evaluated exactly once, as before, rather than once per left
-solution for no benefit."
+  "Evaluate Join(left-node, right-node).
+- Join(empty, R) is empty, so R is not evaluated when the left side has
+  no solutions.
+- When R is a property path (PER-SOLUTION-PATH-OP-P) with a variable
+  endpoint that the first left solution binds, R is evaluated per left
+  solution with that binding substituted (EVAL-JOIN-PATH-PER-SOLUTION):
+  an indexed walk from a known node instead of a walk from every node
+  of the graph.
+- Otherwise both sides are evaluated on their own and joined."
   (let ((omega1 (eval-algebra left-node graph dataset)))
-    (if (and omega1 (alg-path-p right-node)
-             (path-op-zero-length-free-p (alg-path-path-expr right-node))
-             (let ((s (alg-path-subject right-node))
-                   (o (alg-path-object right-node))
-                   (mu1 (first omega1)))
-               (or (and (variable-p s) (assoc s mu1))
-                   (and o (variable-p o) (assoc o mu1)))))
-        (let ((results nil))
-          (dolist (mu1 omega1 (nreverse results))
-            (dolist (mu2 (eval-algebra (substitute-algebra right-node mu1) graph dataset))
-              (when (mappings-compatible-p mu1 mu2)
-                (push (merge-solutions mu1 mu2) results)))))
-        (eval-join-alg omega1 (eval-algebra right-node graph dataset)))))
+    (cond
+      ((null omega1) nil)
+      ((and (alg-path-p right-node)
+            (per-solution-path-op-p (alg-path-path-expr right-node))
+            (let ((s (alg-path-subject right-node))
+                  (o (alg-path-object right-node))
+                  (mu1 (first omega1)))
+              (or (and (variable-p s) (assoc s mu1))
+                  (and o (variable-p o) (assoc o mu1)))))
+       (eval-join-path-per-solution omega1 right-node graph dataset))
+      (t (eval-join-alg omega1 (eval-algebra right-node graph dataset))))))
 
 (defun eval-join-alg (omega1 omega2)
   "Join(Ω1, Ω2)"

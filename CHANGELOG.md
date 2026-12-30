@@ -69,6 +69,12 @@ starts from 2026-12-29; changes before that are only in the git history
   by the substitution step that pushes the outer solution down into the
   outer EXISTS's own pattern not recursing into a nested EXISTS found
   inside a filter expression there.
+- `sparql-via-algebra`: a `*` or `?` path with the same variable at
+  both ends, joined to an earlier pattern that binds it (e.g.
+  `?s ex:tag ex:root . ?s ex:p* ?s`), returned extra duplicate rows:
+  the path evaluator produced pairs whose start and end differ for that
+  one variable, and the join kept one row per such pair. Each `?s` is
+  now returned once. This is a visible result change for such queries.
 
 ### Performance
 
@@ -91,6 +97,24 @@ starts from 2026-12-29; changes before that are only in the git history
   now takes a few milliseconds. Scoped to path operators that can't
   exhibit SPARQL's zero-length-path edge case (`+` and `INV+` only —
   see the commit for why `*`/`?`/a zero-minimum `RANGE` are excluded).
+- `sparql-via-algebra`: the same bound-endpoint evaluation now also
+  covers `*` and `?` paths (e.g. `?a ex:name "n0" . ?a ex:next* ?z`,
+  which timed out at 20 s on a 400-node chain and now takes about 1 ms;
+  about 170 ms on 5,000 nodes). Their zero-length step is evaluated as
+  SPARQL 1.1 §18.4 defines it: when both endpoints are variables it
+  only matches nodes of the graph, so e.g. `VALUES ?v { 1 } ?v ex:p? ?v`
+  still returns nothing on a graph that doesn't contain `1`. Paths whose
+  operator can wrap a zero-length step deeper inside (`|`, `/`, `^`,
+  `!`, `{n,m}`) are still evaluated as before. Path results are cached
+  per endpoint value, so many left rows sharing one endpoint (e.g.
+  instances of one class, `?x a ?c . ?c rdfs:subClassOf* ?s`) walk the
+  path once.
+- `sparql-via-algebra`: a `Join` whose left side has no solutions no
+  longer evaluates its right side (e.g. `?a ex:name "none" .
+  ?a ex:next+ ?z` evaluated the path over the whole graph and then
+  joined it with nothing). Side effect: an error that evaluating the
+  right side would have signalled, such as a failing `SERVICE` call, is
+  no longer signalled in that case.
 - Regression in the filter-pushdown fix above: pushing a filter down
   split a chain of triples that share variables across the split point
   into two independently-evaluated `Join` operands, losing whatever an
