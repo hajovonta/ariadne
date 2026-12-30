@@ -266,6 +266,21 @@ node of the graph"
     (is (null (sev-rows g "?s ex:tag ex:root . ?s ex:p+ ?s")))))
 
 ;;; ==========================================================================
+;;; Filter pushdown must not move a FILTER past a VALUES that can leave its
+;;; variable unbound (UNDEF): a later pattern may still bind it.
+;;; ==========================================================================
+
+(test filter-not-pushed-past-values-undef
+  "VALUES ?v { UNDEF } followed by a pattern binding ?v: the FILTER sees
+the pattern's binding"
+  (let ((g (make-graph :name "sev-undef")))
+    (sev-add g "s" "p" "o")
+    (is (equal '(("s" "o"))
+               (sev-rows g "VALUES ?v { UNDEF } FILTER(BOUND(?v)) ?s ex:p ?v" :select "?s ?v")))
+    (is (equal '(("s" "o"))
+               (sev-rows g "VALUES ?v { UNDEF } FILTER(?v = ex:o) ?s ex:p ?v" :select "?s ?v")))))
+
+;;; ==========================================================================
 ;;; Evaluation cost. Each test counts the triple lookups (GET-TRIPLES calls)
 ;;; one query makes, which is deterministic, unlike time. The limits are
 ;;; several times the current count; before the fixes the counts grew with

@@ -134,6 +134,12 @@ starts from 2026-12-29; changes before that are only in the git history
   from something still needed later in the same group; a fully-chained
   group falls back to applying it at the end, exactly as before
   pushdown existed.
+- Regression in the filter-pushdown fix above: a FILTER after
+  `VALUES ?v { UNDEF }` was applied before a later pattern that binds
+  `?v`, so it saw `?v` unbound (e.g. `VALUES ?v { UNDEF }
+  FILTER(BOUND(?v)) ?s ex:p ?v` returned no rows instead of one).
+  Pushdown now only counts variables bound by triple patterns and
+  property paths; VALUES and BIND can leave a variable unbound.
 
 ## [0.1.0] — 2026-04-15
 

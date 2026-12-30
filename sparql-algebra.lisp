@@ -837,22 +837,14 @@ simply never considered for pushdown."
         (t (append (filter-free-vars (car expr)) (filter-free-vars (cdr expr))))))
 
 (defun element-safe-bound-vars (e)
-  "Variables unconditionally bound by group element E, for the
-filter-pushdown check in TRANSLATE-GROUP: plain triples, property-path
-triples, BIND, and VALUES. OPTIONAL, MINUS, UNION, GRAPH,
-EXISTS/NOT-EXISTS, SUBQUERY, nested GROUP, and SERVICE are deliberately
-left out, even though some of them bind variables too — OPTIONAL/UNION
-bindings aren't unconditionally present, and the rest would need real
-analysis to be sure. Leaving them out only means a filter needing one of
-their variables is applied at the end of the group, exactly as it was
-before pushdown existed: never wrong, just not sped up."
+  "Variables that group element E binds in every solution it produces, for
+the filter-pushdown check in TRANSLATE-GROUP: plain triples and
+property-path triples only. VALUES can leave a variable unbound (UNDEF),
+and so can BIND when its expression raises an error; OPTIONAL, MINUS,
+UNION, GRAPH, EXISTS/NOT-EXISTS, SUBQUERY, nested GROUP and SERVICE are
+left out too. A filter that needs a variable bound only by one of those
+is applied at the end of the group, as without pushdown."
   (cond
-    ((and (consp e) (symbolp (car e))
-          (or (sym-name-equal (car e) "BIND") (sym-name-equal (car e) "INLINE-BIND")))
-     (when (variable-p (second e)) (list (second e))))
-    ((and (consp e) (symbolp (car e)) (sym-name-equal (car e) "VALUES"))
-     (let ((spec (second e)))
-       (if (variable-p spec) (list spec) (remove-if-not #'variable-p spec))))
     ;; Property path triple: (s (path-op ...) o)
     ((and (consp e) (= 3 (length e))
           (consp (second e)) (symbolp (first (second e))))
@@ -868,7 +860,7 @@ before pushdown existed: never wrong, just not sped up."
 
    FILTERs are pushed down to the earliest point in this same group where
    all of their variables are already bound by a preceding triple,
-   property-path triple, BIND, or VALUES (ELEMENT-SAFE-BOUND-VARS).
+   property-path triple (ELEMENT-SAFE-BOUND-VARS).
    Applying a filter there instead of at the end of the group can only
    discard the same rows sooner: a FILTER's truth value depends only on
    the bindings it mentions, not on where it is written or evaluated, so
