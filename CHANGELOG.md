@@ -75,6 +75,14 @@ starts from 2026-12-29; changes before that are only in the git history
   the path evaluator produced pairs whose start and end differ for that
   one variable, and the join kept one row per such pair. Each `?s` is
   now returned once. This is a visible result change for such queries.
+- `sparql` / `sparql-via-algebra`: a property path with the same
+  variable at both ends and nothing earlier binding it (e.g.
+  `?s ex:p+ ?s`, `?s ex:p* ?s`, `?s ex:p/ex:q ?s`) returned rows whose
+  start and end were different nodes, bound the variable twice in one
+  row (so `SELECT *` showed two columns for it), and for `+` returned
+  nodes that don't lead back to themselves. Only nodes connected to
+  themselves by the path are returned now, with the variable bound
+  once. The s-expression DSL (`query`) was already correct.
 
 ### Performance
 

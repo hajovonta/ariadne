@@ -472,16 +472,24 @@ EVAL-JOIN-ALG on the unbound evaluation (SPARQL 1.1 section 18.4):
                  (when (variable-p o) (push (cons o (cdr pair)) mu))
                  (pushnew mu results :test #'equal)))))
          results))
-      ;; Both unbound: all nodes as starts
+      ;; Both unbound: all nodes as starts. With the same variable at both
+      ;; ends (?x P ?x), a solution can bind it only once, so only pairs
+      ;; whose start and end are the same node are solutions.
       (t
-       (let ((results nil))
+       (let ((results nil)
+             (same-var (eq s o)))
          (dolist (start (all-nodes graph))
            (let ((pairs (execute-path graph start op pe nil)))
              (dolist (pair pairs)
-               (let ((mu nil))
-                 (when (variable-p s) (push (cons s (car pair)) mu))
-                 (when (variable-p o) (push (cons o (cdr pair)) mu))
-                 (pushnew mu results :test #'equal)))))
+               (cond
+                 (same-var
+                  (when (equal (car pair) (cdr pair))
+                    (pushnew (list (cons s (car pair))) results :test #'equal)))
+                 (t
+                  (let ((mu nil))
+                    (when (variable-p s) (push (cons s (car pair)) mu))
+                    (when (variable-p o) (push (cons o (cdr pair)) mu))
+                    (pushnew mu results :test #'equal)))))))
          results)))))
 
 (defun eval-group-node (node graph dataset)
