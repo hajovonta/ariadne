@@ -91,6 +91,17 @@ starts from 2026-12-29; changes before that are only in the git history
   now takes a few milliseconds. Scoped to path operators that can't
   exhibit SPARQL's zero-length-path edge case (`+` and `INV+` only —
   see the commit for why `*`/`?`/a zero-minimum `RANGE` are excluded).
+- Regression in the filter-pushdown fix above: pushing a filter down
+  split a chain of triples that share variables across the split point
+  into two independently-evaluated `Join` operands, losing whatever an
+  earlier triple in the chain had already pinned down for a later one
+  (e.g. `?p ex:kind ex:Wanted . ?p ex:child ?k . ?k ex:sym ?ks .
+  FILTER(...) ?p ex:child ?v . ...` — `?v` lost `?p`'s binding to one
+  specific node and matched every child of every node instead). A
+  filter is now only pushed to a point that doesn't cut a variable off
+  from something still needed later in the same group; a fully-chained
+  group falls back to applying it at the end, exactly as before
+  pushdown existed.
 
 ## [0.1.0] — 2026-04-15
 
