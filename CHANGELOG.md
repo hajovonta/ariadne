@@ -33,6 +33,11 @@ starts from 2026-12-29; changes before that are only in the git history
 
 ### Fixed
 
+- `sparql-via-algebra`: a `BIND` whose expression raises an error (e.g.
+  `BIND(1/0 AS ?v)`, or an unbound variable in the expression) bound the
+  variable to NIL instead of leaving it unbound, so a later pattern could
+  not bind it: `BIND(1/0 AS ?v) ?s ex:p ?v` returned `?v` = NIL instead
+  of the triple's object (SPARQL 1.1 §18.5, Extend).
 - SHACL SPARQL constraints and constraint-component validators: a
   `sh:select` with `GROUP BY $this` (e.g. `SELECT $this WHERE { $this
   ex:tag ?t } GROUP BY $this HAVING (COUNT(?t) >= 3)`) was rejected with

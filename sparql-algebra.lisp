@@ -388,13 +388,16 @@ e.g. FILTER NOT EXISTS { ?p ... } after a pattern that multiplies the
    omega1))
 
 (defun eval-extend-node (omega var expr)
-  "Extend(Ω, var, expr)"
+  "Extend(Ω, var, expr). When expr raises an error, μ is kept without a
+binding for var (SPARQL 1.1 section 18.5, Extend), so a later pattern can
+still bind it."
   (mapcar (lambda (mu)
             (if (assoc var mu)
                 mu ; undefined when var in dom(μ)
-                (let ((val (handler-case (safe-eval (subst-vars expr mu))
-                             (error () nil))))
-                  (acons var val mu))))
+                (multiple-value-bind (val ok)
+                    (handler-case (values (safe-eval (subst-vars expr mu)) t)
+                      (error () (values nil nil)))
+                  (if ok (acons var val mu) mu))))
           omega))
 
 (defun eval-project-node (omega vars)

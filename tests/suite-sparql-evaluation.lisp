@@ -281,6 +281,20 @@ the pattern's binding"
                (sev-rows g "VALUES ?v { UNDEF } FILTER(?v = ex:o) ?s ex:p ?v" :select "?s ?v")))))
 
 ;;; ==========================================================================
+;;; BIND whose expression raises an error leaves its variable unbound
+;;; (SPARQL 1.1 section 18.5, Extend)
+;;; ==========================================================================
+
+(test bind-error-leaves-variable-unbound
+  "A later pattern can still bind the variable of a failed BIND"
+  (let ((g (make-graph :name "sev-bind-error")))
+    (sev-add g "s" "p" "o")
+    (is (equal '(("s" "o")) (sev-rows g "BIND(1/0 AS ?v) ?s ex:p ?v" :select "?s ?v")))
+    (is (equal '(("s")) (sev-rows g "?s ex:p ?o . BIND(1/0 AS ?v) FILTER(!BOUND(?v))" :select "?s")))
+    (is (null (sev-rows g "?s ex:p ?o . BIND(?unbound + 1 AS ?v) FILTER(BOUND(?v))" :select "?s")))
+    (is (equal '(("s" 2)) (sev-rows g "?s ex:p ?o . BIND(2 AS ?v)" :select "?s ?v")))))
+
+;;; ==========================================================================
 ;;; Evaluation cost. Each test counts the triple lookups (GET-TRIPLES calls)
 ;;; one query makes, which is deterministic, unlike time. The limits are
 ;;; several times the current count; before the fixes the counts grew with
