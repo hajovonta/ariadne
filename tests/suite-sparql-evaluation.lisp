@@ -295,6 +295,54 @@ the pattern's binding"
     (is (equal '(("s" 2)) (sev-rows g "?s ex:p ?o . BIND(2 AS ?v)" :select "?s ?v")))))
 
 ;;; ==========================================================================
+;;; Subqueries inside EXISTS: aggregates, GROUP BY, DISTINCT, ORDER BY and
+;;; LIMIT are evaluated with the outer bindings (substitute, section 18.6)
+;;; ==========================================================================
+
+(defun sev-items-graph ()
+  "ex:p1 has items i1 and i2, ex:p2 has i3."
+  (let ((g (make-graph :name "sev-items")))
+    (sev-add g "p1" "item" "i1")
+    (sev-add g "p1" "item" "i2")
+    (sev-add g "p2" "item" "i3")
+    g))
+
+(defun sev-subquery-exists-rows (subquery &optional (after ""))
+  (sev-rows (sev-items-graph)
+            (format nil "?p ex:item ?i . FILTER EXISTS { { ~A } ~A }" subquery after)
+            :select "?p ?i"))
+
+(test exists-with-aggregate-subquery
+  "EXISTS over a GROUP BY subquery with COUNT, HAVING or a FILTER on the count"
+  (is (equal '(("p1" "i1") ("p1" "i2"))
+             (sev-subquery-exists-rows
+              "SELECT ?p (COUNT(?z) AS ?cnt) WHERE { ?p ex:item ?z } GROUP BY ?p" "FILTER(?cnt > 1)")))
+  (is (equal '(("p1" "i1") ("p1" "i2"))
+             (sev-subquery-exists-rows
+              "SELECT ?p WHERE { ?p ex:item ?z } GROUP BY ?p HAVING (COUNT(?z) > 1)")))
+  (is (equal '(("p2" "i3"))
+             (sev-subquery-exists-rows
+              "SELECT ?p (COUNT(?z) AS ?cnt) WHERE { ?p ex:item ?z } GROUP BY ?p" "FILTER(?cnt = 1)"))))
+
+(test not-exists-with-aggregate-subquery
+  "NOT EXISTS over a GROUP BY subquery"
+  (is (equal '(("p2" "i3"))
+             (sev-rows (sev-items-graph)
+                       "?p ex:item ?i . FILTER NOT EXISTS { { SELECT ?p WHERE { ?p ex:item ?z } GROUP BY ?p HAVING (COUNT(?z) > 1) } }"
+                       :select "?p ?i"))))
+
+(test exists-with-solution-modifier-subquery
+  "EXISTS over subqueries with DISTINCT, ORDER BY, LIMIT, GROUP BY and
+COUNT(*) is evaluated (it raised CASE-FAILURE)"
+  (let ((all '(("p1" "i1") ("p1" "i2") ("p2" "i3"))))
+    (dolist (sub '("SELECT DISTINCT ?p WHERE { ?p ex:item ?z }"
+                   "SELECT ?p WHERE { ?p ex:item ?z } ORDER BY ?z"
+                   "SELECT ?p WHERE { ?p ex:item ?z } LIMIT 1"
+                   "SELECT ?p WHERE { ?p ex:item ?z } GROUP BY ?p"
+                   "SELECT (COUNT(*) AS ?c) WHERE { ?p ex:item ?z }"))
+      (is (equal all (sev-subquery-exists-rows sub)) "~A" sub))))
+
+;;; ==========================================================================
 ;;; Evaluation cost. Each test counts the triple lookups (GET-TRIPLES calls)
 ;;; one query makes, which is deterministic, unlike time. The limits are
 ;;; several times the current count; before the fixes the counts grew with

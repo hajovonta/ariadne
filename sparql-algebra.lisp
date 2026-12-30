@@ -362,11 +362,66 @@ e.g. FILTER NOT EXISTS { ?p ... } after a pattern that multiplies the
                                  (alg-extend-var node) (subst-vars (alg-extend-expr node) mu)))
     (alg-table node)
     (alg-service node)
-    (alg-project (make-alg-project (alg-project-vars node)
-                                   (substitute-algebra (alg-project-pattern node) mu)))
+    ;; A subquery: see INJECT-INTO-SUBQUERY
+    (alg-project (let ((bound (remove-if-not #'cdr mu)))
+                   (if bound (inject-into-subquery node bound) node)))
+    (alg-distinct (let ((bound (remove-if-not #'cdr mu)))
+                    (if bound (inject-into-subquery node bound) node)))
+    (alg-slice (let ((bound (remove-if-not #'cdr mu)))
+                 (if bound (inject-into-subquery node bound) node)))
+    ;; ORDER BY, GROUP BY: only at the top of a subquery. Without a
+    ;; projection above them (SELECT *), every variable is projected.
+    ((or alg-order alg-agg-join)
+     (let ((bound (remove-if-not #'cdr mu)))
+       (if bound (inject-into-subquery node bound) node)))
+    ((or alg-group alg-subquery) node)
     (alg-exists (make-alg-exists (substitute-algebra (alg-exists-pattern node) mu)
                                  (alg-exists-negated node)
                                  (alg-exists-vars node)))))
+
+(defun inject-into-subquery (node mu)
+  "substitute(NODE, MU) for a subquery NODE inside EXISTS (SPARQL 1.1
+section 18.6): every variable bound in MU is restricted to its value.
+Replacing a variable by its value where SPARQL requires a variable (the
+projection, GROUP BY keys, aggregate arguments, AS) gives no valid
+algebra, so the values are joined in as inline data at the subquery's
+WHERE level instead, below grouping, aggregation, ordering and LIMIT,
+and the variables stay variables everywhere above it. The WHERE pattern
+is also substituted, so it is matched with the values known (an indexed
+lookup instead of a scan). For a subquery without GROUP BY this gives
+the same EXISTS results as substituting through the projection, which is
+what Ariadne did before.
+
+This follows the SPARQL 1.1 text, under which a variable the subquery
+does not project is also restricted. The SPARQL CG proposal SEP-0007
+would leave those alone."
+  (let ((table (make-alg-table (mapcar #'car mu) (list (mapcar #'cdr mu)))))
+    (labels ((inject (n)
+               (typecase n
+                 (alg-project (make-alg-project (alg-project-vars n) (inject (alg-project-pattern n))))
+                 (alg-distinct (make-alg-distinct (inject (alg-distinct-pattern n))))
+                 (alg-slice (make-alg-slice (inject (alg-slice-pattern n))
+                                            (alg-slice-start n) (alg-slice-length n)))
+                 (alg-order (make-alg-order (alg-order-conditions n) (inject (alg-order-pattern n))))
+                 (alg-extend (make-alg-extend (inject (alg-extend-pattern n))
+                                              (alg-extend-var n) (alg-extend-expr n)))
+                 (alg-filter (make-alg-filter (alg-filter-expr n) (inject (alg-filter-pattern n))))
+                 (alg-agg-join
+                  (let* ((old (alg-agg-join-group-node n))
+                         (new (make-alg-group (alg-group-keys old) (inject (alg-group-pattern old)))))
+                    (make-agg-join
+                     (mapcar (lambda (pair)
+                               (let ((a (cdr pair)))
+                                 (cons (car pair)
+                                       (make-alg-aggregation (alg-aggregation-exprlist a)
+                                                             (alg-aggregation-func a)
+                                                             (alg-aggregation-scalarvals a)
+                                                             (alg-aggregation-distinct-p a)
+                                                             new))))
+                             (alg-agg-join-aggregations n))
+                     new)))
+                 (t (make-join table (substitute-algebra n mu))))))
+      (inject node))))
 
 (defun subst-var-in-term (term mu)
   "If term is a variable bound in μ, return its value; otherwise return term."

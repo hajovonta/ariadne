@@ -38,6 +38,16 @@ starts from 2026-12-29; changes before that are only in the git history
   variable to NIL instead of leaving it unbound, so a later pattern could
   not bind it: `BIND(1/0 AS ?v) ?s ex:p ?v` returned `?v` = NIL instead
   of the triple's object (SPARQL 1.1 §18.5, Extend).
+- `sparql-via-algebra`: an `EXISTS` / `NOT EXISTS` containing a subquery
+  with `GROUP BY`, an aggregate, `DISTINCT`, `ORDER BY`, `LIMIT` or
+  `OFFSET` raised `CASE-FAILURE`. Such subqueries are now evaluated with
+  the outer solution's values joined in at the subquery's `WHERE`
+  level, so e.g. `FILTER EXISTS { { SELECT ?p (COUNT(?z) AS ?n) WHERE
+  { ?p ex:item ?z } GROUP BY ?p } FILTER(?n > 1) }` keeps the `?p` with
+  more than one item. Subqueries without these keywords give the same
+  results as before. As before, and as SPARQL 1.1 §18.6 is written, an
+  outer value also restricts a variable the subquery does not project;
+  the SPARQL CG proposal SEP-0007 would change that.
 - SHACL SPARQL constraints and constraint-component validators: a
   `sh:select` with `GROUP BY $this` (e.g. `SELECT $this WHERE { $this
   ex:tag ?t } GROUP BY $this HAVING (COUNT(?t) >= 3)`) was rejected with
