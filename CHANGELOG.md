@@ -33,6 +33,11 @@ starts from 2026-12-29; changes before that are only in the git history
 
 ### Fixed
 
+- SHACL SPARQL constraints and constraint-component validators: a
+  `sh:select` with `GROUP BY $this` (e.g. `SELECT $this WHERE { $this
+  ex:tag ?t } GROUP BY $this HAVING (COUNT(?t) >= 3)`) was rejected with
+  `Variable ?SHACLTHIS in SELECT is not in GROUP BY and not aggregated`.
+  `$this` in `GROUP BY` is now rewritten the same way as in `SELECT`.
 - SHACL SPARQL constraints: a string literal containing the word
   `SELECT` (e.g. `FILTER(CONTAINS(?t, "SELECT"))`) was mistaken for a
   nested subquery and the whole shape was rejected with

@@ -904,14 +904,9 @@ Returns a plist with :conforms (boolean) and :results (list of violations)."
                      ;; Replace $this with value (SHACL B.3.4.2)
                      (setf result (shacl-replace-var
                                    "\\$this\\b" result (shacl-sparql-term focus-node)))
-                     ;; Fix SELECT clauses: literals/URIs can't be projected
-                     (let ((term-pat (concatenate 'string
-                                     "(?i)(SELECT\\s+(?:DISTINCT\\s+)?(?:(?:\\?\\w+|\\([^)]+\\))\\s+)*)"
-                                     "(" (cl-ppcre:quote-meta-chars
-                                          (shacl-sparql-term focus-node)) ")")))
-                       (loop for prev = nil then result
-                             do (setf result (cl-ppcre:regex-replace-all term-pat result "\\1?SHACLthis"))
-                             until (equal result prev)))
+                     ;; Substituted terms can't be projected or grouped by
+                     (setf result (shacl-project-focus-term
+                                   result (shacl-sparql-term focus-node)))
                      ;; Replace $PATH
                      (when path
                        (setf result (cl-ppcre:regex-replace-all
@@ -1086,6 +1081,22 @@ contain backslashes, which a replacement string would interpret)."
   (cl-ppcre:regex-replace-all regex query (lambda (&rest args) (declare (ignore args)) term)
                               :simple-calls t))
 
+(defun shacl-project-focus-term (query focus-term)
+  "After $this was replaced by FOCUS-TERM in QUERY, replace FOCUS-TERM by
+the variable ?SHACLthis where it is an item of a SELECT clause or of a
+GROUP BY clause: an RDF term can't be projected, and SELECT ?SHACLthis is
+only valid with GROUP BY if ?SHACLthis is grouped too. ?SHACLthis is
+unbound, so grouping by it puts all solutions in one group, as grouping by
+the constant would."
+  (let ((term (cl-ppcre:quote-meta-chars focus-term)))
+    (dolist (clause '("SELECT\\s+(?:DISTINCT\\s+)?" "GROUP\\s+BY\\s+") query)
+      (let ((pattern (concatenate 'string
+                                  "(?i)(" clause "(?:(?:\\?\\w+|\\([^)]+\\))\\s+)*)"
+                                  "(" term ")")))
+        (loop for prev = nil then query
+              do (setf query (cl-ppcre:regex-replace-all pattern query "\\1?SHACLthis"))
+              until (equal query prev))))))
+
 (defun check-sparql-constraint (g focus-node constraint shape &key path)
   "Execute a sh:sparql constraint against focus-node. Returns list of violations."
   (let* ((select-query (lit-val (prop-shape-value g constraint "select")))
@@ -1108,13 +1119,8 @@ contain backslashes, which a replacement string would interpret)."
                             (format nil "<~A>" (or (graph-name g) "urn:ariadne:default"))))
         (setf fixed-query (cl-ppcre:regex-replace-all
                             "\\$currentShape" fixed-query (format nil "<~A>" shape)))
-        ;; Fix SELECT clauses: substituted terms can't be projected, use dummy variable
-        (let* ((focus-term (shacl-sparql-term focus-node))
-               (patched (cl-ppcre:regex-replace-all
-                          (concatenate 'string
-                            "(?i)(SELECT\\s+(?:DISTINCT\\s+)?(?:(?:\\?\\w+|\\([^)]+\\))\\s+)*)"
-                            "(" (cl-ppcre:quote-meta-chars focus-term) ")")
-                          fixed-query "\\1?SHACLthis"))
+        ;; Substituted terms can't be projected or grouped by: use ?SHACLthis
+        (let* ((patched (shacl-project-focus-term fixed-query (shacl-sparql-term focus-node)))
                (full-query (concatenate 'string prefix-str patched))
                (shapes-graph-uri (or (graph-name g) "urn:ariadne:default"))
                (results (sparql-via-algebra g full-query

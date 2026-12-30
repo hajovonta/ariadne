@@ -302,7 +302,57 @@ ex:shape a sh:NodeShape ;
     (signals error (shacl-validate g))))
 
 ;;; ==========================================================================
-;;; Regression: the nested-SELECT check must not match SELECT inside a
+;;; Regression: GROUP BY $this (2026-12-30-group-by-this). $this is replaced
+;;; by the focus node; the SELECT and GROUP BY items must both become the
+;;; projected variable, or the query is rejected as "not in GROUP BY".
+;;; ==========================================================================
+
+(defun shacl-sparql-tag-graph ()
+  "ex:a has three ex:tag values, ex:b one."
+  (let ((g (make-graph :name "shsp-group-by")))
+    (dolist (o '("x" "y" "z")) (add-triple g (ex "a") (ex "tag") (ex o)))
+    (add-triple g (ex "b") (ex "tag") (ex "x"))
+    g))
+
+(test shacl-sparql-group-by-this
+  "A sh:select with GROUP BY $this and HAVING is evaluated per focus node"
+  (dolist (case '(("COUNT(?t) >= 3" "a") ("COUNT(?t) >= 1" "a" "b")
+                  ("COUNT(DISTINCT ?t) >= 3" "a") ("COUNT(?t) >= 4")))
+    (let ((g (shacl-sparql-tag-graph)))
+      (shacl-sparql-shapes g (format nil "
+ex:shape a sh:NodeShape ;
+  sh:targetSubjectsOf ex:tag ;
+  sh:sparql [ sh:message \"tags\" ; sh:select \"\"\"
+    SELECT $this WHERE { $this <http://example.org/tag> ?t } GROUP BY $this HAVING (~A)\"\"\" ] ."
+                                     (first case)))
+      (is (equal (mapcar #'ex (rest case)) (mapcar #'car (shacl-sparql-results g)))
+          "HAVING (~A)" (first case)))))
+
+(test shacl-sparql-group-by-this-with-other-key
+  "GROUP BY with $this and another variable, in either order"
+  (dolist (group-by '("$this ?t" "?t $this"))
+    (let ((g (shacl-sparql-tag-graph)))
+      (shacl-sparql-shapes g (format nil "
+ex:shape a sh:NodeShape ;
+  sh:targetSubjectsOf ex:tag ;
+  sh:sparql [ sh:message \"x\" ; sh:select \"\"\"
+    SELECT $this ?t WHERE { $this <http://example.org/tag> ?t } GROUP BY ~A HAVING (?t = <http://example.org/x>)\"\"\" ] ."
+                                     group-by))
+      (is (equal (list (ex "a") (ex "b")) (mapcar #'car (shacl-sparql-results g)))
+          "GROUP BY ~A" group-by))))
+
+(test shacl-sparql-component-group-by-this
+  "GROUP BY $this in a constraint component's validator"
+  (let ((g (shacl-sparql-tag-graph)))
+    (shacl-sparql-shapes g "
+ex:MinTagsComponent a sh:ConstraintComponent ;
+  sh:parameter [ sh:path ex:minTags ] ;
+  sh:nodeValidator [ sh:message \"tags\" ;
+    sh:select \"\"\"SELECT $this WHERE { $this <http://example.org/tag> ?t } GROUP BY $this HAVING (COUNT(?t) >= $minTags)\"\"\" ] .
+ex:shape a sh:NodeShape ;
+  sh:targetSubjectsOf ex:tag ;
+  ex:minTags 3 .")
+    (is (equal (list (ex "a")) (mapcar #'car (shacl-sparql-results g))))))
 ;;; string literal (2026-12-28-select-in-literal).
 ;;; ==========================================================================
 
