@@ -843,15 +843,28 @@ before pushdown existed: never wrong, just not sped up."
             (push e non-filter-elements)))
       (setf non-filter-elements (nreverse non-filter-elements))
       (setf pushdown-candidates (nreverse pushdown-candidates))
+      ;; For each element, the variables mentioned anywhere in the elements
+      ;; strictly after it — used below to avoid splitting a run of triples
+      ;; that would otherwise stay in one BGP just to apply a filter early.
+      (let ((suffix-vars-list
+              (let ((acc nil) (result nil))
+                (dolist (e (reverse non-filter-elements))
+                  (push acc result)
+                  (setf acc (union (filter-free-vars e) acc :test #'eq)))
+                result)))
       ;; Second pass: process each element in order
       ;; Adjacent triple patterns are collected into a single BGP (Section 18.2.2.5)
       (let ((pending-triples nil)
+            (pending-vars nil)
             (bound-vars nil))
         (flet ((flush-bgp ()
                  (when pending-triples
                    (setf g (make-join g (make-bgp (nreverse pending-triples))))
-                   (setf pending-triples nil))))
-      (dolist (e non-filter-elements)
+                   (setf pending-triples nil)
+                   (setf pending-vars nil))))
+      (loop for e in non-filter-elements
+            for later-vars in suffix-vars-list
+            do
         (cond
           ;; OPTIONAL {P}
           ((and (consp e) (symbolp (car e)) (sym-name-equal (car e) "OPTIONAL"))
@@ -920,13 +933,20 @@ before pushdown existed: never wrong, just not sped up."
            (setf g (make-join g (make-alg-path (first e) (second e) (third e)))))
           ;; Triple pattern — collect into pending BGP
           ((and (consp e) (= 3 (length e)))
-           (push e pending-triples))
+           (push e pending-triples)
+           (dolist (v (remove-if-not #'variable-p e)) (pushnew v pending-vars :test #'eq)))
           ;; Unknown — skip
           (t nil))
         ;; Filter pushdown: apply any pending candidate whose variables are
-        ;; now all bound, as soon as possible after this element.
+        ;; now all bound, as soon as possible after this element — but only
+        ;; if flushing the still-pending triples now wouldn't cut them off
+        ;; from a later element that also needs one of their variables
+        ;; (that would turn one jointly-matched, binding-threaded BGP into
+        ;; two independently-evaluated, nested-loop-joined ones, each
+        ;; missing the other's constraints — see 2026-12-30
+        ;; pushdown-splits-bgp).
         (dolist (v (element-safe-bound-vars e)) (pushnew v bound-vars :test #'eq))
-        (when pushdown-candidates
+        (when (and pushdown-candidates (null (intersection pending-vars later-vars :test #'eq)))
           (let ((still-pending nil))
             (dolist (f pushdown-candidates)
               (if (and (not (some #'alg-exists-p (flatten-expr f)))
@@ -935,7 +955,7 @@ before pushdown existed: never wrong, just not sped up."
                   (push f still-pending)))
             (setf pushdown-candidates (nreverse still-pending)))))
       ;; Flush any remaining pending triples
-      (flush-bgp))))
+      (flush-bgp)))))
     ;; Apply any FILTER-clause filters that never became eligible for
     ;; pushdown (e.g. they reference a variable only OPTIONAL/UNION binds,
     ;; or they embed EXISTS/NOT-EXISTS)
