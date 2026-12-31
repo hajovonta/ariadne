@@ -2193,6 +2193,236 @@ before any is removed. Returns the number of triples removed."
     (loop for (target s p o) in (nreverse doomed)
           sum (sparql-update-remove target s p o))))
 
+(defun sparql-update-graph-name-p (x)
+  "Can X name a graph: an IRI (not a blank node, literal or variable)?"
+  (and (stringp x) (not (blank-node-p x))))
+
+(defun sparql-update-add-graph (iri named)
+  "The graph named IRI in NAMED, created if missing. Returns (values
+graph named), NAMED with the new entry appended (the list passed in is
+not modified)."
+  (let ((graph (sparql-update-graph iri named)))
+    (if graph
+        (values graph named)
+        (let ((new (make-graph :name iri)))
+          (values new (append named (list (cons iri new))))))))
+
+(defun sparql-update-insert-instances (g named with quads solutions)
+  "Add the triples the INSERT quad templates QUADS give for each solution
+in SOLUTIONS to the store (G . NAMED). Quads without GRAPH go to the graph
+named WITH if it is given, else to G; graphs are created as needed.
+Template blank nodes become new blank nodes, one per blank node per
+solution. A triple with an unbound term or a term not allowed in its
+place (literal subject, non-IRI predicate, graph name that is not an
+IRI) is skipped. Returns (values count named)."
+  (let ((instances nil) (count 0))
+    (dolist (mu solutions)
+      (let ((resolve (sparql-template-term-resolver
+                      mu (lambda () (sparql-update-fresh-bnode g named)))))
+        (dolist (q quads)
+          (let ((s (funcall resolve (first q)))
+                (p (funcall resolve (second q)))
+                (o (funcall resolve (third q)))
+                (graph (cond ((fourth q) (subst-vars (fourth q) mu))
+                             (with)
+                             (t :default))))
+            (when (and (sparql-update-valid-triple-p s p o)
+                       (or (eq graph :default) (sparql-update-graph-name-p graph)))
+              (push (list graph s p o) instances))))))
+    (loop for (graph s p o) in (nreverse instances)
+          do (let ((target g))
+               (unless (eq graph :default)
+                 (multiple-value-setq (target named) (sparql-update-add-graph graph named)))
+               (incf count (sparql-update-insert target s p o))))
+    (values count named)))
+
+(defun sparql-update-modify (g op named)
+  "DELETE / INSERT ... WHERE (SPARQL 1.1 Update 3.1.3). The WHERE pattern
+is evaluated once, before any change, against the dataset of the
+operation: with USING / USING NAMED the merge of the USING graphs as
+default graph and the USING NAMED graphs as named graphs (as FROM and
+FROM NAMED); else the WITH graph (or G without WITH) and all named
+graphs. Then the DELETE instances of all solutions are removed and the
+INSERT instances added. Returns (values count named)."
+  (destructuring-bind (&key with delete insert using using-named where) (rest op)
+    (let* ((query (if (or using using-named)
+                      (append where
+                              (when using (list (list 'from using)))
+                              (when using-named (list (list 'from-named using-named))))
+                      where))
+           (default (if with (sparql-update-graph with named) g))
+           (solutions (sparql-evaluate-parsed query (or default (make-graph)) named))
+           (removed (if delete
+                        (sparql-update-delete-instances default named delete solutions)
+                        0)))
+      (multiple-value-bind (added new-named)
+          (sparql-update-insert-instances g named with insert solutions)
+        (values (+ removed added) new-named)))))
+
+(defvar *sparql-update-load-schemes* '("file" "http" "https")
+  "The IRI schemes LOAD may read (lower case). LOAD of any other scheme
+signals an error (or does nothing with SILENT). The /update handler of
+the web server binds it to NIL, so remote clients can't make the server
+read local files or fetch URLs.")
+
+(defun sparql-update-iri-scheme (iri)
+  "The scheme of IRI in lower case, or NIL."
+  (let ((colon (position #\: iri)))
+    (when (and colon (plusp colon)
+               (every (lambda (c) (or (alphanumericp c) (find c "+-."))) (subseq iri 0 colon)))
+      (string-downcase (subseq iri 0 colon)))))
+
+(defun sparql-update-file-iri-path (iri)
+  "The local path of the file: IRI, with %XX escapes decoded (UTF-8)."
+  (let* ((rest (subseq iri 5))
+         (path (cond ((and (>= (length rest) 12) (string-equal "//localhost/" rest :end2 12))
+                      (subseq rest 11))
+                     ((and (>= (length rest) 2) (string= "//" rest :end2 2))
+                      (subseq rest 2))
+                     (t rest)))
+         (octets (make-array 0 :element-type '(unsigned-byte 8) :adjustable t :fill-pointer 0)))
+    (loop with i = 0
+          while (< i (length path))
+          do (let ((c (char path i)))
+               (if (and (char= c #\%) (<= (+ i 3) (length path))
+                        (digit-char-p (char path (+ i 1)) 16) (digit-char-p (char path (+ i 2)) 16))
+                   (progn (vector-push-extend (parse-integer path :start (1+ i) :end (+ i 3) :radix 16)
+                                              octets)
+                          (incf i 3))
+                   (progn (loop for b across (babel:string-to-octets (string c) :encoding :utf-8)
+                                do (vector-push-extend b octets))
+                          (incf i)))))
+    (babel:octets-to-string (coerce octets '(vector (unsigned-byte 8))) :encoding :utf-8)))
+
+(defun sparql-update-rdf-xml-p (content-type iri)
+  "Is the document at IRI RDF/XML: by its media type CONTENT-TYPE if
+known, else by the extension of IRI (.rdf, .owl, .xml)?"
+  (let ((type (and content-type
+                   (string-trim " " (string-downcase (subseq content-type 0 (position #\; content-type)))))))
+    (cond ((member type '("application/rdf+xml" "application/xml" "text/xml") :test #'string=) t)
+          ((member type '("text/turtle" "application/n-triples" "application/x-turtle" "text/n3")
+                   :test #'string=)
+           nil)
+          (t (let ((path (string-downcase (subseq iri 0 (position-if (lambda (c) (find c "?#")) iri)))))
+               (some (lambda (ext)
+                       (let ((n (length ext)))
+                         (and (> (length path) n) (string= ext path :start2 (- (length path) n)))))
+                     '(".rdf" ".owl" ".xml")))))))
+
+(defun sparql-update-read-document (iri)
+  "Retrieve the RDF document IRI and parse it into a new graph (Turtle or
+N-Triples, or RDF/XML by media type or file extension). file: IRIs are
+read from the local file system, http and https with drakma. Signals an
+error if the scheme is not in *SPARQL-UPDATE-LOAD-SCHEMES* or the
+document can't be read or parsed."
+  (let ((scheme (sparql-update-iri-scheme iri))
+        (doc (make-graph :name iri)))
+    (unless (and scheme (member scheme *sparql-update-load-schemes* :test #'string=))
+      (error "SPARQL Update: LOAD can't read <~A>: scheme not supported" iri))
+    (multiple-value-bind (text content-type)
+        (if (string= scheme "file")
+            (let ((path (sparql-update-file-iri-path iri)))
+              (unless (probe-file path)
+                (error "SPARQL Update: LOAD: no file ~A" path))
+              (values (with-open-file (in path :external-format :utf-8)
+                        (let ((s (make-string (file-length in))))
+                          (subseq s 0 (read-sequence s in))))
+                      nil))
+            (multiple-value-bind (body status headers)
+                (drakma:http-request iri
+                                     :accept "text/turtle, application/n-triples;q=0.9, application/rdf+xml;q=0.8")
+              (unless (<= 200 status 299)
+                (error "SPARQL Update: LOAD <~A>: HTTP status ~D" iri status))
+              (values (if (stringp body)
+                          body
+                          (babel:octets-to-string body :encoding :utf-8))
+                      (cdr (assoc :content-type headers)))))
+      (if (sparql-update-rdf-xml-p content-type iri)
+          (import-rdf-xml doc text :base-uri iri :string-literals t)
+          (import-turtle doc text :base-uri iri)))
+    doc))
+
+(defun sparql-update-load (g op named)
+  "LOAD (SPARQL 1.1 Update 3.1.4): add the triples of the document to G
+or to the INTO graph (created if missing). The document's blank nodes
+become new blank nodes. Returns (values count named)."
+  (destructuring-bind (&key silent source into) (rest op)
+    (declare (ignore silent))
+    (let* ((doc (sparql-update-read-document source))
+           (bnodes (make-hash-table :test 'equal))
+           (target g)
+           (count 0))
+      (when into
+        (multiple-value-setq (target named) (sparql-update-add-graph into named)))
+      (flet ((term (x)
+               (if (blank-node-p x)
+                   (or (gethash x bnodes)
+                       (setf (gethash x bnodes) (sparql-update-fresh-bnode g named)))
+                   x)))
+        (dolist (tr (get-triples doc))
+          (incf count (sparql-update-insert target (term (triple-subject tr)) (triple-predicate tr)
+                                            (term (triple-object tr))))))
+      (values count named))))
+
+(defun sparql-update-require-graph (iri named what)
+  "The graph named IRI in NAMED; signals an error if there is none."
+  (or (sparql-update-graph iri named)
+      (error "SPARQL Update: ~A: graph <~A> does not exist" what iri)))
+
+(defun sparql-update-empty-graph (graph)
+  "Remove every triple of GRAPH. Returns the number removed."
+  (prog1 (triple-count graph) (clear-graph graph)))
+
+(defun sparql-update-clear-drop (g op named)
+  "CLEAR and DROP (SPARQL 1.1 Update 3.1.2, 3.2.2): CLEAR removes the
+triples of the target graphs, DROP also removes named graphs from the
+store (the default graph always exists, so DROP DEFAULT is CLEAR
+DEFAULT). A missing GRAPH target is an error. Returns (values count
+named)."
+  (let* ((drop (eq (first op) :drop))
+         (target (getf (rest op) :target))
+         (what (if drop "DROP" "CLEAR"))
+         (count 0))
+    (flet ((empty-named ()
+             (dolist (entry named) (incf count (sparql-update-empty-graph (cdr entry))))
+             (when drop (setf named nil))))
+      (cond ((eq target :default) (incf count (sparql-update-empty-graph g)))
+            ((eq target :named) (empty-named))
+            ((eq target :all) (incf count (sparql-update-empty-graph g)) (empty-named))
+            (t (let ((iri (second target)))
+                 (incf count (sparql-update-empty-graph (sparql-update-require-graph iri named what)))
+                 (when drop
+                   (setf named (remove iri named :key #'car :test #'equal)))))))
+    (values count named)))
+
+(defun sparql-update-transfer (g op named)
+  "ADD, COPY and MOVE (SPARQL 1.1 Update 3.2.4-3.2.6) from one graph (or
+DEFAULT) to another. ADD inserts the source triples into the destination
+(created if missing), COPY empties the destination first, MOVE is COPY
+followed by DROP of the source. Nothing happens when source and
+destination are the same graph. A missing source graph is an error.
+Returns (values count named)."
+  (destructuring-bind (&key silent from to) (rest op)
+    (declare (ignore silent))
+    (let* ((kind (first op))
+           (what (symbol-name kind))
+           (source (if (eq from :default) g (sparql-update-require-graph from named what)))
+           (count 0))
+      (unless (equal from to)
+        (let ((dest g))
+          (unless (eq to :default)
+            (multiple-value-setq (dest named) (sparql-update-add-graph to named)))
+          (when (member kind '(:copy :move))
+            (incf count (sparql-update-empty-graph dest)))
+          (dolist (tr (get-triples source))
+            (incf count (sparql-update-insert dest (triple-subject tr) (triple-predicate tr)
+                                              (triple-object tr))))
+          (when (eq kind :move)
+            (incf count (sparql-update-empty-graph source))
+            (unless (eq from :default)
+              (setf named (remove from named :key #'car :test #'equal))))))
+      (values count named))))
+
 (defun sparql-update-execute (g op named)
   "Apply the parsed operation OP to the graph store with default graph G
 and named graphs NAMED. Returns (values count named)."
@@ -2229,9 +2459,15 @@ and named graphs NAMED. Returns (values count named)."
      ;; its instances are removed (SPARQL 1.1 Update 3.1.3.3)
      (let ((solutions (sparql-evaluate-parsed (sparql-update-quad-pattern (second op)) g named)))
        (values (sparql-update-delete-instances g named (second op) solutions) named)))
-    ((:modify :load :clear :drop :create :add :move :copy)
-     (error "SPARQL Update: ~A is not supported yet"
-            (if (eq (first op) :modify) "DELETE/INSERT ... WHERE" (symbol-name (first op)))))))
+    (:modify (sparql-update-modify g op named))
+    (:load (sparql-update-load g op named))
+    ((:clear :drop) (sparql-update-clear-drop g op named))
+    (:create
+     (let ((iri (getf (rest op) :graph)))
+       (when (sparql-update-graph iri named)
+         (error "SPARQL Update: CREATE: graph <~A> already exists" iri))
+       (values 0 (nth-value 1 (sparql-update-add-graph iri named)))))
+    ((:add :move :copy) (sparql-update-transfer g op named))))
 
 (defun sparql-update (g update-string &optional named-graphs)
   "Execute the SPARQL 1.1 Update request UPDATE-STRING against a graph
@@ -2241,20 +2477,37 @@ A named graph exists iff it has an entry (possibly an empty graph).
 
 Returns (values count named-graphs). COUNT is the number of triples
 actually added plus actually removed by all operations (inserting a
-triple that is already there, or deleting one that is not, counts 0).
+triple that is already there, or deleting one that is not, counts 0;
+CLEAR, DROP, COPY and MOVE count the triples they remove and add).
 NAMED-GRAPHS is the updated alist: graphs already in it are modified in
-place, graphs the request creates are added, so callers that use named
-graphs must keep it.
+place, graphs the request creates (CREATE, INSERT or LOAD into a new
+graph, ADD / COPY / MOVE to a new graph) are added to a copy of the
+list, and DROP and MOVE remove entries (the dropped graph is emptied
+too). Callers that use named graphs must keep the returned list.
 
-The whole request is parsed first (PARSE-SPARQL-UPDATE), so a syntax
-error changes nothing; then the operations run in order. Implemented:
-INSERT DATA, DELETE DATA (both also with GRAPH blocks) and DELETE WHERE.
-Blank nodes in INSERT DATA become new blank nodes, one per label per
-request. The other operations signal an error."
+All operations are implemented: INSERT DATA, DELETE DATA, DELETE WHERE,
+DELETE / INSERT ... WHERE with WITH, USING and USING NAMED, LOAD, CLEAR,
+DROP, CREATE, ADD, MOVE and COPY. Blank nodes in INSERT DATA become new
+blank nodes, one per label per request; INSERT templates and LOADed
+documents get new blank nodes per solution and per document. LOAD reads
+the schemes in *SPARQL-UPDATE-LOAD-SCHEMES* (file:, http:, https:).
+
+Errors: the whole request is parsed first (PARSE-SPARQL-UPDATE), so a
+syntax error changes nothing. Then the operations run in order; an
+operation that fails (CREATE of an existing graph, CLEAR / DROP of a
+missing one, ADD / COPY / MOVE from a missing graph, a LOAD that can't
+read or parse its document) signals an error and ends the request, and
+the changes of the operations before it stay. With SILENT the error is
+ignored and the operation does nothing."
   (let ((count 0)
         (named named-graphs))
     (dolist (op (parse-sparql-update update-string))
-      (multiple-value-bind (n new-named) (sparql-update-execute g op named)
+      (multiple-value-bind (n new-named)
+          (if (and (member (first op) '(:load :clear :drop :create :add :move :copy))
+                   (getf (rest op) :silent))
+              (handler-case (sparql-update-execute g op named)
+                (error () (values 0 named)))
+              (sparql-update-execute g op named))
         (incf count n)
         (setf named new-named)))
     (values count named)))

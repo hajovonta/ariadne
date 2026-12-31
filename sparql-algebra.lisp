@@ -1376,6 +1376,26 @@ part of update operations."
                     (eval-algebra algebra active-graph ds))
                   form vars algebra)))))
 
+(defun sparql-template-term-resolver (mu &optional (new-bnode #'sparql-new-bnode))
+  "A function that instantiates a CONSTRUCT or INSERT template term for
+the solution MU. Blank nodes of the template ([], _:x and collection
+cells, which the parser turns into ?_ variables or keeps as _:x) become
+a blank node made by NEW-BNODE, the same one for the same template blank
+node within MU and a new one for each call of this function (16.2)."
+  (let ((row-bnodes nil))
+    (lambda (term)
+      (let ((v (subst-vars term mu)))
+        (if (or (and (variable-p v)
+                     (let ((n (symbol-name v)))
+                       (and (> (length n) 1) (char= (char n 1) #\_))))
+                (and (stringp v) (not (rdf-literal-p v)) (stringp term)
+                     (> (length v) 1) (string= "_:" v :end2 2)))
+            (or (cdr (assoc v row-bnodes :test #'equal))
+                (let ((bn (funcall new-bnode)))
+                  (push (cons v bn) row-bnodes)
+                  bn))
+            v)))))
+
 (defun sparql-via-algebra (graph query-string &optional named-graphs)
   "Execute a SPARQL query using the algebra evaluator.
    NAMED-GRAPHS is an alist of (name . graph) pairs."
@@ -1405,23 +1425,9 @@ part of update operations."
                  (bnode-counter 0))
              (let ((triples nil))
                (dolist (mu results (remove-duplicates (nreverse triples) :test #'equal))
-                 ;; Fresh blank nodes for each result row (for collection templates)
-                 (let ((row-bnodes nil))
-                   ;; Blank nodes in the template ([], _:x, collections, which
-                   ;; the parser turns into ?_ variables or keeps as _:x) get a
-                   ;; fresh blank node per solution (16.2)
-                   (flet ((resolve-term (term)
-                            (let ((v (subst-vars term mu)))
-                              (if (or (and (variable-p v)
-                                           (let ((n (symbol-name v)))
-                                             (and (> (length n) 1) (char= (char n 1) #\_))))
-                                      (and (stringp v) (not (rdf-literal-p v)) (stringp term)
-                                           (> (length v) 1) (string= "_:" v :end2 2)))
-                                  (or (cdr (assoc v row-bnodes :test #'equal))
-                                      (let ((bn (sparql-new-bnode)))
-                                        (push (cons v bn) row-bnodes)
-                                        bn))
-                                  v))))
+                 ;; Fresh blank nodes for each result row (16.2)
+                 (let ((resolver (sparql-template-term-resolver mu)))
+                   (flet ((resolve-term (term) (funcall resolver term)))
                      (dolist (tp tmpl)
                        (let ((s (resolve-term (first tp)))
                              (p (resolve-term (second tp)))

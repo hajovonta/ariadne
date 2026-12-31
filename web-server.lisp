@@ -244,9 +244,12 @@
         (jzon:stringify ht)))))
 
 (defun sparql-update-json (g update-string)
-  "Execute SPARQL UPDATE and return JSON result."
+  "Execute SPARQL UPDATE and return JSON result. LOAD is refused (an
+error, or nothing with SILENT): a remote client must not make the server
+read its local files or fetch URLs."
   (handler-case
-      (let ((count (sparql-update g update-string))
+      (let ((count (let ((*sparql-update-load-schemes* nil))
+                     (sparql-update g update-string)))
             (ht (make-hash-table :test 'equal)))
         (setf (gethash "success" ht) t)
         (setf (gethash "mutationCount" ht) count)

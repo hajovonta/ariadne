@@ -198,3 +198,209 @@ templates of two operations, is allowed"
     (is-true (has-triple-p g "http://ex.org/s" "http://ex.org/p" t))
     (is (= 2 (sparql-update g "DELETE DATA { <http://ex.org/s> <http://ex.org/p> false, true }")))
     (is (= 0 (triple-count g)))))
+
+;;; DELETE / INSERT ... WHERE
+
+(defun su-graph (&rest triples)
+  "A new graph with TRIPLES, each a list of local names under *SU-NS*."
+  (let ((g (make-graph)))
+    (dolist (tr triples g)
+      (apply #'add-triple g (mapcar #'su-iri tr)))))
+
+(defun su-has (g s p o)
+  (has-triple-p g (su-iri s) (su-iri p) (su-iri o)))
+
+(test update-modify-join-one-evaluation
+  "DELETE / INSERT ... WHERE: the WHERE join is evaluated once, before the
+deletions, and both templates use its solutions"
+  (let ((g (su-graph '("a" "p" "x") '("a" "type" "T") '("b" "p" "y"))))
+    (multiple-value-bind (count named)
+        (sparql-update g "PREFIX : <http://ex.org/>
+                          DELETE { ?s :p ?o } INSERT { ?s :q ?o }
+                          WHERE { ?s :p ?o . ?s :type :T }")
+      (is (= 2 count))
+      (is (null named))
+      (is-false (su-has g "a" "p" "x"))
+      (is-true (su-has g "a" "q" "x"))
+      ;; b has no type, so the join leaves it alone
+      (is-true (su-has g "b" "p" "y"))
+      (is-false (su-has g "b" "q" "y"))
+      (is (= 3 (triple-count g))))))
+
+(test update-modify-with-graph-template
+  "WITH sets the graph of the WHERE and of templates without GRAPH; a
+GRAPH template writes into (and creates) a named graph"
+  (let* ((g (su-graph '("d" "p" "o")))
+         (src (su-graph '("s" "p" "o")))
+         (named (list (cons (su-iri "src") src))))
+    (multiple-value-bind (count named2)
+        (sparql-update g "PREFIX : <http://ex.org/>
+                          WITH :src DELETE { ?s :p ?o } INSERT { GRAPH :dst { ?s :p ?o } }
+                          WHERE { ?s :p ?o }"
+                       named)
+      (is (= 2 count))
+      (is (= 0 (triple-count src)))
+      (is-true (su-has (su-named (su-iri "dst") named2) "s" "p" "o"))
+      ;; the default graph was neither matched nor changed
+      (is (= 1 (triple-count g)))
+      (is-true (su-has g "d" "p" "o")))))
+
+(test update-modify-using
+  "USING makes the merge of its graphs the default graph of the WHERE,
+USING NAMED gives the only named graphs it sees"
+  (let* ((g (su-graph '("d" "p" "o")))
+         (g1 (su-graph '("s1" "p" "o")))
+         (g2 (su-graph '("s2" "p" "o")))
+         (named (list (cons (su-iri "g1") g1) (cons (su-iri "g2") g2))))
+    (sparql-update g "PREFIX : <http://ex.org/>
+                      INSERT { ?s :seen :using } USING :g1 WHERE { ?s :p ?o }"
+                   named)
+    (is-true (su-has g "s1" "seen" "using"))
+    (is-false (su-has g "d" "seen" "using"))
+    (sparql-update g "PREFIX : <http://ex.org/>
+                      INSERT { ?s :seen ?g } USING NAMED :g2 WHERE { GRAPH ?g { ?s :p ?o } }"
+                   named)
+    (is-true (su-has g "s2" "seen" "g2"))
+    (is-false (su-has g "s1" "seen" "g1"))
+    ;; with USING NAMED alone the default graph of the WHERE is empty
+    (is (= 0 (sparql-update g "PREFIX : <http://ex.org/>
+                               INSERT { ?s :seen :default } USING NAMED :g2 WHERE { ?s :p ?o }"
+                            named)))))
+
+(test update-modify-fresh-bnode-per-solution
+  "Blank nodes of an INSERT template are new for each solution"
+  (let ((g (su-graph '("a" "p" "x") '("b" "p" "y"))))
+    (is (= 4 (sparql-update g "PREFIX : <http://ex.org/>
+                               INSERT { ?s :has [ :v ?o ] } WHERE { ?s :p ?o }")))
+    (let ((nodes (mapcar #'triple-object (get-triples g :predicate (su-iri "has")))))
+      (is (= 2 (length nodes)))
+      (is (every #'ariadne::blank-node-p nodes))
+      (is (not (equal (first nodes) (second nodes))))
+      (is (= 2 (length (get-triples g :predicate (su-iri "v"))))))))
+
+;;; Graph management
+
+(test update-create-drop-clear
+  "CREATE, CLEAR and DROP; errors for an existing / missing graph unless SILENT"
+  (let* ((g (su-graph '("d" "p" "o")))
+         (named (nth-value 1 (sparql-update g "CREATE GRAPH <http://ex.org/g>"))))
+    (is (= 1 (length named)))
+    (is (= 0 (triple-count (su-named (su-iri "g") named))))
+    (signals error (sparql-update g "CREATE GRAPH <http://ex.org/g>" named))
+    (is (equal named (nth-value 1 (sparql-update g "CREATE SILENT GRAPH <http://ex.org/g>" named))))
+    (setf named (nth-value 1 (sparql-update g "INSERT DATA { GRAPH <http://ex.org/g> { <http://ex.org/s> <http://ex.org/p> <http://ex.org/o> } }" named)))
+    ;; CLEAR keeps the graph, DROP removes it
+    (is (= 1 (sparql-update g "CLEAR GRAPH <http://ex.org/g>" named)))
+    (is (= 1 (length named)))
+    (is (= 0 (triple-count (su-named (su-iri "g") named))))
+    (is (null (nth-value 1 (sparql-update g "DROP GRAPH <http://ex.org/g>" named))))
+    (signals error (sparql-update g "DROP GRAPH <http://ex.org/missing>" named))
+    (signals error (sparql-update g "CLEAR GRAPH <http://ex.org/missing>" named))
+    (is (= 0 (sparql-update g "DROP SILENT GRAPH <http://ex.org/missing>" named)))
+    (is (= 0 (sparql-update g "CLEAR SILENT GRAPH <http://ex.org/missing>" named)))
+    (is (= 1 (triple-count g)))
+    (is (= 1 (sparql-update g "DROP DEFAULT")))
+    (is (= 0 (triple-count g)))))
+
+(test update-drop-clear-named-all
+  "NAMED and ALL targets"
+  (let ((g (su-graph '("d" "p" "o")))
+        (named (list (cons (su-iri "g1") (su-graph '("s" "p" "o")))
+                     (cons (su-iri "g2") (su-graph '("s" "p" "o2"))))))
+    (multiple-value-bind (count named2) (sparql-update g "CLEAR NAMED" named)
+      (is (= 2 count))
+      (is (= 2 (length named2)))
+      (is (= 1 (triple-count g))))
+    (multiple-value-bind (count named2) (sparql-update g "DROP ALL" named)
+      (is (= 1 count))
+      (is (null named2))
+      (is (= 0 (triple-count g))))))
+
+(test update-add-copy-move
+  "ADD, COPY and MOVE between named graphs and DEFAULT"
+  (let ((g (su-graph '("d" "p" "o")))
+        (named (list (cons (su-iri "g1") (su-graph '("s" "p" "o1")))
+                     (cons (su-iri "g2") (su-graph '("s" "p" "old"))))))
+    ;; ADD keeps what the destination has
+    (is (= 1 (sparql-update g "ADD <http://ex.org/g1> TO <http://ex.org/g2>" named)))
+    (is (= 2 (triple-count (su-named (su-iri "g2") named))))
+    ;; COPY replaces it: 2 removed, 1 added
+    (is (= 3 (sparql-update g "COPY <http://ex.org/g1> TO <http://ex.org/g2>" named)))
+    (is-true (su-has (su-named (su-iri "g2") named) "s" "p" "o1"))
+    (is (= 1 (triple-count (su-named (su-iri "g2") named))))
+    ;; COPY DEFAULT to a new graph creates it
+    (multiple-value-bind (count named2) (sparql-update g "COPY DEFAULT TO <http://ex.org/g3>" named)
+      (is (= 1 count))
+      (is-true (su-has (su-named (su-iri "g3") named2) "d" "p" "o"))
+      (is (= 1 (triple-count g)))
+      (setf named named2))
+    ;; MOVE to DEFAULT empties the default graph first and drops the source
+    (multiple-value-bind (count named2) (sparql-update g "MOVE <http://ex.org/g1> TO DEFAULT" named)
+      (is (= 3 count))
+      (is (null (su-named (su-iri "g1") named2)))
+      (is (= 1 (triple-count g)))
+      (is-true (su-has g "s" "p" "o1"))
+      (setf named named2))
+    ;; the same graph as source and destination: nothing happens
+    (is (= 0 (sparql-update g "MOVE <http://ex.org/g2> TO <http://ex.org/g2>" named)))
+    (is (= 1 (triple-count (su-named (su-iri "g2") named))))
+    ;; a missing source is an error unless SILENT
+    (signals error (sparql-update g "ADD <http://ex.org/missing> TO DEFAULT" named))
+    (is (= 0 (sparql-update g "COPY SILENT <http://ex.org/missing> TO DEFAULT" named)))
+    (is (= 1 (triple-count g)))))
+
+;;; LOAD
+
+(defun su-file-iri (path)
+  (concatenate 'string "file://" (namestring path)))
+
+(test update-load-file
+  "LOAD of a file: IRI into the default graph and INTO a new graph; the
+document's blank nodes are new nodes"
+  (uiop:with-temporary-file (:pathname path :type "ttl")
+    (with-open-file (out path :direction :output :if-exists :supersede)
+      (write-string "@prefix : <http://ex.org/> . :s :p :o . _:b :p :o2 ." out))
+    (let ((g (make-graph)))
+      (add-triple g "_:b" (su-iri "q") (su-iri "x"))
+      (is (= 2 (sparql-update g (format nil "LOAD <~A>" (su-file-iri path)))))
+      (is-true (su-has g "s" "p" "o"))
+      (let ((b (triple-subject (first (get-triples g :object (su-iri "o2"))))))
+        (is-true (ariadne::blank-node-p b))
+        (is (not (equal "_:b" b))))
+      (multiple-value-bind (count named)
+          (sparql-update g (format nil "LOAD <~A> INTO GRAPH <http://ex.org/g>" (su-file-iri path)))
+        (is (= 2 count))
+        (is (= 2 (triple-count (su-named (su-iri "g") named))))))))
+
+(test update-load-rdf-xml-file
+  "LOAD reads a .rdf file as RDF/XML"
+  (uiop:with-temporary-file (:pathname path :type "rdf")
+    (with-open-file (out path :direction :output :if-exists :supersede)
+      (write-string "<?xml version=\"1.0\"?>
+<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" xmlns:ex=\"http://ex.org/\">
+  <rdf:Description rdf:about=\"http://ex.org/s\"><ex:p rdf:resource=\"http://ex.org/o\"/></rdf:Description>
+</rdf:RDF>" out))
+    (let ((g (make-graph)))
+      (is (= 1 (sparql-update g (format nil "LOAD <~A>" (su-file-iri path)))))
+      (is-true (su-has g "s" "p" "o")))))
+
+(test update-load-errors-and-silent
+  "LOAD of an unknown scheme or a missing file is an error, a no-op with SILENT"
+  (let ((g (make-graph)))
+    (signals error (sparql-update g "LOAD <somescheme://ex.org/doc>"))
+    (signals error (sparql-update g "LOAD <file:///nonexistent/ariadne-test-doc.ttl>"))
+    (multiple-value-bind (count named)
+        (sparql-update g "LOAD SILENT <somescheme://ex.org/doc> INTO GRAPH <http://ex.org/g> ;
+                          INSERT DATA { <http://ex.org/s> <http://ex.org/p> <http://ex.org/o> }")
+      ;; the request goes on after the silent failure
+      (is (= 1 count))
+      (is (null named)))))
+
+(test update-web-server-refuses-load
+  "The /update handler of the web server does not LOAD files"
+  (uiop:with-temporary-file (:pathname path :type "ttl")
+    (with-open-file (out path :direction :output :if-exists :supersede)
+      (write-string "<http://ex.org/s> <http://ex.org/p> <http://ex.org/o> ." out))
+    (let ((g (make-graph)))
+      (is (search "error" (ariadne::sparql-update-json g (format nil "LOAD <~A>" (su-file-iri path)))))
+      (is (= 0 (triple-count g))))))

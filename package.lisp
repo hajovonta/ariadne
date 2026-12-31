@@ -136,6 +136,7 @@
    ;; SPARQL UPDATE
    #:sparql-update
    #:parse-sparql-update
+   #:*sparql-update-load-schemes*
    ;; RDF/XML
    #:import-rdf-xml
    #:import-json-ld
