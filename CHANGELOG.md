@@ -17,9 +17,10 @@ starts from 2026-12-29; changes before that are only in the git history
   returned, not what they contained. The runner now compares full
   results (solutions as RDF terms, blank nodes up to renaming, CONSTRUCT
   graphs up to isomorphism), and 262 of the 328 tests passed (the same
-  262 on v0.1.0; 268 after the boolean fixes below). The failures
-  and their known causes are listed in `docs/conformance.md`; they are
-  bugs to fix, not changes to the tests.
+  262 on v0.1.0). With the fixes below, all 328 pass; the failures were
+  bugs fixed in Ariadne, not changes to the tests. `docs/conformance.md`
+  says what the runner checks and what it doesn't (e.g. ORDER BY order,
+  and suites that aren't run).
 - SHACL: the runners check only that `sh:conforms` is correct, which the
   W3C SHACL test suite calls partial compliance. The docs now say so
   instead of "100% conformance". Full validation reports are not
@@ -68,6 +69,26 @@ starts from 2026-12-29; changes before that are only in the git history
 
 ### Fixed
 
+- SPARQL aggregates: SUM, AVG, MIN and MAX keep the promoted numeric
+  type of their input (doubles came back as decimals, AVG as a Lisp
+  ratio) and compute decimals exactly (SUM gave 11.099999 for 11.1); an
+  input that raises an error, or isn't a number for SUM / AVG, makes the
+  aggregate an error; MIN / MAX order mixed values like ORDER BY;
+  GROUP_CONCAT returns a string literal.
+- Aggregates nested inside a SELECT expression, e.g.
+  `((MIN(?p) + MAX(?p)) / 2 AS ?mid)`, were not evaluated, and without
+  GROUP BY such a query was not grouped at all.
+- XPath casts (`xsd:string(...)`, `xsd:integer`, `xsd:decimal`,
+  `xsd:float`, `xsd:double`, `xsd:boolean`, `xsd:dateTime`) follow
+  SPARQL 1.1 §17.5: invalid input is an error (`xsd:integer("1.5")` gave
+  1, `xsd:boolean("yes")` gave true), booleans cast to numbers, and
+  numbers cast to strings in the canonical form (`xsd:string(1.0)` is
+  `"1"`). Casts written with another prefix for the XSD namespace, or
+  with the full IRI, are recognised.
+- A SELECT expression can use the variable of an earlier one, e.g.
+  `((?y + ?z) AS ?sum) ((2 * ?sum) AS ?twice)`; ?twice was unbound.
+- CONSTRUCT templates accept `;`, `,` and `a`; `;` and `a` were taken as
+  IRIs. Blank nodes in a template get a new blank node per solution.
 - SPARQL functions (§17.4), W3C function tests 37/75 -> 75/75:
   - LCASE, UCASE, SUBSTR, STRBEFORE, STRAFTER, REPLACE and CONCAT keep
     the language tag of their argument (CONCAT: when all arguments share

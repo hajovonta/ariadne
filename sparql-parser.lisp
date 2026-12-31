@@ -988,7 +988,19 @@ the suffix after the closing quote (\"\", \"@lang\" or \"^^type\")."
           (stringp (cadr toks))
           (string= (cadr toks) "(")
           (alpha-char-p (char (car toks) 0)))
-     (let ((fname (string-upcase (pop toks))))
+     (let ((fname (let* ((raw (pop toks))
+                         (colon (position #\: raw))
+                         (ns (cond ((and colon (not (search "://" raw)))
+                                    (gethash (subseq raw 0 (1+ colon)) prefixes))
+                                   ((search "://" raw) raw))))
+                    ;; xsd:integer(...) etc. under any prefix, or as a full IRI
+                    (if (and ns (search "http://www.w3.org/2001/XMLSchema#" ns)
+                             (not (and colon (string-equal (subseq raw 0 (1+ colon)) "xsd:"))))
+                        (concatenate 'string "XSD:"
+                                     (string-upcase (subseq raw (if (search "://" raw)
+                                                                    (1+ (position #\# raw))
+                                                                    (1+ colon)))))
+                        (string-upcase raw)))))
        (pop toks) ; consume (
        ;; Handle DISTINCT in aggregates: COUNT(DISTINCT ?x)
        (let ((distinct-agg nil))
@@ -1626,11 +1638,26 @@ the suffix after the closing quote (\"\", \"@lang\" or \"^^type\")."
                         (let ((p (sparql-resolve-term (pop toks) prefixes))
                               (o (sparql-resolve-term (pop toks) prefixes)))
                           (push (list head p o) template)))))
-                  ;; Regular triple
-                  (let ((s (sparql-resolve-term (pop toks) prefixes))
-                        (p (sparql-resolve-term (pop toks) prefixes))
-                        (o (sparql-resolve-term (pop toks) prefixes)))
-                    (push (list s p o) template))))
+                  ;; Regular triple, with ; (same subject) and , (same
+                  ;; subject and predicate) and a for rdf:type
+                  (flet ((pred (tok)
+                           (if (equal tok "a")
+                               "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
+                               (sparql-resolve-term tok prefixes))))
+                    (let* ((s (sparql-resolve-term (pop toks) prefixes))
+                           (p (pred (pop toks))))
+                      (loop
+                        (push (list s p (sparql-resolve-term (pop toks) prefixes)) template)
+                        (cond ((and toks (stringp (car toks)) (string= (car toks) ","))
+                               (pop toks))
+                              ((and toks (stringp (car toks)) (string= (car toks) ";")
+                                    (cdr toks)
+                                    (not (member (cadr toks) '("." "}" ";") :test #'equal)))
+                               (pop toks)
+                               (setf p (pred (pop toks))))
+                              ((and toks (stringp (car toks)) (string= (car toks) ";"))
+                               (pop toks))
+                              (t (return))))))))
             (when (and toks (stringp (car toks)) (string= (car toks) "."))
               (pop toks)))
           (when (and toks (string= (car toks) "}"))

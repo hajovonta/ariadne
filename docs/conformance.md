@@ -35,32 +35,35 @@ ORDER BY queries.
 
 | Category | Pass | Fail |
 |----------|------|------|
-| aggregates | 34 | 13 |
+| aggregates | 47 | 0 |
 | bind | 10 | 0 |
 | bindings | 11 | 0 |
-| cast | 0 | 6 |
+| cast | 6 | 0 |
 | construct | 7 | 0 |
 | exists | 6 | 0 |
 | functions | 75 | 0 |
 | grouping | 6 | 0 |
 | negation | 12 | 0 |
-| project-expression | 6 | 1 |
+| project-expression | 7 | 0 |
 | property-path | 33 | 0 |
-| subquery | 13 | 1 |
+| subquery | 14 | 0 |
 | syntax-query | 94 | 0 |
-| **Total** | **307** | **21** |
+| **Total** | **328** | **0** |
 
-Main causes of the failures, as found so far:
+All 328 tests of these categories pass. This is not a claim of full
+SPARQL 1.1 conformance:
 
-- Aggregates: SUM, AVG, MIN and MAX don't keep the numeric type of their
-  input (doubles come back as decimals); AVG returns a Lisp ratio; an
-  error in an aggregate's input doesn't make the aggregate an error.
-- Casts (`xsd:integer(...)` etc.) accept values that can't be cast and
-  don't produce the canonical lexical forms.
-- A SELECT expression can't use a variable bound by an earlier SELECT
-  expression of the same query.
-- A CONSTRUCT template using `;` or `a` treats them as IRIs.
-- A double written in a query (`2e0`) is read as a decimal.
+- The runner does not check the order of solutions for ORDER BY queries.
+- Numeric and boolean literals are compared by value, not lexical form
+  (Ariadne keeps values: `"01"^^xsd:integer` comes back as `1`).
+- Variable names are compared case-insensitively (Ariadne upcases them,
+  so `?x` and `?X` are the same variable, which SPARQL does not allow).
+- Whole test suites are not run (below).
+
+Known gaps found outside the test suite: a double written in a query
+(`2e0`) is read as a decimal; `"1"^^xsd:boolean` is stored as false
+(SHACL's `sh:uniqueLang` test needs it kept apart from `"true"`, which
+Ariadne can't do because it stores values, not lexical forms).
 
 Not run: the SPARQL 1.0 test suite (`sparql10/`), the SPARQL 1.1 Update
 suite, and the result format, federation, entailment, protocol and

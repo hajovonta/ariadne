@@ -680,6 +680,32 @@ later pattern can still bind it. EXISTS in expr is evaluated per μ."
      grouped)
     result))
 
+(defun sparql-sum (vals)
+  "Sum of numeric terms VALS with SPARQL type promotion; \"0\"^^xsd:integer
+for no values; an error for a non-numeric value."
+  (let ((*sparql-semantics* t))
+    (reduce (lambda (acc v) (sparql-arithmetic '+ (list acc v)))
+            vals :initial-value (intern-literal 0 +xsd-integer+))))
+
+(defun sparql-term-rank (x)
+  "ORDER BY order of term kinds (15.1): unbound, blank nodes, IRIs, literals."
+  (cond ((null x) 0)
+        ((and (stringp x) (> (length x) 1) (string= "_:" x :end2 2)) 1)
+        ((and (stringp x) (not (rdf-literal-p x))) 2)
+        (t 3)))
+
+(defun sparql-term< (a b)
+  "Total order of terms for MIN / MAX: by kind (SPARQL-TERM-RANK), numbers
+by value, then by lexical form."
+  (let ((ra (sparql-term-rank a)) (rb (sparql-term-rank b)))
+    (if (/= ra rb)
+        (< ra rb)
+        (let ((na (sparql-numeric-type a)) (nb (sparql-numeric-type b)))
+          (cond ((and na nb) (< (sparql-exact a na) (sparql-exact b nb)))
+                (na t)
+                (nb nil)
+                (t (string< (sparql-lexical-form a) (sparql-lexical-form b))))))))
+
 (defun apply-set-function (func m scalarvals group-size)
   "Apply a SPARQL set function. Section 18.5.1.1-8.
    M is a list of value-lists (from ListEval). Flatten first."
@@ -694,27 +720,29 @@ later pattern can still bind it. EXISTS in expr is evaluated per μ."
        (if (and (first (first m)) (not (atom (first (first m)))))
            group-size  ; COUNT(*) — m contains full solution mappings
            (length clean)))
-      ;; SUM — Section 18.5.1.3
-      ((string-equal fname "SUM")
-       (let ((nums (remove nil (mapcar (lambda (v) (let ((n (lit-val v))) (when (numberp n) n))) clean))))
-         (if nums (reduce #'+ nums) 0)))
-      ;; AVG — Section 18.5.1.4
-      ((string-equal fname "AVG")
-       (let ((nums (remove nil (mapcar (lambda (v) (let ((n (lit-val v))) (when (numberp n) n))) clean))))
-         (if nums (/ (reduce #'+ nums) (length nums)) 0)))
-      ;; MIN — Section 18.5.1.5
-      ((string-equal fname "MIN")
-       (let ((nums (remove nil (mapcar (lambda (v) (let ((n (lit-val v))) (when (numberp n) n))) clean))))
-         (when nums (reduce #'min nums))))
-      ;; MAX — Section 18.5.1.6
-      ((string-equal fname "MAX")
-       (let ((nums (remove nil (mapcar (lambda (v) (let ((n (lit-val v))) (when (numberp n) n))) clean))))
-         (when nums (reduce #'max nums))))
-      ;; GROUP_CONCAT — Section 18.5.1.7
+      ;; SUM, AVG, MIN, MAX — Sections 18.5.1.3-6. An error in an
+      ;; input value makes the aggregate an error (no value); an unbound
+      ;; input is skipped. Values keep their RDF type.
+      ((member fname '("SUM" "AVG" "MIN" "MAX") :test #'string-equal)
+       (let ((vals (remove nil flat)))
+         (handler-case
+             (cond
+               ((member :error vals) nil)
+               ((string-equal fname "SUM") (sparql-sum vals))
+               ((string-equal fname "AVG")
+                (if vals
+                    (sparql-arithmetic '/ (list (sparql-sum vals) (intern-literal (length vals) +xsd-integer+)))
+                    (intern-literal 0 +xsd-integer+)))
+               ((null vals) nil)          ; MIN({}) and MAX({}) are errors
+               ((string-equal fname "MIN") (reduce (lambda (a b) (if (sparql-term< b a) b a)) vals))
+               (t (reduce (lambda (a b) (if (sparql-term< a b) b a)) vals)))
+           (error () nil))))
+      ;; GROUP_CONCAT — Section 18.5.1.7: a simple literal
       ((string-equal fname "GROUP_CONCAT")
        (let ((sep (or (cdr (assoc "separator" scalarvals :test #'string-equal)) " "))
-             (strs (mapcar (lambda (v) (princ-to-string (lit-val v))) clean)))
-         (format nil "~{~A~}" (loop for (s . rest) on strs collect s when rest collect sep))))
+             (strs (mapcar #'sparql-lexical-form (remove nil clean))))
+         (intern-literal (format nil "~{~A~}" (loop for (s . rest) on strs collect s when rest collect sep))
+                         +xsd-string+)))
       ;; SAMPLE — Section 18.5.1.8
       ((string-equal fname "SAMPLE")
        (first clean))
@@ -839,8 +867,9 @@ later pattern can still bind it. EXISTS in expr is evaluated per μ."
       (dolist (ge (nreverse group-exprs))
         (setf pattern (make-alg-extend pattern (first ge) (second ge))))
       ;; Step 3: Implicit grouping if aggregates used without GROUP BY
-      (when (and (null group-by) projections
-                 (some (lambda (p) (aggregate-expr-p (second p))) projections))
+      (when (and (null group-by)
+                 (or (some (lambda (p) (contains-aggregate-p (second p))) projections)
+                     (and having (contains-aggregate-p having))))
         (setf group-by (list 1)))
       ;; Step 4: GROUP BY + Aggregation + AggregateJoin (Section 18.2.4.1)
       (when group-by
@@ -871,10 +900,15 @@ later pattern can still bind it. EXISTS in expr is evaluated per μ."
                                      (list agg-var)))
                        (agg (make-alg-aggregation exprlist base-fn scalarvals distinct-p group-node)))
                   (push (cons alias agg) agg-pairs)))))
-          ;; Non-aggregate projections that reference group vars → Extend later
+          ;; Non-aggregate projections that reference group vars → Extend
+          ;; later. Aggregates nested inside them, e.g. (MIN(?p) + MAX(?p)) / 2,
+          ;; become Aggregation nodes too, like those in HAVING.
           (dolist (proj projections)
             (unless (aggregate-expr-p (second proj))
-              (push proj extend-pairs)))
+              (multiple-value-bind (new-e new-pairs new-c)
+                  (replace-aggregates-with-vars (second proj) group-node agg-pairs agg-counter)
+                (setf agg-pairs new-pairs agg-counter new-c)
+                (push (list (first proj) new-e) extend-pairs))))
           ;; Also scan HAVING for aggregates and create Aggregation nodes
           (when having
             (let ((having-list (if (and (consp having) (consp (first having))) having (list having)))
@@ -902,9 +936,11 @@ later pattern can still bind it. EXISTS in expr is evaluated per μ."
       (when values-clause
         (let ((table (make-alg-table (first values-clause) (second values-clause))))
           (setf pattern (make-join pattern table))))
-      ;; Step 7: SELECT expressions (Extend for non-grouped computed columns)
+      ;; Step 7: SELECT expressions (Extend for non-grouped computed columns),
+      ;; in source order (PROJECTIONS is already in source order), so an
+      ;; expression can use a variable bound by an earlier one
       (when (null group-by)
-        (dolist (proj (nreverse projections))
+        (dolist (proj projections)
           (unless (aggregate-expr-p (second proj))
             (setf pattern (make-alg-extend pattern (first proj) (translate-filter-expr (second proj)))))))
       ;; Step 8: Solution modifiers
@@ -1190,6 +1226,11 @@ is applied at the end of the group, as without pushdown."
     ;; (IF, comparisons, function calls), not only under ! && ||
     (t (mapcar #'translate-filter-expr expr))))
 
+(defun contains-aggregate-p (expr)
+  "Does EXPR call an aggregate anywhere?"
+  (or (aggregate-expr-p expr)
+      (and (consp expr) (some #'contains-aggregate-p expr))))
+
 (defun aggregate-expr-p (expr)
   "Check if expression is an aggregate function call."
   (and (consp expr) (symbolp (car expr))
@@ -1301,13 +1342,18 @@ parsed query). VARS is the projection, the CONSTRUCT template, or * ."
                (dolist (mu results (remove-duplicates (nreverse triples) :test #'equal))
                  ;; Fresh blank nodes for each result row (for collection templates)
                  (let ((row-bnodes nil))
+                   ;; Blank nodes in the template ([], _:x, collections, which
+                   ;; the parser turns into ?_ variables or keeps as _:x) get a
+                   ;; fresh blank node per solution (16.2)
                    (flet ((resolve-term (term)
                             (let ((v (subst-vars term mu)))
-                              (if (and (variable-p v)
-                                       (let ((n (symbol-name v)))
-                                         (and (> (length n) 6) (string= "?_COLL" (subseq n 0 6)))))
-                                  (or (cdr (assoc v row-bnodes))
-                                      (let ((bn (format nil "_:coll~A" (incf bnode-counter))))
+                              (if (or (and (variable-p v)
+                                           (let ((n (symbol-name v)))
+                                             (and (> (length n) 1) (char= (char n 1) #\_))))
+                                      (and (stringp v) (not (rdf-literal-p v)) (stringp term)
+                                           (> (length v) 1) (string= "_:" v :end2 2)))
+                                  (or (cdr (assoc v row-bnodes :test #'equal))
+                                      (let ((bn (sparql-new-bnode)))
                                         (push (cons v bn) row-bnodes)
                                         bn))
                                   v))))

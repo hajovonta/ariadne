@@ -554,6 +554,83 @@ solution, and different ones across solutions"
     (is (equal '(("a")) (query g '(select (?s) (where (?s "n" ?n)) (filter (contains ?n "5"))))))))
 
 ;;; ==========================================================================
+;;; Aggregates, casts, SELECT expressions, CONSTRUCT templates
+;;; ==========================================================================
+
+(defun sev-num (v)
+  "(value datatype) of a numeric literal."
+  (list (ariadne::lit-val v) (rdf-literal-datatype v)))
+
+(defun sev-agg-graph ()
+  (let ((g (make-graph :name "sev-agg")))
+    (import-turtle g "@prefix ex: <http://example.org/> . @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+ex:d ex:v \"1.5\"^^xsd:double , \"2.5\"^^xsd:double .
+ex:i ex:v 1 , 2 , 3 , 4 .
+ex:m ex:v 1 , \"x\" , 3 .
+ex:c ex:v 1.1 , 2.2 , 3.3 , 4.5 .")
+    g))
+
+(defun sev-agg (fn subject)
+  (first (first (sev-query (sev-agg-graph) (format nil "ex:~A ex:v ?v" subject)
+                           :select (format nil "(~A(?v) AS ?a)" fn)))))
+
+(test sparql-aggregates-keep-numeric-type
+  "SUM, AVG, MIN, MAX keep the promoted numeric type of their input"
+  (is (equalp (list 4 (sev-xsd "double")) (sev-num (sev-agg "SUM" "d"))))
+  (is (equalp (list 2.5 (sev-xsd "decimal")) (sev-num (sev-agg "AVG" "i"))) "AVG of integers is a decimal")
+  (is (equalp (list 2 (sev-xsd "double")) (sev-num (sev-agg "AVG" "d"))))
+  (is (equalp (list 4 (sev-xsd "integer")) (sev-num (sev-agg "MAX" "i"))))
+  (is (equalp (list 1.5 (sev-xsd "double")) (sev-num (sev-agg "MIN" "d")))))
+
+(test sparql-sum-of-decimals-is-exact
+  "SUM of decimals is computed exactly (it gave 11.099999 for 11.1)"
+  (is (= 111/10 (rationalize (ariadne::lit-val (sev-agg "SUM" "c"))))))
+
+(test sparql-aggregate-error
+  "A non-numeric input makes SUM and AVG an error (no value); COUNT counts it"
+  (is (null (sev-agg "SUM" "m")))
+  (is (null (sev-agg "AVG" "m")))
+  (is (= 3 (ariadne::lit-val (sev-agg "COUNT" "m")))))
+
+(test sparql-aggregates-inside-expressions
+  "Aggregates nested in a SELECT expression are evaluated"
+  (let ((row (first (sev-query (sev-agg-graph) "ex:i ex:v ?v" :select "((MIN(?v) + MAX(?v)) / 2 AS ?mid)"))))
+    (is (= 5/2 (rationalize (ariadne::lit-val (first row)))))))
+
+(test sparql-casts
+  "XPath constructor functions cast per section 17.5, and fail on invalid input"
+  (is (equal "1" (first (sev-lit "xsd:string(1.0)"))))
+  (is (equal "true" (first (sev-lit "xsd:string(true)"))))
+  (is (equalp (list 1 (sev-xsd "integer")) (sev-num (sev-value "xsd:integer(true)"))))
+  (is (equalp (list 1 (sev-xsd "integer")) (sev-num (sev-value "xsd:integer(1.9)"))))
+  (is (eq :unbound (sev-value "xsd:integer(\"1.5\")")))
+  (is (eq :unbound (sev-value "xsd:decimal(\"1E0\")")))
+  (is (equalp (list 1.5d0 (sev-xsd "double")) (sev-num (sev-value "xsd:double(\"1.5\")"))))
+  (is (eq t (sev-value "xsd:boolean(\"1\")")))
+  (is (eq :unbound (sev-value "xsd:boolean(\"yes\")")))
+  (is (sev-false-p (sev-value "xsd:boolean(0)"))))
+
+(test sparql-select-expression-reuses-earlier-one
+  "A SELECT expression can use the variable of an earlier SELECT expression"
+  (let ((g (make-graph :name "sev-proj")))
+    (sev-add g "x" "p" (intern-literal 1 +xsd-integer+))
+    (sev-add g "x" "q" (intern-literal 2 +xsd-integer+))
+    (let ((row (first (sev-query g "?x ex:p ?y . ?x ex:q ?z" :select "((?y + ?z) AS ?sum) ((2 * ?sum) AS ?twice)"))))
+      (is (= 3 (ariadne::lit-val (first row))))
+      (is (= 6 (ariadne::lit-val (second row)))))))
+
+(test sparql-construct-template-shorthand
+  "A CONSTRUCT template may use ; , and a"
+  (let ((g (make-graph :name "sev-construct")))
+    (sev-add g "s" "p" "o")
+    (let ((triples (sparql-via-algebra g "PREFIX ex: <http://example.org/>
+CONSTRUCT { ?s a ex:T ; ex:q ?o , ex:z . } WHERE { ?s ex:p ?o }")))
+      (is (= 3 (length triples)))
+      (is (member (list (sev-iri "s") "http://www.w3.org/1999/02/22-rdf-syntax-ns#type" (sev-iri "T"))
+                  triples :test #'equal))
+      (is (member (list (sev-iri "s") (sev-iri "q") (sev-iri "z")) triples :test #'equal)))))
+
+;;; ==========================================================================
 ;;; Evaluation cost. Each test counts the triple lookups (GET-TRIPLES calls)
 ;;; one query makes, which is deterministic, unlike time. The limits are
 ;;; several times the current count; before the fixes the counts grew with
