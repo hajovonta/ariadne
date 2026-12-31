@@ -1287,6 +1287,29 @@ is applied at the end of the group, as without pushdown."
 ;;; New entry point: sparql-via-algebra
 ;;; ============================================================
 
+(defun sparql-merge-dataset-graphs (iris named-graphs)
+  "The RDF merge of the graphs named IRIS in NAMED-GRAPHS (13.2.2): one
+graph alone is used as is; with several, blank nodes are kept apart
+per graph."
+  (let ((graphs (loop for iri in iris
+                      for g = (cdr (assoc iri named-graphs :test #'equal))
+                      when g collect g)))
+    (if (= 1 (length graphs))
+        (first graphs)
+        (let ((merged (make-graph :name "sparql-from-merge")))
+          (loop for g in graphs
+                for i from 0
+                do (let ((bnodes (make-hash-table :test 'equal)))
+                     (flet ((term (x)
+                              (if (blank-node-p x)
+                                  (or (gethash x bnodes)
+                                      (setf (gethash x bnodes) (format nil "_:m~D~A" i (subseq x 2))))
+                                  x)))
+                       (dolist (tr (get-triples g))
+                         (add-triple merged (term (triple-subject tr)) (triple-predicate tr)
+                                     (term (triple-object tr)))))))
+          merged))))
+
 (defun sparql-solutions (graph query-string &optional named-graphs)
   "Parse and evaluate QUERY-STRING. Returns (values solutions form vars
 algebra), where SOLUTIONS are the solution mappings (alists from variable
@@ -1295,19 +1318,25 @@ to value) before projection to rows; FORM is :select, :ask, :construct or
 parsed query). VARS is the projection, the CONSTRUCT template, or * ."
   (let* ((*package* (find-package :ariadne))
          (parsed (parse-sparql query-string))
-         ;; Handle FROM clause: merge specified named graphs into default graph
          (from-clause (find-if (lambda (c) (and (consp c) (symbolp (car c))
                                                 (sym-name-equal (car c) "FROM")))
                                (cddr parsed)))
-         (active-graph (if from-clause
-                           (let ((merged (copy-graph graph)))
-                             (dolist (uri (second from-clause) merged)
-                               (let ((ng (cdr (assoc uri named-graphs :test #'equal))))
-                                 (when ng (dolist (tr (get-triples ng))
-                                            (add-triple merged (triple-subject tr)
-                                                        (triple-predicate tr) (triple-object tr)))))))
+         (named-clause (find-if (lambda (c) (and (consp c) (symbolp (car c))
+                                                 (sym-name-equal (car c) "FROM-NAMED")))
+                                (cddr parsed)))
+         ;; FROM / FROM NAMED replace the dataset (13.2): the default graph
+         ;; is the merge of the FROM graphs (empty without FROM), and the
+         ;; named graphs are the FROM NAMED ones. IRIs are looked up in
+         ;; NAMED-GRAPHS; an IRI not found there is an empty graph.
+         (active-graph (if (or from-clause named-clause)
+                           (sparql-merge-dataset-graphs (second from-clause) named-graphs)
                            graph))
-         (ds (make-dataset active-graph named-graphs)))
+         (ds (make-dataset active-graph
+                           (if (or from-clause named-clause)
+                               (loop for iri in (second named-clause)
+                                     collect (cons iri (or (cdr (assoc iri named-graphs :test #'equal))
+                                                           (make-graph :name iri))))
+                               named-graphs))))
     (multiple-value-bind (algebra form vars) (translate-query parsed)
       (if (eq form :describe)
           (values nil form vars algebra)

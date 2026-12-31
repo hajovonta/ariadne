@@ -372,6 +372,7 @@ the suffix after the closing quote (\"\", \"@lang\" or \"^^type\")."
   "Tokenize a SPARQL query string per SPARQL 1.1 grammar."
   (let ((tokens nil)
         (pos 0)
+        (paren-depth 0)
         (len (length str)))
     (labels
         ((skip-ws ()
@@ -458,8 +459,12 @@ the suffix after the closing quote (\"\", \"@lang\" or \"^^type\")."
         (when (< pos len)
           (let ((ch (char str pos)))
             (cond
-              ;; Punctuation
-              ((member ch '(#\{ #\} #\( #\) #\[ #\] #\. #\+ #\* #\^ #\;))
+              ;; Punctuation (but + before a digit outside ( ) is a signed
+              ;; number in a triple pattern, below)
+              ((and (member ch '(#\{ #\} #\( #\) #\[ #\] #\. #\+ #\* #\^ #\;))
+                    (not (and (char= ch #\+) (= paren-depth 0)
+                              (< (1+ pos) len) (digit-char-p (char str (1+ pos))))))
+               (case ch (#\( (incf paren-depth)) (#\) (decf paren-depth)))
                (push (string ch) tokens)
                (incf pos))
               ;; | or ||
@@ -478,7 +483,9 @@ the suffix after the closing quote (\"\", \"@lang\" or \"^^type\")."
                      (incf pos)
                      (loop while (and (< pos len) (varname-char-p (char str pos)))
                            do (incf pos))
-                     (push (intern (string-upcase (subseq str start pos))) tokens))
+                     ;; ?x and $x are the same variable (grammar [108]-[109])
+                     (push (intern (concatenate 'string "?" (string-upcase (subseq str (1+ start) pos))))
+                           tokens))
                    (progn (push (string ch) tokens) (incf pos))))
               ;; URI <...> or comparison operator <, <=
               ((char= ch #\<)
@@ -507,22 +514,31 @@ the suffix after the closing quote (\"\", \"@lang\" or \"^^type\")."
               ((or (char= ch #\") (char= ch #\'))
                (read-string ch))
               ;; Number
+              ;; INTEGER, DECIMAL, DOUBLE (grammar [146]-[154]): a '.' belongs
+              ;; to the number only when a digit follows it (123.0. is 123.0
+              ;; then '.'), an exponent only when digits follow it.
               ((or (digit-char-p ch)
-                   (and (char= ch #\-) (< (1+ pos) len) (digit-char-p (char str (1+ pos)))))
+                   (and (member ch '(#\- #\+)) (< (1+ pos) len) (digit-char-p (char str (1+ pos)))))
                (let ((start pos))
                  (incf pos)
-                 (loop while (and (< pos len)
-                                  (or (digit-char-p (char str pos))
-                                      (char= #\. (char str pos))))
-                       do (incf pos))
-                 ;; Check for exponent
-                 (when (and (< pos len) (member (char str pos) '(#\e #\E)))
-                   (incf pos)
-                   (when (and (< pos len) (member (char str pos) '(#\+ #\-)))
-                     (incf pos))
-                   (loop while (and (< pos len) (digit-char-p (char str pos)))
-                         do (incf pos)))
-                 (push (read-from-string (subseq str start pos)) tokens)))
+                 (flet ((digits () (loop while (and (< pos len) (digit-char-p (char str pos)))
+                                         do (incf pos))))
+                   (digits)
+                   (when (and (< (1+ pos) len) (char= #\. (char str pos))
+                              (digit-char-p (char str (1+ pos))))
+                     (incf pos)
+                     (digits))
+                   (when (and (< pos len) (member (char str pos) '(#\e #\E)))
+                     (let ((e pos))
+                       (incf pos)
+                       (when (and (< pos len) (member (char str pos) '(#\+ #\-)))
+                         (incf pos))
+                       (if (and (< pos len) (digit-char-p (char str pos)))
+                           (digits)
+                           (setf pos e)))))
+                 (push (let ((*read-eval* nil))
+                         (read-from-string (string-left-trim "+" (subseq str start pos))))
+                       tokens)))
               ;; Comparison operators (>, >=, =, !=, !)
               ((member ch '(#\> #\= #\!))
                (let ((start pos))
@@ -598,8 +614,33 @@ the suffix after the closing quote (\"\", \"@lang\" or \"^^type\")."
 ;;; Parser
 ;;; ==========================================================================
 
+(defun sparql-extract-dataset-clauses (toks prefixes)
+  "Remove the DatasetClauses (FROM iri, FROM NAMED iri; grammar [13]-[16])
+from TOKS: FROM outside any { } or ( ), before a top-level WHERE.
+Returns (values remaining-tokens from-iris from-named-iris)."
+  (let ((out nil) (from nil) (named nil) (depth 0))
+    (loop while toks do
+      (let ((tok (pop toks)))
+        (cond ((and (stringp tok) (member tok '("{" "(") :test #'string=))
+               (incf depth) (push tok out))
+              ((and (stringp tok) (member tok '("}" ")") :test #'string=))
+               (decf depth) (push tok out))
+              ((and (= depth 0) (stringp tok) (string-equal tok "WHERE"))
+               (push tok out)
+               (return))
+              ((and (= depth 0) (stringp tok) (string-equal tok "FROM"))
+               (let ((namedp (and toks (stringp (car toks)) (string-equal (car toks) "NAMED"))))
+                 (when namedp (pop toks))
+                 (let ((iri (and toks (sparql-resolve-term (pop toks) prefixes))))
+                   (unless (and (stringp iri) (not (sparql-string-token-p iri)))
+                     (error "SPARQL: FROM~:[~; NAMED~] needs an IRI" namedp))
+                   (if namedp (pushnew iri named :test #'equal) (pushnew iri from :test #'equal)))))
+              (t (push tok out)))))
+    (values (nconc (nreverse out) toks) (nreverse from) (nreverse named))))
+
 (defun sparql-parse-query (tokens prefixes)
-  "Parse tokens into an Ariadne DSL expression."
+  "Parse tokens into an Ariadne DSL expression. FROM / FROM NAMED become
+(from iris) / (from-named iris) clauses at the end of the expression."
   (let ((toks tokens)
         (base-uri nil))
     ;; Parse BASE and PREFIX declarations
@@ -608,7 +649,9 @@ the suffix after the closing quote (\"\", \"@lang\" or \"^^type\")."
       (cond
         ((string-equal (car toks) "BASE")
          (pop toks)
-         (setf base-uri (pop toks))
+         ;; A relative BASE resolves against the previous one
+         (setf base-uri (let ((b (pop toks)))
+                          (if (gethash "" prefixes) (resolve-iri-reference b (gethash "" prefixes)) b)))
          (setf (gethash "" prefixes) base-uri))
         ((string-equal (car toks) "PREFIX")
          (pop toks)
@@ -620,19 +663,29 @@ the suffix after the closing quote (\"\", \"@lang\" or \"^^type\")."
                         (char= #\: (char prefix-name (1- (length prefix-name))))
                         (not (position #\: prefix-name :end (1- (length prefix-name)))))
              (error "Invalid PREFIX declaration: ~A" prefix-name))
-           (setf (gethash prefix-name prefixes) uri)))))
+           ;; The namespace IRI is resolved against BASE (PREFIX : <> under BASE)
+           (setf (gethash prefix-name prefixes)
+                 (if (and (stringp uri) (gethash "" prefixes))
+                     (resolve-iri-reference uri (gethash "" prefixes))
+                     uri))))))
     ;; Parse query form
     (let ((form (pop toks)))
-      (cond
-        ((string-equal form "SELECT")
-         (sparql-parse-select toks prefixes nil))
-        ((string-equal form "ASK")
-         (sparql-parse-ask toks prefixes))
-        ((string-equal form "CONSTRUCT")
-         (sparql-parse-construct toks prefixes))
-        ((string-equal form "DESCRIBE")
-         (sparql-parse-describe toks prefixes))
-        (t (error "Unknown SPARQL query form: ~A" form))))))
+      (multiple-value-bind (rest from named) (sparql-extract-dataset-clauses toks prefixes)
+        (setf toks rest)
+        (let ((result
+                (cond
+                  ((string-equal form "SELECT")
+                   (sparql-parse-select toks prefixes nil))
+                  ((string-equal form "ASK")
+                   (sparql-parse-ask toks prefixes))
+                  ((string-equal form "CONSTRUCT")
+                   (sparql-parse-construct toks prefixes))
+                  ((string-equal form "DESCRIBE")
+                   (sparql-parse-describe toks prefixes))
+                  (t (error "Unknown SPARQL query form: ~A" form)))))
+          (when from (setf result (append result (list (list 'from from)))))
+          (when named (setf result (append result (list (list 'from-named named)))))
+          result)))))
 
 (defun sparql-parse-select (toks prefixes distinct-p)
   "Parse SELECT query."
@@ -826,6 +879,8 @@ the suffix after the closing quote (\"\", \"@lang\" or \"^^type\")."
 
 (defun sparql-parse-ask (toks prefixes)
   "Parse ASK query."
+  (when (and toks (stringp (car toks)) (string-equal (car toks) "WHERE"))
+    (pop toks))
   (when (and toks (string= (car toks) "{"))
     (pop toks))
   (multiple-value-bind (patterns filters toks-rest optionals unions binds)
@@ -1098,9 +1153,20 @@ tokenizer reads -1 as one token."
         (filters nil)
         (optionals nil)
         (unions nil)
-        (binds nil))
+        (binds nil)
+        (prev-head nil)
+        (after-not-triples nil))
     (loop while (and toks (not (and (stringp (car toks)) (string= (car toks) "}")))) do
+      ;; Was the previous element a GraphPatternNotTriples? Then a '.' may
+      ;; follow it (grammar [54]: ( GraphPatternNotTriples '.'? TriplesBlock? )*).
+      (setf after-not-triples (and (stringp prev-head)
+                                   (member prev-head '("OPTIONAL" "MINUS" "GRAPH" "SERVICE" "{"
+                                                       "VALUES" "FILTER" "BIND")
+                                           :test #'string-equal))
+            prev-head (car toks))
       (cond
+        ((and after-not-triples (stringp (car toks)) (string= (car toks) "."))
+         (pop toks))
         ;; FILTER
         ((string-equal (car toks) "FILTER")
          (pop toks)
@@ -1425,7 +1491,7 @@ tokenizer reads -1 as one token."
                                      (when (and o-toks (string= (car o-toks) "]"))
                                        (pop o-toks))
                                      (push bn items))
-                                   (push (sparql-resolve-term item-tok prefixes) items))))
+                                   (push (sparql-resolve-pattern-term item-tok prefixes) items))))
                            (when (and o-toks (string= (car o-toks) ")"))
                              (pop o-toks))
                            ;; Build rdf:first/rdf:rest chain
@@ -1573,6 +1639,12 @@ tokenizer reads -1 as one token."
                          ((string= modifier "?") (list 'zeroOrOne path)))))
       (cons path toks))))
 
+(defun sparql-resolve-pattern-term (term prefixes)
+  "SPARQL-RESOLVE-TERM for a term in a triple pattern: a number becomes an
+xsd:integer or xsd:decimal literal, as in the data."
+  (let ((v (sparql-resolve-term term prefixes)))
+    (if (numberp v) (intern-literal v (if (integerp v) +xsd-integer+ +xsd-decimal+)) v)))
+
 (defun sparql-resolve-term (term prefixes)
   "Resolve a SPARQL term: expand prefixed names, keep variables as symbols."
   (cond
@@ -1660,7 +1732,7 @@ tokenizer reads -1 as one token."
                     (pop toks)
                     (let ((items nil))
                       (loop while (and toks (not (and (stringp (car toks)) (string= (car toks) ")")))) do
-                        (push (sparql-resolve-term (pop toks) prefixes) items))
+                        (push (sparql-resolve-pattern-term (pop toks) prefixes) items))
                       (when toks (pop toks)) ; consume )
                       (setf items (nreverse items))
                       ;; Build list structure

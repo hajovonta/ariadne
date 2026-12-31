@@ -30,6 +30,14 @@ starts from 2026-12-29; changes before that are only in the git history
 
 ### Changed
 
+- **SPARQL FROM / FROM NAMED now set the dataset (SPARQL 1.1 §13.2).**
+  The default graph is the merge of the FROM graphs, and the named graphs
+  are the FROM NAMED ones; IRIs are looked up in the named graphs passed
+  to `sparql` / `sparql-via-algebra`, and one that isn't there is an
+  empty graph. Before, SELECT and ASK with FROM were syntax errors, and
+  `CONSTRUCT FROM <g> WHERE { ... }` added the FROM graphs to the graph
+  it was called on. Queries without FROM are not affected.
+
 - **SPARQL results: `false` is no longer NIL.** `sparql` and
   `sparql-via-algebra` return the boolean false as an `xsd:boolean`
   literal (`ariadne::*sparql-false*`, an interned `rdf-literal` whose
@@ -69,6 +77,15 @@ starts from 2026-12-29; changes before that are only in the git history
   DSL (`(query g '(select ...))`, documented separately) is untouched.
 
 ### Fixed
+
+- SPARQL syntax: `$x` is the same variable as `?x` (a `$x` in a pattern
+  was a constant that matched nothing); `ASK WHERE { ... }` is accepted;
+  a `.` after `OPTIONAL { ... }`, `GRAPH`, `MINUS`, a `{ }` group, FILTER
+  or BIND is accepted (it was "Malformed triple pattern"); `123.0.` at the
+  end of a pattern is the number 123.0 then `.`; `+5` is a number in a
+  triple pattern; numbers in a collection `( 1 2 )` match the typed
+  literals in the data; a PREFIX IRI is resolved against BASE
+  (`BASE <http://example.org/x/> PREFIX : <>`).
 
 - SPARQL ORDER BY with several conditions, `ASC(...)` / `DESC(...)` or
   an expression sorted by the first token after `ORDER BY` only:

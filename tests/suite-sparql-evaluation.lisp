@@ -856,3 +856,67 @@ followed by a digit used to be a syntax error, and 3-1 gave no value)"
     (is (= -2 (ariadne::lit-val (sev-value "-?x" "BIND(2 AS ?x)" g))))
     (is (equal '((1)) (mapcar (lambda (r) (mapcar #'ariadne::lit-val r))
                               (sev-query g "BIND(2 AS ?x) FILTER(-?x < 0) BIND(1 AS ?v)" :select "?v"))))))
+
+;;; ==========================================================================
+;;; SPARQL 1.0 syntax and datasets (W3C sparql10 suite)
+;;; ==========================================================================
+
+(defun sev-basic-graph ()
+  (let ((g (make-graph :name "sev-basic")))
+    (import-turtle g "@prefix ex: <http://example.org/> .
+ex:x ex:n 123.0 ; ex:i 5 ; ex:l ( 1 ) ; ex:p ex:y .
+ex:x ex:q ex:z .")
+    g))
+
+(test sparql-dollar-variables
+  "$x and ?x are the same variable"
+  (let ((g (sev-basic-graph)))
+    (is (equal '(("y")) (sev-rows g "ex:x ex:p $v" :select "?v")))
+    (is (equal '(("y")) (sev-rows g "ex:x ex:p ?v" :select "$v")))))
+
+(test sparql-dot-after-group
+  "A '.' may follow OPTIONAL { }, a { } group, FILTER and BIND"
+  (let ((g (sev-basic-graph)))
+    (is (equal '(("y" "z"))
+               (sev-rows g "ex:x ex:p ?a . OPTIONAL { ex:x ex:q ?b } ." :select "?a ?b")))
+    (is (equal '(("y" "z"))
+               (sev-rows g "{ ex:x ex:p ?a } . ex:x ex:q ?b ." :select "?a ?b")))
+    (is (equal '(("y"))
+               (sev-rows g "ex:x ex:p ?a . FILTER(BOUND(?a)) . BIND(1 AS ?one) ." :select "?a")))))
+
+(test sparql-number-tokens
+  "123.0. is 123.0 then '.'; +5 in a pattern is a number; numbers in a
+collection match typed literals"
+  (let ((g (sev-basic-graph)))
+    (is (equal '(("x")) (sev-rows g "?s ex:n 123.0." :select "?s")))
+    (is (equal '(("x")) (sev-rows g "?s ex:i +5" :select "?s")))
+    (is (equal '(("x")) (sev-rows g "?s ex:l (1)" :select "?s")))))
+
+(test sparql-ask-where-and-prefix-against-base
+  "ASK WHERE { } is accepted; PREFIX IRIs resolve against BASE"
+  (let ((g (sev-basic-graph)))
+    (is (eq t (sparql-via-algebra g "PREFIX ex: <http://example.org/> ASK WHERE { ex:x ex:p ex:y }")))
+    (is (eq t (sparql-via-algebra g "BASE <http://example.org/> PREFIX e: <> ASK { e:x e:p e:y }")))))
+
+(test sparql-from-sets-the-dataset
+  "FROM makes the default graph the merge of the FROM graphs; FROM NAMED
+gives the named graphs; without FROM the graph and named graphs passed in
+are used"
+  (let ((g (make-graph :name "sev-default"))
+        (g1 (make-graph :name "sev-g1"))
+        (g2 (make-graph :name "sev-g2")))
+    (sev-add g "d" "p" "o")
+    (sev-add g1 "a" "p" "o")
+    (sev-add g2 "b" "p" "o")
+    (let ((named (list (cons "http://g/1" g1) (cons "http://g/2" g2))))
+      (flet ((rows (q) (sort (mapcar (lambda (r) (mapcar #'sev-local r))
+                                     (sparql-via-algebra g (concatenate 'string "PREFIX ex: <http://example.org/> " q) named))
+                             #'string< :key #'prin1-to-string)))
+        (is (equal '(("d")) (rows "SELECT ?s { ?s ex:p ex:o }")))
+        (is (equal '(("a")) (rows "SELECT ?s FROM <http://g/1> { ?s ex:p ex:o }")))
+        (is (equal '(("a") ("b")) (rows "SELECT ?s FROM <http://g/1> FROM <http://g/2> { ?s ex:p ex:o }")))
+        (is (equal '(("b" "http://g/2"))
+                   (rows "SELECT ?s ?g FROM NAMED <http://g/2> { GRAPH ?g { ?s ex:p ex:o } }")))
+        (is (null (rows "SELECT ?s FROM NAMED <http://g/2> { ?s ex:p ex:o }"))
+            "FROM NAMED alone leaves the default graph empty")
+        (is (eq t (sparql-via-algebra g "ASK FROM <http://g/1> { ?s ?p ?o }" named)))))))

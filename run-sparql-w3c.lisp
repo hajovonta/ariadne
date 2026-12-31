@@ -1,6 +1,13 @@
-;;;; run-sparql-w3c.lisp — W3C SPARQL 1.1 query conformance tests
+;;;; run-sparql-w3c.lisp — W3C SPARQL query conformance tests
 ;;;;
-;;;; sbcl --load ~/quicklisp/setup.lisp --load run-sparql-w3c.lisp --run-all
+;;;; sbcl --load ~/quicklisp/setup.lisp --load run-sparql-w3c.lisp --run-all [--suite S]
+;;;;
+;;;; S is sparql11 (the default: the SPARQL 1.1 query categories in
+;;;; *w3c-categories*), sparql10 (the SPARQL 1.0 query suite) or all.
+;;;; Datasets: qt:data files are loaded into the default graph and
+;;;; qt:graphData files as named graphs; files named by FROM / FROM NAMED in
+;;;; the query are loaded and passed as named graphs, keyed by the IRI as
+;;;; written, and Ariadne builds the dataset from them.
 ;;;;
 ;;;; A QueryEvaluationTest passes when the actual results equal the expected
 ;;;; results:
@@ -39,6 +46,19 @@
 (defparameter *w3c-categories*
   '("bind" "bindings" "cast" "construct" "exists" "functions" "grouping" "negation"
     "project-expression" "property-path" "subquery" "syntax-query" "aggregates"))
+
+(defparameter *w3c-sparql10-categories*
+  '("basic" "triple-match" "open-world" "algebra" "bnode-coreference" "optional"
+    "optional-filter" "graph" "dataset" "type-promotion" "cast" "boolean-effective-value"
+    "bound" "expr-builtin" "expr-ops" "expr-equals" "regex" "i18n" "construct" "ask"
+    "distinct" "sort" "solution-seq" "reduced"
+    "syntax-sparql1" "syntax-sparql2" "syntax-sparql3" "syntax-sparql4" "syntax-sparql5")
+  "The directories included by sparql10/manifest-evaluation.ttl and manifest-syntax.ttl.")
+
+(defparameter *w3c-suites*
+  `(("sparql11" "test-data/rdf-tests/sparql/sparql11/" ,*w3c-categories*)
+    ("sparql10" "test-data/rdf-tests/sparql/sparql10/" ,*w3c-sparql10-categories*))
+  "(name directory categories) for each suite --suite can select.")
 
 (defvar *w3c-verbose* t "Print a reason for each failure.")
 
@@ -242,11 +262,14 @@
                (mapcar #'cdr (sort (mapcar #'cons idx sols) #'< :key #'car)))
         (progn (setf *w3c-expected-ordered* nil) sols))))
 
-(defun parse-expected-graph (path)
-  "Expected results in Turtle: a result set encoded in RDF (values
-:solutions rows head) or :boolean, else a graph (values :graph graph)."
+(defun parse-expected-graph (path &key rdf-xml)
+  "Expected results in Turtle (or RDF/XML with RDF-XML): a result set
+encoded in RDF (values :solutions rows head) or :boolean, else a graph
+(values :graph graph)."
   (let ((g (make-graph)))
-    (import-turtle g (slurp path))
+    (if rdf-xml
+        (import-rdf-xml g (slurp path) :base-uri (file-namestring path))
+        (import-turtle g (slurp path)))
     (let ((rs (triple-subject (or (first (get-triples g :predicate "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
                                                         :object (concatenate 'string +rs+ "ResultSet")))
                                   (return-from parse-expected-graph (values :graph g))))))
@@ -274,6 +297,7 @@
       ((cl-ppcre:scan "\\.srx$" rf-str) (parse-srx path))
       ((cl-ppcre:scan "\\.srj$" rf-str) (parse-srj path))
       ((cl-ppcre:scan "\\.ttl$" rf-str) (parse-expected-graph path))
+      ((cl-ppcre:scan "\\.rdf$" rf-str) (parse-expected-graph path :rdf-xml t))
       (t :unknown))))
 
 ;;; --------------------------------------------------------------------
@@ -386,9 +410,17 @@ variable."
           (import-rdf-xml g (slurp path) :base-uri file)
           (import-turtle g (slurp path) :base-uri file)))))
 
+(defun w3c-query-dataset-files (query)
+  "IRIs written in the FROM and FROM NAMED clauses of QUERY."
+  (let ((files nil))
+    (cl-ppcre:do-register-groups (iri)
+        ("(?i)\\bFROM\\s+(?:NAMED\\s+)?<([^>]*)>" query)
+      (pushnew iri files :test #'equal))
+    (nreverse files)))
+
 (defun run-one-eval-test (dir qf df rf &optional graph-data-files)
-  "Run one evaluation test with a 5 s timeout. Returns :pass, :skip, or
-(values :fail reason)."
+  "Run one evaluation test with a 5 s timeout. DF is a data file or a list
+of them. Returns :pass, :skip, or (values :fail reason)."
   (handler-case
       (#+sbcl sb-ext:with-timeout #+sbcl 5
        #-sbcl progn
@@ -398,11 +430,17 @@ variable."
           (let ((g (make-graph))
                 (named nil)
                 (query (slurp (merge-pathnames qf dir))))
-            (when df (w3c-load-graph g df dir))
+            (dolist (f (if (listp df) df (list df)))
+              (w3c-load-graph g f dir))
             (dolist (gf graph-data-files)
               (let ((ng (make-graph)))
                 (w3c-load-graph ng gf dir)
                 (push (cons gf ng) named)))
+            (dolist (iri (w3c-query-dataset-files query))
+              (unless (assoc iri named :test #'equal)
+                (let ((ng (make-graph)))
+                  (w3c-load-graph ng iri dir)
+                  (push (cons iri ng) named))))
             (ecase kind
               (:boolean
                (let ((actual (not (null (sparql-via-algebra g query named)))))
@@ -445,7 +483,10 @@ variable."
                                                   expected)))
                         (values :fail (format nil "same count, different solutions; e.g. no match for ~S"
                                               missing))))))))))))
-    (error (e) (values :fail (format nil "error: ~A" (type-of e))))
+    (error (e)
+      (values :fail (let ((msg (handler-case (princ-to-string e) (error () ""))))
+                      (format nil "error: ~A: ~A" (type-of e)
+                              (subseq msg 0 (min 160 (length msg)))))))
     #+sbcl (sb-ext:timeout () (values :fail "timeout"))))
 
 ;;; --------------------------------------------------------------------
@@ -477,7 +518,8 @@ variable."
               ((equal typ (concatenate 'string +mf+ "QueryEvaluationTest"))
                (let* ((act (obj subj (concatenate 'string +mf+ "action")))
                       (qf (when act (obj act (concatenate 'string +qt+ "query"))))
-                      (df (when act (obj act (concatenate 'string +qt+ "data"))))
+                      (df (when act (mapcar #'triple-object
+                                            (get-triples mg :subject act :predicate (concatenate 'string +qt+ "data")))))
                       (gfs (when act (mapcar #'triple-object
                                              (get-triples mg :subject act :predicate (concatenate 'string +qt+ "graphData")))))
                       (rf (obj subj (concatenate 'string +mf+ "result"))))
@@ -488,7 +530,9 @@ variable."
                          (:pass (incf pass))
                          (:skip (incf skip) (format t "  SKIP  ~A (result format)~%" name))
                          (t (incf fail) (w3c-report-failure name reason)))))))
-              ((equal typ (concatenate 'string +mf+ "PositiveSyntaxTest11"))
+              ((member typ (list (concatenate 'string +mf+ "PositiveSyntaxTest11")
+                                 (concatenate 'string +mf+ "PositiveSyntaxTest"))
+                       :test #'equal)
                (let ((qf (obj subj (concatenate 'string +mf+ "action"))))
                  (when qf
                    (handler-case
@@ -496,7 +540,9 @@ variable."
                         (parse-sparql (slurp (merge-pathnames qf dir))) (incf pass))
                      (error () (incf fail) (w3c-report-failure name "rejected a valid query"))
                      #+sbcl (sb-ext:timeout () (incf fail) (w3c-report-failure name "timeout"))))))
-              ((equal typ (concatenate 'string +mf+ "NegativeSyntaxTest11"))
+              ((member typ (list (concatenate 'string +mf+ "NegativeSyntaxTest11")
+                                 (concatenate 'string +mf+ "NegativeSyntaxTest"))
+                       :test #'equal)
                (let ((qf (obj subj (concatenate 'string +mf+ "action"))))
                  (when qf
                    (handler-case
@@ -508,16 +554,30 @@ variable."
               (t nil))))))
     (values pass fail skip)))
 
-;; Run all categories when loaded directly
+(defun run-suite (name)
+  "Run every category of suite NAME (see *w3c-suites*). Returns (values
+pass fail skip)."
+  (destructuring-bind (dir cats) (rest (assoc name *w3c-suites* :test #'string-equal))
+    (let ((*sbase* (merge-pathnames dir (asdf:system-source-directory :ariadne)))
+          (*w3c-order-checked* 0)
+          (tp 0) (tf 0) (ts 0))
+      (dolist (cat cats)
+        (format t "~%=== ~A ===~%" cat)
+        (handler-case
+            (multiple-value-bind (p f s) (run-category cat)
+              (format t "  ~A pass, ~A fail, ~A skip~%" p f s)
+              (incf tp p) (incf tf f) (incf ts s))
+          (serious-condition (e) (format t "  CRASHED: ~A~%" (type-of e)))))
+      (format t "~%=== TOTAL ~A: ~A/~A pass (~A skipped) ===~%" name tp (+ tp tf) ts)
+      (format t "~A of the passing results were also checked for ORDER BY order.~%"
+              *w3c-order-checked*)
+      (values tp tf ts))))
+
+;; Run when loaded directly
 (when (member "--run-all" (uiop:raw-command-line-arguments) :test #'equal)
-  (let ((tp 0) (tf 0) (ts 0))
-    (dolist (cat *w3c-categories*)
-      (format t "~%=== ~A ===~%" cat)
-      (handler-case
-          (multiple-value-bind (p f s) (run-category cat)
-            (format t "  ~A pass, ~A fail, ~A skip~%" p f s)
-            (incf tp p) (incf tf f) (incf ts s))
-        (serious-condition (e) (format t "  CRASHED: ~A~%" (type-of e)))))
-    (format t "~%=== TOTAL: ~A/~A pass (~A skipped) ===~%" tp (+ tp tf) ts)
-    (format t "~A of the passing results were also checked for ORDER BY order.~%"
-            *w3c-order-checked*)))
+  (let* ((args (uiop:raw-command-line-arguments))
+         (suite (or (second (member "--suite" args :test #'equal)) "sparql11")))
+    (cond ((string-equal suite "all")
+           (dolist (s *w3c-suites*) (run-suite (first s))))
+          ((assoc suite *w3c-suites* :test #'string-equal) (run-suite suite))
+          (t (format t "Unknown suite ~A; known: ~{~A~^, ~}, all~%" suite (mapcar #'first *w3c-suites*))))))
