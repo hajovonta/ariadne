@@ -360,7 +360,8 @@ document's blank nodes are new nodes"
   (uiop:with-temporary-file (:pathname path :type "ttl")
     (with-open-file (out path :direction :output :if-exists :supersede)
       (write-string "@prefix : <http://ex.org/> . :s :p :o . _:b :p :o2 ." out))
-    (let ((g (make-graph)))
+    (let ((g (make-graph))
+          (*sparql-update-load-schemes* '("file")))
       (add-triple g "_:b" (su-iri "q") (su-iri "x"))
       (is (= 2 (sparql-update g (format nil "LOAD <~A>" (su-file-iri path)))))
       (is-true (su-has g "s" "p" "o"))
@@ -380,13 +381,15 @@ document's blank nodes are new nodes"
 <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" xmlns:ex=\"http://ex.org/\">
   <rdf:Description rdf:about=\"http://ex.org/s\"><ex:p rdf:resource=\"http://ex.org/o\"/></rdf:Description>
 </rdf:RDF>" out))
-    (let ((g (make-graph)))
+    (let ((g (make-graph))
+          (*sparql-update-load-schemes* '("file")))
       (is (= 1 (sparql-update g (format nil "LOAD <~A>" (su-file-iri path)))))
       (is-true (su-has g "s" "p" "o")))))
 
 (test update-load-errors-and-silent
   "LOAD of an unknown scheme or a missing file is an error, a no-op with SILENT"
-  (let ((g (make-graph)))
+  (let ((g (make-graph))
+        (*sparql-update-load-schemes* '("file" "http" "https" "somescheme")))
     (signals error (sparql-update g "LOAD <somescheme://ex.org/doc>"))
     (signals error (sparql-update g "LOAD <file:///nonexistent/ariadne-test-doc.ttl>"))
     (multiple-value-bind (count named)
@@ -404,3 +407,201 @@ document's blank nodes are new nodes"
     (let ((g (make-graph)))
       (is (search "error" (ariadne::sparql-update-json g (format nil "LOAD <~A>" (su-file-iri path)))))
       (is (= 0 (triple-count g))))))
+
+;;; Review v1: LOAD off by default, http LOAD, DROP / MOVE leave graph
+;;; objects alone, the /update endpoint and named graphs
+
+(test update-load-off-by-default
+  "LOAD reads nothing unless *sparql-update-load-schemes* allows the scheme"
+  (is (null *sparql-update-load-schemes*))
+  (uiop:with-temporary-file (:pathname path :type "ttl")
+    (with-open-file (out path :direction :output :if-exists :supersede)
+      (write-string "<http://ex.org/s> <http://ex.org/p> <http://ex.org/o> ." out))
+    (let ((g (make-graph))
+          (load (format nil "LOAD <~A>" (su-file-iri path))))
+      (signals error (sparql-update g load))
+      (is (= 0 (sparql-update g (format nil "LOAD SILENT <~A>" (su-file-iri path)))))
+      (is (= 0 (triple-count g)))
+      ;; allowing http does not allow file
+      (let ((*sparql-update-load-schemes* '("http" "https")))
+        (signals error (sparql-update g load)))
+      (let ((*sparql-update-load-schemes* '("file")))
+        (is (= 1 (sparql-update g load)))))))
+
+(test update-load-decode-body
+  "An http LOAD body is decoded with the charset of its Content-Type, else as UTF-8"
+  (let ((latin1 (babel:string-to-octets "café" :encoding :latin-1))
+        (utf8 (babel:string-to-octets "é" :encoding :utf-8)))
+    (is (string= "café" (ariadne::sparql-update-decode-body latin1 "text/turtle; charset=ISO-8859-1")))
+    (is (string= "café" (ariadne::sparql-update-decode-body latin1 "text/turtle;charset=\"iso-8859-1\"")))
+    (is (string= "é" (ariadne::sparql-update-decode-body utf8 "application/n-triples")))
+    (is (string= "é" (ariadne::sparql-update-decode-body utf8 nil)))
+    (signals error (ariadne::sparql-update-decode-body utf8 "text/turtle; charset=no-such-charset"))))
+
+(defun su-serve-once (socket response)
+  "Accept one connection on the usocket SOCKET, read the request head and
+answer with the octets RESPONSE."
+  (let* ((conn (usocket:socket-accept socket :element-type '(unsigned-byte 8)))
+         (stream (usocket:socket-stream conn)))
+    (unwind-protect
+         (let ((last nil))
+           ;; read up to the empty line that ends the request head
+           (loop for b = (read-byte stream nil)
+                 while b
+                 do (push b last)
+                    (when (and (>= (length last) 4)
+                               (equal (subseq last 0 4) '(10 13 10 13)))
+                      (return)))
+           (write-sequence response stream)
+           (finish-output stream))
+      (usocket:socket-close conn))))
+
+(defun su-http-response (content-type body)
+  "The octets of an HTTP 200 response with the octets BODY."
+  (let ((crlf (format nil "~C~C" #\Return #\Newline)))
+    (concatenate '(vector (unsigned-byte 8))
+                 (babel:string-to-octets
+                  (format nil "HTTP/1.1 200 OK~AContent-Type: ~A~AContent-Length: ~D~AConnection: close~A~A"
+                          crlf content-type crlf (length body) crlf crlf crlf)
+                  :encoding :latin-1)
+                 body)))
+
+(defmacro su-with-http-server ((port response) &body body)
+  "Run BODY with PORT bound to the port of a local server that answers one
+request with the octets RESPONSE."
+  (let ((socket (gensym "SOCKET")) (server (gensym "SERVER")) (octets (gensym "OCTETS")))
+    `(let* ((,octets ,response)
+            (,socket (usocket:socket-listen "127.0.0.1" 0 :reuse-address t
+                                                         :element-type '(unsigned-byte 8)))
+            (,port (usocket:get-local-port ,socket))
+            (,server (bt:make-thread (lambda () (ignore-errors (su-serve-once ,socket ,octets)))
+                                     :name "su-http-server")))
+       (unwind-protect (progn ,@body)
+         (bt:join-thread ,server)
+         (usocket:socket-close ,socket)))))
+
+(test update-load-http-charset
+  "http LOAD from a local server: the document is decoded with its charset
+and parsed as Turtle"
+  (su-with-http-server (port (su-http-response
+                              "text/turtle; charset=ISO-8859-1"
+                              (babel:string-to-octets "<http://ex.org/s> <http://ex.org/p> \"café\" ."
+                                                      :encoding :latin-1)))
+    (let ((g (make-graph))
+          (*sparql-update-load-schemes* '("http"))
+          (*sparql-update-load-timeout* 10))
+      (is (= 1 (sparql-update g (format nil "LOAD <http://127.0.0.1:~D/doc.ttl>" port))))
+      (is-true (has-triple-p g (su-iri "s") (su-iri "p")
+                             (ariadne::intern-literal "café" ariadne::+xsd-string+))))))
+
+#+sbcl
+(test update-load-http-timeout
+  "An http LOAD that gets no answer fails after *sparql-update-load-timeout*"
+  (let* ((socket (usocket:socket-listen "127.0.0.1" 0 :reuse-address t))
+         (port (usocket:get-local-port socket))
+         (iri (format nil "http://127.0.0.1:~D/doc.ttl" port)))
+    ;; The connection is made (the kernel queues it), but nobody answers
+    (unwind-protect
+         (let ((g (make-graph))
+               (*sparql-update-load-schemes* '("http"))
+               (*sparql-update-load-timeout* 1)
+               (start (get-internal-real-time)))
+           (signals error (sparql-update g (format nil "LOAD <~A>" iri)))
+           (is (= 0 (sparql-update g (format nil "LOAD SILENT <~A>" iri))))
+           (is (< (/ (- (get-internal-real-time) start) internal-time-units-per-second) 10)))
+      (usocket:socket-close socket))))
+
+(test update-drop-move-keep-graph-objects
+  "DROP and MOVE remove the alist entry and leave the graph object as it is"
+  (let* ((g (su-graph '("d" "p" "o")))
+         (a (su-graph '("s" "p" "a")))
+         (named (list (cons (su-iri "x") g) (cons (su-iri "a") a))))
+    ;; the default graph, also passed as the named graph x
+    (multiple-value-bind (count named2) (sparql-update g "DROP GRAPH <http://ex.org/x>" named)
+      (is (= 1 count))
+      (is (null (su-named (su-iri "x") named2)))
+      (is (= 1 (triple-count g)))
+      (setf named named2))
+    (multiple-value-bind (count named2) (sparql-update g "MOVE <http://ex.org/a> TO <http://ex.org/b>" named)
+      (is (= 2 count))
+      (is (null (su-named (su-iri "a") named2)))
+      (is-true (su-has (su-named (su-iri "b") named2) "s" "p" "a"))
+      ;; the object that was <a> still has its triple
+      (is (= 1 (triple-count a))))
+    ;; MOVE DEFAULT still empties the default graph
+    (multiple-value-bind (count named2) (sparql-update g "MOVE DEFAULT TO <http://ex.org/c>")
+      (is (= 2 count))
+      (is (= 0 (triple-count g)))
+      (is-true (su-has (su-named (su-iri "c") named2) "d" "p" "o")))))
+
+(test update-copy-same-object-two-names
+  "COPY between two names of the same graph object keeps its triples"
+  (let* ((g (make-graph))
+         (a (su-graph '("s" "p" "o")))
+         (named (list (cons (su-iri "a") a) (cons (su-iri "b") a))))
+    (is (= 2 (sparql-update g "COPY <http://ex.org/a> TO <http://ex.org/b>" named)))
+    (is (= 1 (triple-count a)))))
+
+(defun su-json (json)
+  (com.inuoe.jzon:parse json))
+
+(test update-web-server-refuses-named-graphs
+  "/update refuses, before changing anything, a request with an operation
+that names a graph, since it has no named graphs to keep it in"
+  (dolist (request '("MOVE DEFAULT TO <http://ex.org/x>"
+                     "COPY DEFAULT TO <http://ex.org/x>"
+                     "ADD <http://ex.org/x> TO DEFAULT"
+                     "MOVE SILENT <http://ex.org/x> TO DEFAULT"
+                     "CREATE GRAPH <http://ex.org/x>"
+                     "CLEAR GRAPH <http://ex.org/x>"
+                     "DROP SILENT GRAPH <http://ex.org/x>"
+                     "INSERT DATA { GRAPH <http://ex.org/x> { <http://ex.org/s> <http://ex.org/p> 1 } }"
+                     "DELETE DATA { GRAPH <http://ex.org/x> { <http://ex.org/d> <http://ex.org/p> <http://ex.org/o> } }"
+                     "DELETE WHERE { GRAPH <http://ex.org/x> { ?s ?p ?o } }"
+                     "INSERT { GRAPH ?g { ?s ?p ?o } } WHERE { BIND(<http://ex.org/x> AS ?g) ?s ?p ?o }"
+                     "WITH <http://ex.org/x> INSERT { ?s ?p 1 } WHERE { ?s ?p ?o }"
+                     "INSERT { ?s ?p 1 } USING <http://ex.org/x> WHERE { ?s ?p ?o }"
+                     "INSERT { ?s ?p 1 } USING NAMED <http://ex.org/x> WHERE { ?s ?p ?o }"
+                     "LOAD SILENT <http://ex.org/doc> INTO GRAPH <http://ex.org/x>"
+                     "LOAD <http://ex.org/doc>"
+                     ;; refused as a whole: the first operation does not run
+                     "CLEAR DEFAULT ; MOVE DEFAULT TO <http://ex.org/x>"))
+    (let* ((g (su-graph '("d" "p" "o") '("d" "p" "o2")))
+           (result (su-json (ariadne::sparql-update-json g request))))
+      (is (gethash "error" result) "~A was not refused" request)
+      (is (null (gethash "success" result)))
+      (is (search "refused" (gethash "error" result "")))
+      (is (= 2 (triple-count g)) "~A changed the graph" request))))
+
+(test update-web-server-default-graph
+  "/update runs operations on the default graph, including the DEFAULT,
+NAMED and ALL targets, GRAPH in a WHERE pattern and LOAD SILENT"
+  (let ((g (su-graph '("d" "p" "o"))))
+    (flet ((http (request)
+             (su-json (ariadne::sparql-update-json g request))))
+      (let ((r (http "INSERT { ?s <http://ex.org/q> ?o } WHERE { ?s ?p ?o }")))
+        (is (eq t (gethash "success" r)))
+        (is (= 1 (gethash "mutationCount" r))))
+      (is (= 0 (gethash "mutationCount" (http "INSERT { ?s ?p 1 } WHERE { GRAPH ?g { ?s ?p ?o } }"))))
+      (is (= 0 (gethash "mutationCount" (http "LOAD SILENT <http://ex.org/doc>"))))
+      (is (= 0 (gethash "mutationCount" (http "DROP NAMED"))))
+      (is (= 2 (triple-count g)))
+      (is (= 2 (gethash "mutationCount" (http "COPY DEFAULT TO DEFAULT ; CLEAR DEFAULT"))))
+      (is (= 0 (triple-count g)))
+      (http "INSERT DATA { <http://ex.org/s> <http://ex.org/p> 1 }")
+      (is (= 1 (gethash "mutationCount" (http "DROP ALL"))))
+      (is (= 0 (triple-count g))))))
+
+(test update-web-server-error-after-applied-operations
+  "/update: when an operation fails at run time, the error says that the
+operations before it were applied"
+  ;; The SERVICE endpoint answers with something that is not JSON
+  (su-with-http-server (port (su-http-response "application/json"
+                                               (babel:string-to-octets "not json" :encoding :utf-8)))
+    (let* ((g (make-graph))
+           (result (su-json (ariadne::sparql-update-json
+                             g (format nil "INSERT DATA { <http://ex.org/s> <http://ex.org/p> 1 } ;
+                                            INSERT { ?s ?p ?o } WHERE { SERVICE <http://127.0.0.1:~D/sparql> { ?s ?p ?o } }"
+                                       port)))))
+      (is (search "were applied" (gethash "error" result "")))
+      (is (= 1 (triple-count g))))))

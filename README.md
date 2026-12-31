@@ -14,7 +14,7 @@ A **graph database** in Common Lisp with SPARQL 1.1 queries, SHACL validation, G
 ### Query & Pattern Matching
 - **W3C SPARQL 1.1** — SELECT, ASK, CONSTRUCT, DESCRIBE, WHERE, FILTER, OPTIONAL, UNION, NOT EXISTS, MINUS, BIND, VALUES, GRAPH, subqueries, FROM. W3C SPARQL 1.1 query test suite, 13 evaluation and syntax categories: 328/328 with full results compared ([what is and isn't covered](docs/conformance.md))
 - **SPARQL String Parser** — Execute standard SPARQL query strings directly, including `DESCRIBE`
-- **SPARQL 1.1 Update** — All operations: `INSERT DATA`, `DELETE DATA`, `DELETE WHERE`, `DELETE`/`INSERT ... WHERE` with `WITH`, `USING`, `USING NAMED` and `GRAPH`, `LOAD`, `CLEAR`, `DROP`, `CREATE`, `ADD`, `MOVE`, `COPY`, `SILENT`, on a default graph plus named graphs, via `sparql-update` and the HTTP endpoint (which refuses `LOAD`). W3C SPARQL 1.1 Update tests: 157/157 ([what is and isn't checked](docs/conformance.md#sparql-11-update))
+- **SPARQL 1.1 Update** — All operations: `INSERT DATA`, `DELETE DATA`, `DELETE WHERE`, `DELETE`/`INSERT ... WHERE` with `WITH`, `USING`, `USING NAMED` and `GRAPH`, `LOAD`, `CLEAR`, `DROP`, `CREATE`, `ADD`, `MOVE`, `COPY`, `SILENT`, on a default graph plus named graphs, via `sparql-update` (`LOAD` only for the IRI schemes the caller allows) and the HTTP endpoint (default graph only, no `LOAD`). W3C SPARQL 1.1 Update tests: 157/157 ([what is and isn't checked](docs/conformance.md#sparql-11-update))
 - **SPARQL SERVICE** — Federated queries to remote SPARQL endpoints via Drakma
 - **Aggregation** — `GROUP BY` with `HAVING`, `COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, `GROUP_CONCAT`, `SAMPLE`
 - **Property Paths** — Transitive (`+`), Kleene star (`*`), zero-or-one (`?`), inverse, alternative, bounded, sequence

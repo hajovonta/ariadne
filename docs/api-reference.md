@@ -173,7 +173,8 @@ Complete function reference for the Ariadne graph database. Click section header
 |----------|-----------|-------------|
 | [`sparql-update`](api/sparql-update.md#sparql-update) | `(g update-string &optional named-graphs)` | Run a SPARQL 1.1 Update request (all operations); returns the count of triples changed and the updated named-graph alist |
 | [`parse-sparql-update`](api/sparql-update.md#parse-sparql-update) | `(update-string)` | Parse an Update request into a list of operations without running it |
-| [`*sparql-update-load-schemes*`](api/sparql-update.md#load) | variable | IRI schemes LOAD may read (default `("file" "http" "https")`) |
+| [`*sparql-update-load-schemes*`](api/sparql-update.md#load) | variable | IRI schemes LOAD may read (default NIL: no LOAD; `"file"`, `"http"`, `"https"` can be allowed) |
+| [`*sparql-update-load-timeout*`](api/sparql-update.md#load) | variable | Seconds an http(s) LOAD may take (default 30, NIL for no limit) |
 
 ## [OWL/RDFS Reasoning](api/owl-reasoning.md)
 

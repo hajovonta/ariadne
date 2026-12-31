@@ -38,8 +38,10 @@ request creates (`CREATE`, `INSERT` or `LOAD` into a new graph, `ADD` /
 `COPY` / `MOVE` to a new graph) are added to a copy of the list, and
 `DROP` and `MOVE` remove entries. The list passed in is not modified, so
 a caller that uses named graphs must keep the second return value.
-`DROP` and `MOVE` also empty the graph object they remove, so code that
-still holds that object sees an empty graph.
+`DROP` and `MOVE` only remove the entry: the graph object keeps its
+triples, so code that still holds it (or the same object passed as GRAPH
+too) is not affected. `MOVE DEFAULT TO <g>` empties GRAPH, since the
+default graph can't be removed.
 
 These named graphs are not the quad index of `add-triple :graph-name`
 ([named graphs](named-graphs.md)); `sparql-update` does not read or
@@ -51,7 +53,9 @@ The first value is the number of triples actually added plus the number
 actually removed, over all operations of the request. Inserting a triple
 that is already there, or deleting one that isn't, counts 0. `CLEAR`,
 `DROP`, `COPY` and `MOVE` count the triples they remove and add (`COPY` of
-a 1-triple graph onto a 2-triple graph counts 3: 2 removed, 1 added).
+a 1-triple graph onto a 2-triple graph counts 3: 2 removed, 1 added); the
+triples of a graph that `DROP` or `MOVE` removes from the store count as
+removed.
 
 ### Errors and SILENT
 
@@ -82,6 +86,20 @@ nothing and the request goes on.
 
 ### LOAD
 
+LOAD is off by default: it reads only the IRI schemes listed in
+`*sparql-update-load-schemes*` (exported), which is NIL. Allow the
+schemes you need around the call:
+
+```lisp
+(let ((*sparql-update-load-schemes* '("file" "http" "https")))
+  (sparql-update g "LOAD <file:///data/people.ttl>"))
+```
+
+Without that, `LOAD` signals an error (`LOAD SILENT` does nothing), so an
+update string can't make the process read local files or send HTTP
+requests unless the caller allows it. Allow `file` only for update
+strings you trust: it reads any file the process can read.
+
 `LOAD <iri>` adds the triples of the document to the default graph;
 `LOAD <iri> INTO GRAPH <g>` adds them to the named graph `<g>` (created
 if missing). Blank nodes of the document get new labels, so they never
@@ -90,26 +108,21 @@ merge with blank nodes already in the store.
 - `file:` IRIs (`file:///path`, `file://localhost/path`, `file:/path`;
   `%XX` escapes are decoded as UTF-8) are read from the local disk.
 - `http:` and `https:` IRIs are fetched with Drakma, asking for Turtle,
-  N-Triples or RDF/XML. A status other than 2xx is an error.
+  N-Triples or RDF/XML. A status other than 2xx is an error. The body is
+  decoded with the `charset` of its Content-Type, or as UTF-8 without
+  one; an unknown charset is an error. `*sparql-update-load-timeout*`
+  (exported, default 30) is the number of seconds the connection, and
+  then the whole download, may take before the LOAD fails; NIL means no
+  limit. The download limit needs SBCL.
 - RDF/XML is parsed with `import-rdf-xml` when the Content-Type is
   `application/rdf+xml`, `application/xml` or `text/xml`, or, without a
   known Content-Type, when the path ends in `.rdf`, `.owl` or `.xml`.
   Everything else is parsed as Turtle (which covers N-Triples), with the
   document IRI as base.
 
-The schemes LOAD may use are in the special variable
-`*sparql-update-load-schemes*` (exported, default `("file" "http"
-"https")`). LOAD of any other scheme is an error. Bind it to restrict
-LOAD, for example when the update string comes from someone you don't
-trust:
-
-```lisp
-(let ((*sparql-update-load-schemes* nil))   ; no LOAD at all
-  (sparql-update g untrusted-request))
-```
-
-The HTTP `/update` endpoint of the web server binds it to NIL, so remote
-clients can't make the server read local files or fetch URLs.
+A scheme other than `file`, `http` and `https` is an error even when it
+is in the list. The HTTP `/update` endpoint of the web server binds the
+variable to NIL and refuses `LOAD` (see [HTTP endpoint](#http-endpoint)).
 
 ### Examples
 
@@ -253,13 +266,18 @@ source (for `MOVE DEFAULT TO <g>`, the default graph is emptied). The
 destination is created if missing; a missing source is an error unless
 `SILENT`. When source and destination are the same graph, nothing
 happens. Above, `COPY` added 2 triples, `MOVE` added 2 to ex:staff and
-removed 2 from ex:people (whose entry is gone), and `ADD` added 2.
+removed ex:people and its 2 triples from the store, and `ADD` added 2.
 
 #### LOAD
 
 ```lisp
 ;; /tmp/data.ttl contains: <http://ex.org/erin> <http://ex.org/age> 22 .
-(update "LOAD <file:///tmp/data.ttl> INTO GRAPH <http://ex.org/loaded>")
+(update "LOAD <file:///tmp/data.ttl>")
+;; error: SPARQL Update: LOAD of <file:///tmp/data.ttl> is not allowed:
+;;        file is not in *SPARQL-UPDATE-LOAD-SCHEMES*
+
+(let ((*sparql-update-load-schemes* '("file")))
+  (update "LOAD <file:///tmp/data.ttl> INTO GRAPH <http://ex.org/loaded>"))
 ;; => 1
 
 (update "LOAD SILENT <ftp://example.org/data.ttl>")
@@ -340,8 +358,27 @@ WITH ex:g DELETE { ?s ex:p ?o } WHERE { ?s ex:p ?o }")
 
 ## HTTP endpoint
 
-The web server's `/update` endpoint runs `sparql-update` on the server's
-graph with the `update` parameter and returns `{"success": true,
-"mutationCount": count}` or `{"error": message}`. It passes no named
-graphs, so a request that writes to a named graph succeeds but the named
-graph is not kept. LOAD is refused there (see [LOAD](#load)).
+The web server's `/update` endpoint runs the request in the `update`
+parameter on the server's graph and returns `{"success": true,
+"mutationCount": count}` or `{"error": message}`.
+
+The endpoint has only that graph and no named graphs. The whole request
+is parsed and checked first, and it is refused, with nothing changed, if
+an operation names a graph or writes to one: `GRAPH` in `INSERT DATA`,
+`DELETE DATA`, `DELETE WHERE` or a template, `WITH`, `USING`,
+`USING NAMED`, `CREATE`, `CLEAR` / `DROP GRAPH <g>`, `ADD` / `COPY` /
+`MOVE` with a graph IRI, and `LOAD ... INTO`. Allowed are operations on
+the default graph, the `DEFAULT`, `NAMED` and `ALL` targets (`NAMED`
+matches no graph), and `GRAPH` in a `WHERE` pattern, which matches
+nothing, as on `/sparql`.
+
+`LOAD` without `SILENT` is refused too, and `LOAD SILENT` does nothing,
+so a client can't make the server read its local files or fetch a
+document. `SERVICE` in a `WHERE` clause works as on `/sparql`: the server
+sends the query to that URL.
+
+An operation that fails while the request runs (for example a `SERVICE`
+call without `SILENT` that fails) ends the request, and the operations
+before it stay applied. For a request with several operations the error
+message ends with "(any operations of the request before the failing
+one were applied)".

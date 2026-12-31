@@ -59,8 +59,9 @@ starts from 2026-12-29; changes before that are only in the git history
   NAMED-GRAPHS is an alist `(iri . graph)`, as `sparql-via-algebra`
   takes it; graphs in it are changed in place, graphs the request creates
   are added to a copy of the list, and `DROP` / `MOVE` remove entries
-  (and empty the removed graph object). Callers that use named graphs
-  must keep the second value. Calls with two arguments work as before.
+  (the removed graph object keeps its triples, so code that still holds
+  it is not affected). Callers that use named graphs must keep the
+  second value. Calls with two arguments work as before.
 - **The count `sparql-update` returns is the number of triples actually
   added plus actually removed.** It was the number of triples written in
   the request, so `INSERT DATA` of a triple that was already there, or
@@ -89,15 +90,29 @@ starts from 2026-12-29; changes before that are only in the git history
 - New exported function `parse-sparql-update`: parses an Update request
   into a list of operations without running it.
 - New exported special variable `*sparql-update-load-schemes*`, the IRI
-  schemes `LOAD` may read, default `("file" "http" "https")`. From Lisp,
-  `LOAD` can therefore read any local file the process can read and fetch
-  URLs; bind the variable (e.g. to NIL) when running update strings from
-  untrusted sources. The HTTP `/update` endpoint binds it to NIL, so it
-  refuses `LOAD` (it failed there before too).
-- The HTTP `/update` endpoint accepts the new operations, so a client can
-  now run e.g. `CLEAR DEFAULT` or `DROP ALL` to empty the server's graph,
-  or `DELETE` / `INSERT` ... `WHERE`. The endpoint passes no named
-  graphs, so writes to a named graph are not kept.
+  schemes `LOAD` may read. The default is NIL, so `LOAD` stays an error
+  (as it was before this release; `LOAD SILENT` does nothing) until the
+  caller allows schemes, e.g. `(let ((*sparql-update-load-schemes*
+  '("file" "https"))) ...)`. LOAD knows `file`, `http` and `https`. It is
+  off by default because with `file` an update string can read any local
+  file the process can read, and with `http(s)` make it send requests.
+- New exported special variable `*sparql-update-load-timeout*`: the
+  seconds an `http:` / `https:` LOAD may take to connect and then to
+  download the document (default 30, NIL for no limit; the download
+  limit needs SBCL). The document is decoded with the charset of its
+  Content-Type, or as UTF-8 without one.
+- The HTTP `/update` endpoint accepts the new operations on the server's
+  graph, so a client can now run e.g. `CLEAR DEFAULT` or `DROP ALL` to
+  empty it, or `DELETE` / `INSERT` ... `WHERE`. The endpoint has no named
+  graphs, so a request with an operation that names a graph (`GRAPH` in
+  data or templates, `WITH`, `USING`, `CREATE`, `CLEAR` / `DROP GRAPH`,
+  `ADD` / `COPY` / `MOVE` with a graph IRI, `LOAD ... INTO`) is refused
+  as a whole, with nothing changed; otherwise e.g. `MOVE DEFAULT TO <g>`
+  would empty the server's graph into a graph that is thrown away.
+  `LOAD` without `SILENT` is refused too. `SERVICE` in a `WHERE` clause
+  sends its query as on `/sparql`. An operation that fails while the
+  request runs leaves the earlier ones applied, and the error message
+  says so.
 - **The SPARQL parser rejects invalid queries it used to accept**
   (grammar of SPARQL 1.1 §19): triples not separated by `.`
   (`?s ?p ?o ?s2 ?p2 ?o2`), SELECT or CONSTRUCT without a `{ }` clause,

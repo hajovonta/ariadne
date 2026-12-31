@@ -16,7 +16,7 @@ Start a web server serving an interactive graph visualization. Default port is 8
 - Layout switching (cose, circle, breadthfirst, grid)
 - JSON API: `/api/graph`, `/api/info`, `/api/predicates`
 - SPARQL endpoint: `/sparql?query=...`
-- SPARQL UPDATE: `/update?update=...`
+- SPARQL UPDATE: `/update?update=...` (on the server's graph only: requests that name a graph, or `LOAD` without `SILENT`, are refused; see [HTTP endpoint](sparql-update.md#http-endpoint))
 
 ### Example
 

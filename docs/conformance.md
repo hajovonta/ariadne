@@ -166,8 +166,9 @@ does:
   forms change nothing. Errors are checked by the fiveam tests.
 - LOAD. The only LOAD tests (`load-silent`, `load-silent-into`) use an
   unknown scheme with SILENT, so no document is loaded. Loading `file:`
-  documents (Turtle and RDF/XML) is checked by fiveam tests; `http:` /
-  `https:` LOAD is not tested anywhere, since the tests don't use the
+  documents (Turtle and RDF/XML) and `http:` documents from a local test
+  server (charset, timeout) is checked by fiveam tests; `https:` LOAD
+  and remote servers are not tested, since the tests don't use the
   network.
 - The count `sparql-update` returns is not part of the W3C tests; fiveam
   tests check it.

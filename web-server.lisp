@@ -243,14 +243,69 @@
         (setf (gethash "error" ht) (princ-to-string e))
         (jzon:stringify ht)))))
 
+(defun web-update-refusal (op)
+  "The reason the /update endpoint refuses the parsed Update operation
+OP, or NIL. The endpoint has only the server's graph and no named graphs,
+so an operation that names a graph would change a graph that is then
+thrown away (MOVE DEFAULT TO <g> would empty the server's graph): GRAPH
+in data or templates, WITH, USING, LOAD INTO, CREATE, CLEAR / DROP
+GRAPH, and ADD / COPY / MOVE with a graph IRI are refused. LOAD without
+SILENT is refused because the endpoint does not load documents. GRAPH in
+a WHERE pattern is allowed (it matches nothing, as on /sparql), and so
+are the DEFAULT, NAMED and ALL targets."
+  (labels ((term (x) (if (stringp x) (format nil "<~A>" x) (princ-to-string x)))
+           (named (fmt &rest args)
+             (format nil "~?: the /update endpoint has no named graphs" fmt args))
+           (quads-graph (quads)
+             (let ((q (find-if #'fourth quads)))
+               (when q (named "GRAPH ~A" (term (fourth q)))))))
+    (let ((rest (rest op)))
+      (case (first op)
+        ((:insert-data :delete-data :delete-where) (quads-graph (second op)))
+        (:modify
+         (cond ((getf rest :with) (named "WITH <~A>" (getf rest :with)))
+               ((getf rest :using) (named "USING <~A>" (first (getf rest :using))))
+               ((getf rest :using-named)
+                (named "USING NAMED <~A>" (first (getf rest :using-named))))
+               (t (or (quads-graph (getf rest :delete)) (quads-graph (getf rest :insert))))))
+        (:load
+         (cond ((getf rest :into) (named "LOAD INTO GRAPH <~A>" (getf rest :into)))
+               ((not (getf rest :silent))
+                (format nil "LOAD <~A>: the /update endpoint does not load documents"
+                        (getf rest :source)))))
+        (:create (named "CREATE GRAPH <~A>" (getf rest :graph)))
+        ((:clear :drop)
+         (let ((target (getf rest :target)))
+           (when (consp target)
+             (named "~A GRAPH <~A>" (first op) (second target)))))
+        ((:add :copy :move)
+         (let ((iri (find-if #'stringp (list (getf rest :from) (getf rest :to)))))
+           (when iri (named "~A with the graph <~A>" (first op) iri))))))))
+
 (defun sparql-update-json (g update-string)
-  "Execute SPARQL UPDATE and return JSON result. LOAD is refused (an
-error, or nothing with SILENT): a remote client must not make the server
-read its local files or fetch URLs."
+  "Execute the SPARQL Update request UPDATE-STRING against the graph G and
+return the JSON result. The whole request is parsed and checked before
+anything runs: an operation WEB-UPDATE-REFUSAL refuses (one that names a
+graph, or LOAD without SILENT) makes the request an error and nothing is
+changed. LOAD SILENT does nothing, so a remote client can't make the
+server read its local files; SERVICE in a WHERE clause sends its query,
+as on /sparql. An error at run time ends the request, and the operations
+before it stay applied (the error message says so when the request has
+more than one operation)."
   (handler-case
-      (let ((count (let ((*sparql-update-load-schemes* nil))
-                     (sparql-update g update-string)))
-            (ht (make-hash-table :test 'equal)))
+      (let* ((operations (parse-sparql-update update-string))
+             (count (progn
+                      (dolist (op operations)
+                        (let ((why (web-update-refusal op)))
+                          (when why
+                            (error "SPARQL Update refused, nothing changed: ~A" why))))
+                      (let ((*sparql-update-load-schemes* nil))
+                        (handler-case (values (sparql-update-run g operations nil))
+                          (error (e)
+                            (if (rest operations)
+                                (error "~A (any operations of the request before the failing one were applied)" e)
+                                (error e)))))))
+             (ht (make-hash-table :test 'equal)))
         (setf (gethash "success" ht) t)
         (setf (gethash "mutationCount" ht) count)
         (jzon:stringify ht))

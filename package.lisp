@@ -137,6 +137,7 @@
    #:sparql-update
    #:parse-sparql-update
    #:*sparql-update-load-schemes*
+   #:*sparql-update-load-timeout*
    ;; RDF/XML
    #:import-rdf-xml
    #:import-json-ld
