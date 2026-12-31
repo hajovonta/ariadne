@@ -230,6 +230,10 @@
   :description "SPARQL UPDATE: INSERT DATA, DELETE DATA"
   :in :ariadne)
 
+(def-suite :sparql-update-11
+  :description "SPARQL 1.1 Update: request parser and graph store API"
+  :in :ariadne)
+
 (def-suite :sparql-parser-extended
   :description "Extended SPARQL string parser"
   :in :ariadne)

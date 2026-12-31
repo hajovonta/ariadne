@@ -1339,8 +1339,15 @@ algebra), where SOLUTIONS are the solution mappings (alists from variable
 to value) before projection to rows; FORM is :select, :ask, :construct or
 :describe (DESCRIBE is not evaluated: SOLUTIONS is NIL and ALGEBRA is the
 parsed query). VARS is the projection, the CONSTRUCT template, or * ."
+  (let ((*package* (find-package :ariadne)))
+    (sparql-evaluate-parsed (parse-sparql query-string) graph named-graphs)))
+
+(defun sparql-evaluate-parsed (parsed graph &optional named-graphs)
+  "Evaluate PARSED, a query expression as PARSE-SPARQL returns it, against
+the default graph GRAPH and NAMED-GRAPHS, an alist (iri . graph). Returns
+the same values as SPARQL-SOLUTIONS. SPARQL-UPDATE uses it for the WHERE
+part of update operations."
   (let* ((*package* (find-package :ariadne))
-         (parsed (parse-sparql query-string))
          (from-clause (find-if (lambda (c) (and (consp c) (symbolp (car c))
                                                 (sym-name-equal (car c) "FROM")))
                                (cddr parsed)))

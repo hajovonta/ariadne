@@ -3,7 +3,9 @@
 ;;;; sbcl --load ~/quicklisp/setup.lisp --load run-sparql-w3c.lisp --run-all [--suite S]
 ;;;;
 ;;;; S is sparql11 (the default: the SPARQL 1.1 query categories in
-;;;; *w3c-categories*), sparql10 (the SPARQL 1.0 query suite) or all.
+;;;; *w3c-categories*), sparql10 (the SPARQL 1.0 query suite), update (the
+;;;; SPARQL 1.1 Update evaluation and syntax tests, *w3c-update-categories*)
+;;;; or all (the three suites).
 ;;;; Datasets: qt:data files are loaded into the default graph and
 ;;;; qt:graphData files as named graphs; files named by FROM / FROM NAMED in
 ;;;; the query are loaded and passed as named graphs, keyed by the IRI as
@@ -34,7 +36,18 @@
 ;;;; Variable names are compared case-insensitively, because Ariadne
 ;;;; upcases them.
 ;;;; Positive and negative syntax tests check that the query parses or is
-;;;; rejected.
+;;;; rejected; when the test's file is a .ru file (and for the Update syntax
+;;;; test types) it is parsed as an Update request with parse-sparql-update.
+;;;;
+;;;; An UpdateEvaluationTest loads the graph store of mf:action (ut:data
+;;;; files into the default graph, each ut:graphData ut:graph file as the
+;;;; named graph whose IRI is its rdfs:label), runs the ut:request with
+;;;; sparql-update and compares the store with the one mf:result describes
+;;;; in the same way (no ut:data = an empty default graph). It passes when
+;;;; the default graph and every expected named graph are isomorphic to the
+;;;; actual ones (term comparison as above; a missing graph counts as
+;;;; empty) and every other actual named graph is empty. A test whose
+;;;; ut:result is not ut:success passes when the request signals an error.
 
 (require :asdf)
 (asdf:load-system :ariadne)
@@ -55,9 +68,16 @@
     "syntax-sparql1" "syntax-sparql2" "syntax-sparql3" "syntax-sparql4" "syntax-sparql5")
   "The directories included by sparql10/manifest-evaluation.ttl and manifest-syntax.ttl.")
 
+(defparameter *w3c-update-categories*
+  '("add" "basic-update" "clear" "copy" "delete" "delete-data" "delete-insert"
+    "delete-where" "drop" "move" "syntax-update-1" "syntax-update-2" "update-silent")
+  "The SPARQL 1.1 Update directories (manifest-sparql11-update.ttl and the
+two Update syntax directories).")
+
 (defparameter *w3c-suites*
   `(("sparql11" "test-data/rdf-tests/sparql/sparql11/" ,*w3c-categories*)
-    ("sparql10" "test-data/rdf-tests/sparql/sparql10/" ,*w3c-sparql10-categories*))
+    ("sparql10" "test-data/rdf-tests/sparql/sparql10/" ,*w3c-sparql10-categories*)
+    ("update" "test-data/rdf-tests/sparql/sparql11/" ,*w3c-update-categories*))
   "(name directory categories) for each suite --suite can select.")
 
 (defvar *w3c-verbose* t "Print a reason for each failure.")
@@ -540,6 +560,96 @@ withdrawn ones, are not run). All typed tests if there is no list."
               for item = (triple-object (first (get-triples mg :subject node :predicate (concatenate 'string rdf "first"))))
               append (remove-if-not (lambda (tr) (equal (triple-subject tr) item)) types)))))
 
+(defparameter +ut+ "http://www.w3.org/2009/sparql/tests/test-update#")
+
+(defun w3c-obj (mg s p)
+  "The object of the first (S P ?) triple of the manifest graph MG, or NIL."
+  (let ((tr (first (get-triples mg :subject s :predicate p))))
+    (when tr (triple-object tr))))
+
+(defun w3c-update-store (mg node dir)
+  "The graph store the mf:action or mf:result NODE of a manifest describes:
+(values default-graph named-alist). ut:data files go into the default
+graph, each ut:graphData's ut:graph file into the named graph whose IRI
+is its rdfs:label."
+  (let ((g (make-graph)) (named nil))
+    (when node
+      (dolist (tr (get-triples mg :subject node :predicate (concatenate 'string +ut+ "data")))
+        (w3c-load-graph g (triple-object tr) dir))
+      (dolist (tr (get-triples mg :subject node :predicate (concatenate 'string +ut+ "graphData")))
+        (let* ((gd (triple-object tr))
+               (file (w3c-obj mg gd (concatenate 'string +ut+ "graph")))
+               (iri (lit-val (w3c-obj mg gd "http://www.w3.org/2000/01/rdf-schema#label")))
+               (ng (or (cdr (assoc iri named :test #'equal))
+                       (let ((new (make-graph :name iri)))
+                         (push (cons iri new) named)
+                         new))))
+          (when file (w3c-load-graph ng file dir)))))
+    (values g (nreverse named))))
+
+(defun w3c-compare-stores (g named eg enamed)
+  "NIL if the actual store (G . NAMED) matches the expected (EG . ENAMED),
+else a description of the first difference."
+  (flet ((cmp (what actual expected)
+           (let ((r (w3c-graph-isomorphic-p (w3c-graph-terms actual) (w3c-graph-terms expected))))
+             (case r
+               ((t) nil)
+               (:too-hard (format nil "~A: graph comparison exceeded its search budget" what))
+               (t (format nil "~A not isomorphic: ~D triples, expected ~D"
+                          what (graph-count actual) (graph-count expected)))))))
+    (or (cmp "default graph" g eg)
+        (loop for (iri . expected) in enamed
+              for actual = (cdr (assoc iri named :test #'equal))
+              thereis (if actual
+                          (cmp (format nil "graph <~A>" iri) actual expected)
+                          (and (plusp (graph-count expected))
+                               (format nil "graph <~A> missing, expected ~D triples"
+                                       iri (graph-count expected)))))
+        (loop for (iri . actual) in named
+              thereis (and (not (assoc iri enamed :test #'equal))
+                           (plusp (graph-count actual))
+                           (format nil "graph <~A> has ~D triples, expected none"
+                                   iri (graph-count actual)))))))
+
+(defun run-one-update-test (mg dir test)
+  "Run the UpdateEvaluationTest TEST of manifest graph MG with a 5 s
+timeout. Returns :pass, :skip, or (values :fail reason)."
+  (handler-case
+      (#+sbcl sb-ext:with-timeout #+sbcl 5
+       #-sbcl progn
+        (let* ((act (w3c-obj mg test (concatenate 'string +mf+ "action")))
+               (res (w3c-obj mg test (concatenate 'string +mf+ "result")))
+               (req (and act (w3c-obj mg act (concatenate 'string +ut+ "request"))))
+               (outcome (and res (w3c-obj mg res (concatenate 'string +ut+ "result"))))
+               (must-fail (and outcome (not (equal outcome (concatenate 'string +ut+ "success"))))))
+          (if (null req)
+              :skip
+              (multiple-value-bind (g named) (w3c-update-store mg act dir)
+                (let ((request (slurp (merge-pathnames req dir))))
+                  (if must-fail
+                      (if (handler-case (progn (sparql-update g request named) t)
+                            (error () nil))
+                          (values :fail "the request succeeded, expected an error")
+                          :pass)
+                      (multiple-value-bind (count new-named) (sparql-update g request named)
+                        (declare (ignore count))
+                        (multiple-value-bind (eg enamed) (w3c-update-store mg res dir)
+                          (let ((diff (w3c-compare-stores g new-named eg enamed)))
+                            (if diff (values :fail diff) :pass))))))))))
+    (error (e)
+      (values :fail (let ((msg (handler-case (princ-to-string e) (error () ""))))
+                      (format nil "error: ~A: ~A" (type-of e)
+                              (subseq msg 0 (min 160 (length msg)))))))
+    #+sbcl (sb-ext:timeout () (values :fail "timeout"))))
+
+(defun w3c-parse-syntax-test-file (path)
+  "Parse the action file of a syntax test: an Update request for .ru
+files, else a query."
+  (let ((text (slurp path)))
+    (if (cl-ppcre:scan "\\.ru$" (namestring path))
+        (parse-sparql-update text)
+        (parse-sparql text))))
+
 (defun run-category (cat)
   "Run one category. Returns (values pass fail skip)."
   (let* ((dir (merge-pathnames (format nil "~A/" cat) *sbase*))
@@ -575,24 +685,33 @@ withdrawn ones, are not run). All typed tests if there is no list."
                          (:pass (incf pass))
                          (:skip (incf skip) (format t "  SKIP  ~A (result format)~%" name))
                          (t (incf fail) (w3c-report-failure name reason)))))))
+              ((equal typ (concatenate 'string +mf+ "UpdateEvaluationTest"))
+               (multiple-value-bind (r reason) (run-one-update-test mg dir subj)
+                 (case r
+                   (:pass (incf pass))
+                   (:skip (incf skip) (format t "  SKIP  ~A (no ut:request)~%" name))
+                   (t (incf fail) (w3c-report-failure name reason)))))
               ((member typ (list (concatenate 'string +mf+ "PositiveSyntaxTest11")
-                                 (concatenate 'string +mf+ "PositiveSyntaxTest"))
+                                 (concatenate 'string +mf+ "PositiveSyntaxTest")
+                                 (concatenate 'string +mf+ "PositiveUpdateSyntaxTest11"))
                        :test #'equal)
                (let ((qf (obj subj (concatenate 'string +mf+ "action"))))
                  (when qf
                    (handler-case
                        (#+sbcl sb-ext:with-timeout #+sbcl 5 #-sbcl progn
-                        (parse-sparql (slurp (merge-pathnames qf dir))) (incf pass))
-                     (error () (incf fail) (w3c-report-failure name "rejected a valid query"))
+                        (w3c-parse-syntax-test-file (merge-pathnames qf dir)) (incf pass))
+                     (error (e) (incf fail)
+                       (w3c-report-failure name (format nil "rejected a valid query: ~A" e)))
                      #+sbcl (sb-ext:timeout () (incf fail) (w3c-report-failure name "timeout"))))))
               ((member typ (list (concatenate 'string +mf+ "NegativeSyntaxTest11")
-                                 (concatenate 'string +mf+ "NegativeSyntaxTest"))
+                                 (concatenate 'string +mf+ "NegativeSyntaxTest")
+                                 (concatenate 'string +mf+ "NegativeUpdateSyntaxTest11"))
                        :test #'equal)
                (let ((qf (obj subj (concatenate 'string +mf+ "action"))))
                  (when qf
                    (handler-case
                        (#+sbcl sb-ext:with-timeout #+sbcl 5 #-sbcl progn
-                        (progn (parse-sparql (slurp (merge-pathnames qf dir)))
+                        (progn (w3c-parse-syntax-test-file (merge-pathnames qf dir))
                                (incf fail) (w3c-report-failure name "accepted an invalid query")))
                      (error () (incf pass))
                      #+sbcl (sb-ext:timeout () (incf fail) (w3c-report-failure name "timeout"))))))

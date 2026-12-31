@@ -698,36 +698,41 @@ Returns (values remaining-tokens from-iris from-named-iris)."
               (t (push tok out)))))
     (values (nconc (nreverse out) toks) (nreverse from) (nreverse named))))
 
+(defun sparql-parse-prologue (toks prefixes)
+  "Parse a Prologue (grammar [4]-[6]): the BASE and PREFIX declarations
+at the start of TOKS. They are recorded in PREFIXES, where the key \"\"
+holds the base IRI; a relative BASE and the PREFIX IRIs are resolved
+against the base declared before them. Returns the remaining tokens."
+  (loop while (and toks (or (string-equal (car toks) "PREFIX")
+                            (string-equal (car toks) "BASE"))) do
+    (cond
+      ((string-equal (car toks) "BASE")
+       (pop toks)
+       ;; A relative BASE resolves against the previous one
+       (setf (gethash "" prefixes)
+             (let ((b (pop toks)))
+               (if (gethash "" prefixes) (resolve-iri-reference b (gethash "" prefixes)) b))))
+      ((string-equal (car toks) "PREFIX")
+       (pop toks)
+       (let ((prefix-name (pop toks))
+             (uri (pop toks)))
+         ;; Validate prefix name: must be PN_PREFIX? ':' (e.g. "ex:" or ":")
+         (unless (and (stringp prefix-name)
+                      (> (length prefix-name) 0)
+                      (char= #\: (char prefix-name (1- (length prefix-name))))
+                      (not (position #\: prefix-name :end (1- (length prefix-name)))))
+           (error "Invalid PREFIX declaration: ~A" prefix-name))
+         ;; The namespace IRI is resolved against BASE (PREFIX : <> under BASE)
+         (setf (gethash prefix-name prefixes)
+               (if (and (stringp uri) (gethash "" prefixes))
+                   (resolve-iri-reference uri (gethash "" prefixes))
+                   uri))))))
+  toks)
+
 (defun sparql-parse-query (tokens prefixes)
   "Parse tokens into an Ariadne DSL expression. FROM / FROM NAMED become
 (from iris) / (from-named iris) clauses at the end of the expression."
-  (let ((toks tokens)
-        (base-uri nil))
-    ;; Parse BASE and PREFIX declarations
-    (loop while (and toks (or (string-equal (car toks) "PREFIX")
-                              (string-equal (car toks) "BASE"))) do
-      (cond
-        ((string-equal (car toks) "BASE")
-         (pop toks)
-         ;; A relative BASE resolves against the previous one
-         (setf base-uri (let ((b (pop toks)))
-                          (if (gethash "" prefixes) (resolve-iri-reference b (gethash "" prefixes)) b)))
-         (setf (gethash "" prefixes) base-uri))
-        ((string-equal (car toks) "PREFIX")
-         (pop toks)
-         (let ((prefix-name (pop toks))
-               (uri (pop toks)))
-           ;; Validate prefix name: must be PN_PREFIX? ':' (e.g. "ex:" or ":")
-           (unless (and (stringp prefix-name)
-                        (> (length prefix-name) 0)
-                        (char= #\: (char prefix-name (1- (length prefix-name))))
-                        (not (position #\: prefix-name :end (1- (length prefix-name)))))
-             (error "Invalid PREFIX declaration: ~A" prefix-name))
-           ;; The namespace IRI is resolved against BASE (PREFIX : <> under BASE)
-           (setf (gethash prefix-name prefixes)
-                 (if (and (stringp uri) (gethash "" prefixes))
-                     (resolve-iri-reference uri (gethash "" prefixes))
-                     uri))))))
+  (let ((toks (sparql-parse-prologue tokens prefixes)))
     ;; Parse query form
     (let ((form (pop toks)))
       (multiple-value-bind (rest from named) (sparql-extract-dataset-clauses toks prefixes)
@@ -1841,92 +1846,418 @@ xsd:integer or xsd:decimal literal, as in the data."
 ;;; SPARQL UPDATE
 ;;; ==========================================================================
 
-(defun sparql-update (g update-string)
-  "Execute a SPARQL UPDATE string (INSERT DATA / DELETE DATA)."
-  (let ((prefixes (make-hash-table :test 'equal))
-        (s (string-trim '(#\Space #\Tab #\Newline #\Return) update-string)))
-    ;; Parse PREFIX declarations
-    (loop while (and (> (length s) 7)
-                     (string-equal "PREFIX" (subseq s 0 6)))
-          do (let* ((rest (string-trim '(#\Space #\Tab) (subseq s 6)))
-                    (colon (position #\: rest))
-                    (prefix (subseq rest 0 (1+ colon)))
-                    (after (string-trim '(#\Space #\Tab) (subseq rest (1+ colon))))
-                    (uri-end (position #\> after))
-                    (uri (subseq after 1 uri-end)))
-               (setf (gethash prefix prefixes) uri)
-               (setf s (string-trim '(#\Space #\Tab #\Newline #\Return)
-                                    (subseq after (1+ uri-end))))))
-    ;; Determine operation
-    (cond
-      ((and (>= (length s) 11) (string-equal "INSERT DATA" (subseq s 0 11)))
-       (let ((triples (parse-update-triples (subseq s 11) prefixes)))
-         (dolist (tr triples)
-           (add-triple g (first tr) (second tr) (third tr)))
-         (length triples)))
-      ((and (>= (length s) 11) (string-equal "DELETE DATA" (subseq s 0 11)))
-       (let ((triples (parse-update-triples (subseq s 11) prefixes)))
-         (dolist (tr triples)
-           (remove-triple g (first tr) (second tr) (third tr)))
-         (length triples)))
-      ((and (>= (length s) 12) (string-equal "DELETE WHERE" (subseq s 0 12)))
-       (let* ((body (subseq s 12))
-              (trimmed (string-trim '(#\Space #\Tab #\Newline #\Return) body))
-              (inner (if (and (> (length trimmed) 1)
-                              (char= #\{ (char trimmed 0)))
-                         (subseq trimmed 1 (position #\} trimmed :from-end t))
-                         trimmed))
-              (tokens (sparql-tokenize inner))
-              (count 0))
-         ;; Parse pattern triples, keeping ?vars as-is
-         (let ((patterns nil))
-           (loop while (>= (length tokens) 3) do
-             (let ((s-tok (pop tokens))
-                   (p-tok (pop tokens))
-                   (o-tok (pop tokens)))
-               (flet ((to-pat (tok)
-                        (if (and (symbolp tok)
-                                 (char= #\? (char (symbol-name tok) 0)))
-                            tok
-                            (resolve-sparql-token tok prefixes))))
-                 (push (list (to-pat s-tok) (to-pat p-tok) (to-pat o-tok)) patterns)))
-             (when (and tokens (stringp (car tokens)) (string= "." (car tokens)))
-               (pop tokens)))
-           (dolist (pat (nreverse patterns))
-             (let ((matches (match-pattern g pat)))
-               (dolist (bindings matches)
-                 (let ((ms (if (variable-p (first pat))
-                               (cdr (assoc (first pat) bindings))
-                               (first pat)))
-                       (mp (if (variable-p (second pat))
-                               (cdr (assoc (second pat) bindings))
-                               (second pat)))
-                       (mo (if (variable-p (third pat))
-                               (cdr (assoc (third pat) bindings))
-                               (third pat))))
-                   (when (remove-triple g ms mp mo)
-                     (incf count)))))))
-         count))
-      (t (error "Unsupported SPARQL UPDATE operation")))))
+;;; Parsing (SPARQL 1.1 Query section 19, grammar [3] UpdateUnit and
+;;; [29]-[53]). PARSE-SPARQL-UPDATE gives a list of operations:
+;;;
+;;;   (:insert-data quads)
+;;;   (:delete-data quads)
+;;;   (:delete-where quads)
+;;;   (:modify :with iri :delete quads :insert quads
+;;;            :using iris :using-named iris :where query)
+;;;   (:load :silent b :source iri :into iri-or-nil)
+;;;   (:clear :silent b :target target)    target: (:graph iri), :default,
+;;;   (:drop :silent b :target target)             :named or :all
+;;;   (:create :silent b :graph iri)
+;;;   (:add :silent b :from g :to g)        g: :default or an IRI
+;;;   (:move :silent b :from g :to g)
+;;;   (:copy :silent b :from g :to g)
+;;;
+;;; A quad is (s p o graph): GRAPH is NIL for the default graph, else the
+;;; IRI or variable of the enclosing GRAPH block. Terms are as the query
+;;; parser makes them for triple patterns: variables are ?symbols, [] and
+;;; collection cells are ?_ANON / ?_COLL variables, _:x labels stay
+;;; strings, literals are interned literals, true is T and false is
+;;; *SPARQL-FALSE*. The :where of :modify is the query expression
+;;; PARSE-SPARQL gives for SELECT * WHERE { ... } (blank nodes already
+;;; turned into variables), ready for SPARQL-EVALUATE-PARSED.
 
-(defun parse-update-triples (body prefixes)
-  "Parse { s p o . s p o . } into list of (s p o) lists."
-  (let* ((trimmed (string-trim '(#\Space #\Tab #\Newline #\Return) body))
-         (inner (if (and (> (length trimmed) 1)
-                         (char= #\{ (char trimmed 0)))
-                    (subseq trimmed 1 (position #\} trimmed :from-end t))
-                    trimmed))
-         (tokens (sparql-tokenize inner))
-         (result nil))
-    (loop while (>= (length tokens) 3) do
-      (let ((s (resolve-sparql-token (pop tokens) prefixes))
-            (p (resolve-sparql-token (pop tokens) prefixes))
-            (o (resolve-sparql-token (pop tokens) prefixes)))
-        (push (list s p o) result)
-        ;; Skip optional dot
-        (when (and tokens (string= "." (car tokens)))
-          (pop tokens))))
-    (nreverse result)))
+(defun sparql-update-word-p (tok &rest words)
+  "Is the token TOK one of the keywords WORDS (case-insensitive)?"
+  (and (stringp tok) (not (sparql-string-token-p tok))
+       (member tok words :test #'string-equal)))
+
+(defun sparql-update-bnode-p (x)
+  "Is X a blank node in parsed update data or templates: a _:label, or a
+variable the triples parser made for [] or a collection cell?"
+  (or (blank-node-p x)
+      (and (variable-p x)
+           (let ((n (symbol-name x)))
+             (and (> (length n) 6)
+                  (or (string= "?_ANON" n :end2 6) (string= "?_COLL" n :end2 6)))))))
+
+(defun sparql-parse-quads (toks prefixes what)
+  "Parse '{' Quads '}' (grammar [48]-[53]: QuadPattern, QuadData and the
+DELETE / INSERT templates) at the start of TOKS. WHAT names the clause in
+error messages. Triples are parsed like the triple patterns of a query
+(SPARQL-PARSE-TRIPLES-SAME-SUBJECT: ; , a [ ] and collections), but
+property paths and nested GRAPH blocks are rejected. Returns (values
+quads remaining-tokens), see PARSE-SPARQL-UPDATE for the quad format."
+  (let ((quads nil))
+    (labels ((punct-p (tok &rest strs)
+               (and (stringp tok) (member tok strs :test #'string=)))
+             (graph-p (tok)
+               (sparql-update-word-p tok "GRAPH"))
+             (triples (graph)
+               ;; TriplesTemplate? (grammar [52]), up to } or GRAPH
+               (loop until (or (null toks) (punct-p (car toks) "}") (graph-p (car toks)))
+                     do (multiple-value-bind (trs rest)
+                            (sparql-parse-triples-same-subject toks prefixes)
+                          (setf toks rest)
+                          (dolist (tr trs)
+                            (unless (atom (second tr))
+                              (error "SPARQL Update: property path ~S in ~A" (second tr) what))
+                            (push (list (first tr) (second tr) (third tr) graph) quads)))
+                        (cond ((punct-p (car toks) ".") (pop toks))
+                              ((or (null toks) (punct-p (car toks) "}") (graph-p (car toks))))
+                              (t (error "SPARQL Update: expected '.' after a triple in ~A, got ~S"
+                                        what (car toks))))))
+             (close-brace (where)
+               (unless (punct-p (car toks) "}")
+                 (error "SPARQL Update: expected } to close ~A, got ~S" where (car toks)))
+               (pop toks)))
+      (sparql-expect-open-brace toks what)
+      (pop toks)
+      (loop
+        (triples nil)
+        (cond ((graph-p (car toks))
+               ;; QuadsNotTriples (grammar [51]): GRAPH VarOrIri { TriplesTemplate? }
+               (pop toks)
+               (let* ((tok (pop toks))
+                      (g (sparql-resolve-term tok prefixes)))
+                 (unless (or (variable-p g)
+                             (and (stringp g) (not (blank-node-p g))
+                                  (not (punct-p g "{" "}" "(" ")" "[" "]" "." ";" ","))))
+                   (error "SPARQL Update: GRAPH needs an IRI or a variable, got ~S" tok))
+                 (sparql-expect-open-brace toks "GRAPH")
+                 (pop toks)
+                 (triples g)
+                 (when (graph-p (car toks))
+                   (error "SPARQL Update: GRAPH blocks can't be nested (in ~A)" what))
+                 (close-brace "GRAPH")
+                 (when (punct-p (car toks) ".") (pop toks))))
+              (t (close-brace what)
+                 (return)))))
+    (values (nreverse quads) toks)))
+
+(defun sparql-parse-update-group (toks prefixes)
+  "Parse the GroupGraphPattern after WHERE in a DELETE / INSERT operation
+at the start of TOKS, as the query SELECT * WHERE { ... }, with the same
+blank node conversion and checks as PARSE-SPARQL. Returns (values query
+remaining-tokens)."
+  (sparql-expect-open-brace toks "WHERE")
+  (let ((depth 0) (group nil))
+    (loop
+      (when (null toks) (error "SPARQL Update: unterminated WHERE group"))
+      (let ((tok (pop toks)))
+        (push tok group)
+        (when (stringp tok)
+          (cond ((string= tok "{") (incf depth))
+                ((string= tok "}") (when (zerop (decf depth)) (return)))))))
+    (let ((query (sparql-blank-nodes-to-variables
+                  (sparql-parse-select (cons "*" (nreverse group)) prefixes nil))))
+      (validate-sparql query)
+      (values query toks))))
+
+(defun sparql-parse-update1 (toks prefixes)
+  "Parse one operation (grammar [30] Update1) at the start of TOKS.
+Returns (values operation remaining-tokens), see PARSE-SPARQL-UPDATE."
+  (labels ((word-p (&rest words)
+             (apply #'sparql-update-word-p (car toks) words))
+           (expect (word)
+             (unless (word-p word)
+               (error "SPARQL Update: expected ~A, got ~S" word (car toks)))
+             (pop toks))
+           (silent ()
+             (when (word-p "SILENT") (pop toks) t))
+           (iri (what)
+             (let ((tok (pop toks)))
+               (unless (and (stringp tok) (not (sparql-string-token-p tok)) (not (blank-node-p tok))
+                            (not (member tok '("{" "}" "(" ")" "[" "]" "." ";" "," "*" "+" "^" "|" "/" "-")
+                                         :test #'string=)))
+                 (error "SPARQL Update: ~A needs an IRI, got ~S" what tok))
+               (sparql-resolve-term tok prefixes)))
+           (graph-ref (what)
+             (expect "GRAPH")
+             (iri what))
+           (graph-ref-all (what)
+             (cond ((word-p "DEFAULT") (pop toks) :default)
+                   ((word-p "NAMED") (pop toks) :named)
+                   ((word-p "ALL") (pop toks) :all)
+                   ((word-p "GRAPH") (list :graph (graph-ref what)))
+                   (t (error "SPARQL Update: ~A needs GRAPH <iri>, DEFAULT, NAMED or ALL, got ~S"
+                             what (car toks)))))
+           (graph-or-default (what)
+             (cond ((word-p "DEFAULT") (pop toks) :default)
+                   (t (when (word-p "GRAPH") (pop toks))
+                      (iri what))))
+           (quads (what)
+             (multiple-value-bind (q rest) (sparql-parse-quads toks prefixes what)
+               (setf toks rest)
+               q))
+           (check-quads (quads what &key data bnodes)
+             ;; 19.8 notes 7-9: no variables in DATA, no blank nodes in
+             ;; DELETE DATA, DELETE WHERE and DELETE templates
+             (dolist (q quads quads)
+               (when (and data (variable-p (fourth q)))
+                 (error "SPARQL Update: variable ~A as a graph name in ~A" (fourth q) what))
+               (dolist (x (list (first q) (second q) (third q)))
+                 (cond ((sparql-update-bnode-p x)
+                        (unless bnodes (error "SPARQL Update: blank node in ~A" what)))
+                       ((and data (variable-p x))
+                        (error "SPARQL Update: variable ~A in ~A" x what))))))
+           (modify (with first)
+             ;; Modify (grammar [41]) after WITH iri and DELETE or INSERT
+             (let ((delete nil) (insert nil) (using nil) (using-named nil))
+               (when (eq first :delete)
+                 (setf delete (check-quads (quads "a DELETE template") "a DELETE template"))
+                 (when (word-p "INSERT")
+                   (pop toks)
+                   (setf first :insert)))
+               (when (eq first :insert)
+                 (setf insert (check-quads (quads "an INSERT template") "an INSERT template" :bnodes t)))
+               (loop while (word-p "USING") do
+                 (pop toks)
+                 (if (word-p "NAMED")
+                     (progn (pop toks) (push (iri "USING NAMED") using-named))
+                     (push (iri "USING") using)))
+               (expect "WHERE")
+               (multiple-value-bind (where rest) (sparql-parse-update-group toks prefixes)
+                 (setf toks rest)
+                 (list :modify :with with :delete delete :insert insert
+                               :using (nreverse using) :using-named (nreverse using-named)
+                               :where where)))))
+    (let ((op
+            (cond
+              ((word-p "LOAD")
+               (pop toks)
+               (let* ((silent (silent))
+                      (source (iri "LOAD"))
+                      (into (when (word-p "INTO") (pop toks) (graph-ref "LOAD INTO"))))
+                 (list :load :silent silent :source source :into into)))
+              ((word-p "CLEAR" "DROP")
+               (let* ((kind (if (word-p "CLEAR") :clear :drop))
+                      (what (progn (pop toks) (symbol-name kind)))
+                      (silent (silent)))
+                 (list kind :silent silent :target (graph-ref-all what))))
+              ((word-p "CREATE")
+               (pop toks)
+               (let ((silent (silent)))
+                 (list :create :silent silent :graph (graph-ref "CREATE"))))
+              ((word-p "ADD" "MOVE" "COPY")
+               (let* ((kind (intern (string-upcase (pop toks)) :keyword))
+                      (silent (silent))
+                      (from (graph-or-default (symbol-name kind)))
+                      (to (progn (expect "TO") (graph-or-default (symbol-name kind)))))
+                 (list kind :silent silent :from from :to to)))
+              ((word-p "INSERT")
+               (pop toks)
+               (if (word-p "DATA")
+                   (progn (pop toks)
+                          (list :insert-data
+                                (check-quads (quads "INSERT DATA") "INSERT DATA" :data t :bnodes t)))
+                   (modify nil :insert)))
+              ((word-p "DELETE")
+               (pop toks)
+               (cond ((word-p "DATA")
+                      (pop toks)
+                      (list :delete-data (check-quads (quads "DELETE DATA") "DELETE DATA" :data t)))
+                     ((word-p "WHERE")
+                      (pop toks)
+                      (list :delete-where (check-quads (quads "DELETE WHERE") "DELETE WHERE")))
+                     (t (modify nil :delete))))
+              ((word-p "WITH")
+               (pop toks)
+               (let ((with (iri "WITH")))
+                 (cond ((word-p "DELETE") (pop toks) (modify with :delete))
+                       ((word-p "INSERT") (pop toks) (modify with :insert))
+                       (t (error "SPARQL Update: WITH needs DELETE or INSERT, got ~S" (car toks))))))
+              (t (error "SPARQL Update: unknown operation ~S" (car toks))))))
+      (values op toks))))
+
+(defun parse-sparql-update (str)
+  "Parse the SPARQL 1.1 Update request STR (grammar [3] UpdateUnit) into
+a list of operations, in request order; see the comment above for their
+format. BASE and PREFIX may come before every operation and hold for the
+rest of the request; operations are separated by ';' (a trailing ';' and
+an empty request are allowed). Signals an error for a syntax error and
+for the static restrictions of the grammar notes (19.8): variables in
+INSERT DATA / DELETE DATA, blank nodes in DELETE DATA, DELETE WHERE and
+DELETE templates, nested GRAPH blocks, and a blank node label of INSERT
+DATA that also occurs in another operation of the request."
+  (let* ((*package* (find-package :ariadne))
+         (toks (sparql-tokenize str))
+         (prefixes (make-hash-table :test 'equal))
+         (label-owner (make-hash-table :test 'equal))
+         (ops nil))
+    (loop
+      (setf toks (sparql-parse-prologue toks prefixes))
+      (when (null toks) (return))
+      (multiple-value-bind (op rest) (sparql-parse-update1 toks prefixes)
+        ;; A blank node label of INSERT DATA stands for one node of the
+        ;; request, so it may not occur in any other operation (W3C test
+        ;; syntax-update-54). Labels in templates and WHERE clauses are
+        ;; local to their operation and may be reused (basic-update
+        ;; insert-where-same-bnode).
+        (dolist (tok (ldiff toks rest))
+          (when (blank-node-p tok)
+            (let ((owner (gethash tok label-owner)))
+              (cond ((null owner) (setf (gethash tok label-owner) op))
+                    ((and (not (eq owner op))
+                          (or (eq (first owner) :insert-data) (eq (first op) :insert-data)))
+                     (error "SPARQL Update: blank node ~A of INSERT DATA is used in another operation"
+                            tok))))))
+        (push op ops)
+        (setf toks rest))
+      (cond ((null toks) (return))
+            ((and (stringp (car toks)) (string= (car toks) ";")) (pop toks))
+            (t (error "SPARQL Update: expected ';' between operations, got ~S" (car toks)))))
+    (nreverse ops)))
+
+;;; Evaluation
+
+(defun sparql-update-graph (iri named)
+  "The graph named IRI in the alist NAMED, or NIL."
+  (cdr (assoc iri named :test #'equal)))
+
+(defun sparql-update-object-forms (o)
+  "The stored objects that are the same RDF term as O. Turtle keeps the
+boolean false as NIL and true as T; a typed literal keeps them as
+xsd:boolean literals (*SPARQL-FALSE* for false)."
+  (let ((true (intern-literal t +xsd-boolean+)))
+    (cond ((or (null o) (eq o *sparql-false*)) (list nil *sparql-false*))
+          ((or (eq o t) (eq o true)) (list t true))
+          (t (list o)))))
+
+(defun sparql-update-valid-triple-p (s p o)
+  "Is (S P O) an RDF triple: an IRI or blank node subject, an IRI
+predicate and a bound object?"
+  (and (stringp s) (stringp p) (not (blank-node-p p))
+       (not (variable-p s)) (not (variable-p p)) (not (variable-p o))
+       o))
+
+(defun sparql-update-insert (graph s p o)
+  "Add (S P O) to GRAPH unless it is there already (in any stored form,
+see SPARQL-UPDATE-OBJECT-FORMS). The boolean false is stored as NIL, as
+the Turtle importer does. Returns 1 if the triple was added, else 0."
+  (if (some (lambda (x) (has-triple-p graph s p x)) (sparql-update-object-forms o))
+      0
+      (progn (add-triple graph s p (if (eq o *sparql-false*) nil o))
+             1)))
+
+(defun sparql-update-remove (graph s p o)
+  "Remove (S P O) from GRAPH in every stored form. Returns the number of
+triples removed."
+  (loop for x in (sparql-update-object-forms o)
+        count (remove-triple graph s p x)))
+
+(defun sparql-update-fresh-bnode (g named)
+  "A new blank node that occurs in no graph of the store (G . NAMED)."
+  (loop for b = (sparql-new-bnode)
+        unless (loop for graph in (cons g (mapcar #'cdr named))
+                     thereis (or (get-triples graph :subject b) (get-triples graph :object b)))
+          return b))
+
+(defun sparql-update-quad-pattern (quads)
+  "The query SELECT * WHERE { ... } that matches QUADS: quads of the
+default graph as triple patterns, each run of quads with the same graph
+as a GRAPH block. Used for DELETE WHERE."
+  (let ((elements nil))
+    (loop while quads do
+      (let ((graph (fourth (first quads))))
+        (if (null graph)
+            (let ((q (pop quads)))
+              (push (list (first q) (second q) (third q)) elements))
+            (let ((triples nil))
+              (loop while (and quads (equal (fourth (first quads)) graph))
+                    do (let ((q (pop quads)))
+                         (push (list (first q) (second q) (third q)) triples)))
+              (push (list 'graph graph (nreverse triples)) elements)))))
+    (list 'select (list "*") (cons 'where (nreverse elements)))))
+
+(defun sparql-update-delete-instances (g named quads solutions)
+  "Remove the triples the quad templates QUADS give for each solution in
+SOLUTIONS from the store (G . NAMED). A quad with an unbound variable, or
+whose graph is not in the store, is skipped. All triples are collected
+before any is removed. Returns the number of triples removed."
+  (let ((doomed nil))
+    (dolist (mu solutions)
+      (flet ((val (x) (if (variable-p x) (cdr (assoc x mu)) x)))
+        (dolist (q quads)
+          (let ((s (val (first q))) (p (val (second q))) (o (val (third q)))
+                (target (if (null (fourth q))
+                            g
+                            (let ((name (val (fourth q))))
+                              (and (stringp name) (sparql-update-graph name named))))))
+            (when (and target s p o)
+              (push (list target s p o) doomed))))))
+    (loop for (target s p o) in (nreverse doomed)
+          sum (sparql-update-remove target s p o))))
+
+(defun sparql-update-execute (g op named)
+  "Apply the parsed operation OP to the graph store with default graph G
+and named graphs NAMED. Returns (values count named)."
+  (ecase (first op)
+    (:insert-data
+     ;; One fresh blank node per label (or [ ]) of the operation, also
+     ;; across its GRAPH blocks
+     (let ((bnodes (make-hash-table :test 'equal))
+           (count 0))
+       (dolist (q (second op))
+         (flet ((term (x)
+                  (if (sparql-update-bnode-p x)
+                      (or (gethash x bnodes)
+                          (setf (gethash x bnodes) (sparql-update-fresh-bnode g named)))
+                      x)))
+           (let ((s (term (first q))) (p (term (second q))) (o (term (third q)))
+                 (graph (fourth q)))
+             (when (sparql-update-valid-triple-p s p o)
+               (let ((target (cond ((null graph) g)
+                                   ((sparql-update-graph graph named))
+                                   (t (let ((ng (make-graph :name graph)))
+                                        (setf named (append named (list (cons graph ng))))
+                                        ng)))))
+                 (incf count (sparql-update-insert target s p o)))))))
+       (values count named)))
+    (:delete-data
+     (values (loop for (s p o graph) in (second op)
+                   for target = (if graph (sparql-update-graph graph named) g)
+                   when target
+                     sum (sparql-update-remove target s p o))
+             named))
+    (:delete-where
+     ;; The quad pattern is evaluated as one group pattern (a join), then
+     ;; its instances are removed (SPARQL 1.1 Update 3.1.3.3)
+     (let ((solutions (sparql-evaluate-parsed (sparql-update-quad-pattern (second op)) g named)))
+       (values (sparql-update-delete-instances g named (second op) solutions) named)))
+    ((:modify :load :clear :drop :create :add :move :copy)
+     (error "SPARQL Update: ~A is not supported yet"
+            (if (eq (first op) :modify) "DELETE/INSERT ... WHERE" (symbol-name (first op)))))))
+
+(defun sparql-update (g update-string &optional named-graphs)
+  "Execute the SPARQL 1.1 Update request UPDATE-STRING against a graph
+store whose default graph is G (modified in place) and whose named graphs
+are NAMED-GRAPHS, an alist (iri . graph) as SPARQL-VIA-ALGEBRA takes it.
+A named graph exists iff it has an entry (possibly an empty graph).
+
+Returns (values count named-graphs). COUNT is the number of triples
+actually added plus actually removed by all operations (inserting a
+triple that is already there, or deleting one that is not, counts 0).
+NAMED-GRAPHS is the updated alist: graphs already in it are modified in
+place, graphs the request creates are added, so callers that use named
+graphs must keep it.
+
+The whole request is parsed first (PARSE-SPARQL-UPDATE), so a syntax
+error changes nothing; then the operations run in order. Implemented:
+INSERT DATA, DELETE DATA (both also with GRAPH blocks) and DELETE WHERE.
+Blank nodes in INSERT DATA become new blank nodes, one per label per
+request. The other operations signal an error."
+  (let ((count 0)
+        (named named-graphs))
+    (dolist (op (parse-sparql-update update-string))
+      (multiple-value-bind (n new-named) (sparql-update-execute g op named)
+        (incf count n)
+        (setf named new-named)))
+    (values count named)))
 
 (defun resolve-sparql-token (tok prefixes)
   "Resolve a SPARQL token using prefixes."

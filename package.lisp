@@ -135,6 +135,7 @@
    #:export-cytoscape-json
    ;; SPARQL UPDATE
    #:sparql-update
+   #:parse-sparql-update
    ;; RDF/XML
    #:import-rdf-xml
    #:import-json-ld

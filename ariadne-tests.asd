@@ -50,6 +50,7 @@
                              (:file "suite-schema-validation")
                              (:file "suite-export-formats")
                              (:file "suite-sparql-update")
+                             (:file "suite-sparql-update-11")
                              (:file "suite-sparql-parser-extended")
                              (:file "suite-rdf-xml")
                              (:file "suite-json-ld-import")
