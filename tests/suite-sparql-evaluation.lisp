@@ -343,6 +343,98 @@ COUNT(*) is evaluated (it raised CASE-FAILURE)"
       (is (equal all (sev-subquery-exists-rows sub)) "~A" sub))))
 
 ;;; ==========================================================================
+;;; Booleans and unbound variables (SPARQL 1.1 sections 17.2, 17.3)
+;;; ==========================================================================
+
+(defun sev-false-p (v)
+  "Is V the SPARQL boolean false (not NIL, which means unbound)?"
+  (and v (ariadne::sparql-boolean-term-p v) (null (ariadne::lit-val v))))
+
+(defun sev-flag-graph ()
+  "ex:a ex:flag false (bare, stored as NIL), ex:b ex:flag true (bare, T),
+ex:c ex:flag \"false\"^^xsd:boolean, ex:d ex:flag \"true\"^^xsd:boolean."
+  (let ((g (make-graph :name "sev-flags")))
+    (import-turtle g "@prefix ex: <http://example.org/> . @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+ex:a ex:flag false . ex:b ex:flag true .
+ex:c ex:flag \"false\"^^xsd:boolean . ex:d ex:flag \"true\"^^xsd:boolean .")
+    g))
+
+(test sparql-false-is-bound
+  "A false value from data or from an expression is bound, and is not NIL"
+  (let ((g (sev-flag-graph)))
+    (is (equal '(("a") ("b") ("c") ("d")) (sev-rows g "?s ex:flag ?f FILTER(BOUND(?f))")))
+    (let ((rows (sev-query g "ex:a ex:flag ?f" :select "?f")))
+      (is (sev-false-p (first (first rows)))))
+    (is (sev-false-p (first (first (sev-query g "BIND(1 > 2 AS ?b)" :select "?b")))))
+    (is (sev-false-p (first (first (sev-query g "" :select "(1 > 2 AS ?b)")))))
+    (is (sev-false-p (first (first (sev-query g "VALUES ?b { false }" :select "?b")))))
+    (is (= 1 (length (sev-query g "BIND(1 > 2 AS ?b) FILTER(BOUND(?b))" :select "?b"))))))
+
+(test sparql-boolean-constants-match-both-representations
+  "true / false in a pattern match bare and typed booleans in data"
+  (let ((g (sev-flag-graph)))
+    (is (equal '(("a") ("c")) (sev-rows g "?s ex:flag false")))
+    (is (equal '(("b") ("d")) (sev-rows g "?s ex:flag true")))
+    (is (equal '(("a") ("c"))
+               (sev-rows g "?s ex:flag \"false\"^^<http://www.w3.org/2001/XMLSchema#boolean>")))
+    (is (equal '(("a") ("c")) (sev-rows g "?s ex:flag ?f FILTER(?f = false)")))
+    (is (equal '(("a") ("c")) (sev-rows g "?s ex:flag ?f FILTER(!?f)")))
+    (is (equal '(("b") ("d")) (sev-rows g "?s ex:flag ?f FILTER(?f)")))
+    (is-true (sparql-via-algebra g "PREFIX ex: <http://example.org/> ASK { ex:a ex:flag false }"))))
+
+(test sparql-unbound-variable-in-expression-is-an-error
+  "An unbound variable in an expression is an error: BIND leaves its
+variable unbound, FILTER drops the row, also under !"
+  (let ((g (make-graph :name "sev-unbound")))
+    (sev-add g "s" "p" "o")
+    (is (equal '(("s" nil)) (sev-rows g "?s ex:p ?o BIND(?nope AS ?v)" :select "?s ?v")))
+    (is (equal '(("s" nil)) (sev-rows g "?s ex:p ?o BIND(STR(?nope) AS ?v)" :select "?s ?v")))
+    (is (null (sev-rows g "?s ex:p ?o FILTER(?nope > 2)")))
+    (is (null (sev-rows g "?s ex:p ?o FILTER(!(?nope > 2))")))
+    (is (null (sev-rows g "?s ex:p ?o FILTER(?nope = ?nope)")))))
+
+(test sparql-logical-operators-error-rules
+  "|| and && follow the error tables of section 17.2"
+  (let ((g (make-graph :name "sev-logic")))
+    (sev-add g "s" "p" "o")
+    (is (equal '(("s")) (sev-rows g "?s ex:p ?o FILTER(?nope || true)")))
+    (is (equal '(("s")) (sev-rows g "?s ex:p ?o FILTER(true || ?nope)")))
+    (is (null (sev-rows g "?s ex:p ?o FILTER(?nope || false)")))
+    (is (null (sev-rows g "?s ex:p ?o FILTER(?nope && true)")))
+    (is (equal '(("s")) (sev-rows g "?s ex:p ?o FILTER(!(?nope && false))")) "error && false is false")
+    (is (equal '(("s")) (sev-rows g "?s ex:p ?o FILTER(!(false && ?nope))")))
+    (is (null (sev-rows g "?s ex:p ?o FILTER(!(?nope && true))")) "error && true is an error")))
+
+(test sparql-if-and-coalesce-are-lazy
+  "IF evaluates only the chosen branch; COALESCE skips errors and unbound"
+  (let ((g (make-graph :name "sev-lazy")))
+    (sev-add g "s" "p" "o")
+    (is (equal '(("s" 1)) (sev-rows g "?s ex:p ?o BIND(IF(true, 1, ?nope) AS ?v)" :select "?s ?v")))
+    (is (equal '(("s" 2)) (sev-rows g "?s ex:p ?o BIND(IF(false, ?nope, 2) AS ?v)" :select "?s ?v")))
+    (is (equal '(("s" nil)) (sev-rows g "?s ex:p ?o BIND(IF(?nope, 1, 2) AS ?v)" :select "?s ?v")))
+    (is (equal '(("s" 1)) (sev-rows g "?s ex:p ?o BIND(COALESCE(?nope, 1/0, 1) AS ?v)" :select "?s ?v")))
+    (is (equal '(("s" nil)) (sev-rows g "?s ex:p ?o BIND(COALESCE(?nope) AS ?v)" :select "?s ?v")))))
+
+(test sparql-bind-exists-is-boolean
+  "BIND(EXISTS { ... } AS ?b) binds a boolean per solution"
+  (let ((g (make-graph :name "sev-bind-exists")))
+    (sev-add g "a" "p" "x")
+    (sev-add g "b" "p" "y")
+    (sev-add g "a" "tag" "t")
+    (let ((rows (sev-query g "?s ex:p ?o BIND(EXISTS { ?s ex:tag ?t } AS ?b)" :select "?s ?b")))
+      (is (eq t (second (find (sev-iri "a") rows :key #'first :test #'equal))))
+      (is (sev-false-p (second (find (sev-iri "b") rows :key #'first :test #'equal)))))))
+
+(test dsl-unbound-and-boolean-unchanged
+  "The s-expression DSL (QUERY) keeps its previous FILTER behaviour"
+  (let ((g (make-graph :name "sev-dsl")))
+    (add-triple g "alice" "age" 30)
+    (add-triple g "bob" "name" "Bob")
+    (is (equal '(("alice"))
+               (query g '(select (?p) (where (?p "age" ?a)) (filter (not (> ?a 40)))))))
+    (is (= 2 (length (query g '(select (?p ?a) (where (?p ?x ?y)) (optional (?p "age" ?a)))))))))
+
+;;; ==========================================================================
 ;;; Evaluation cost. Each test counts the triple lookups (GET-TRIPLES calls)
 ;;; one query makes, which is deterministic, unlike time. The limits are
 ;;; several times the current count; before the fixes the counts grew with

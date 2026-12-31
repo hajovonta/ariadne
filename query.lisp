@@ -296,25 +296,108 @@
 
 (defvar *query-graph* nil "Dynamic binding for graph during filter evaluation.")
 
+(defvar *sparql-semantics* nil
+  "True while a SPARQL query is evaluated (SPARQL-SOLUTIONS binds it).
+Then SAFE-EVAL follows SPARQL 1.1 section 17: an unbound variable in an
+expression is an error, boolean operators return T or *SPARQL-FALSE*,
+NOT / && / || / IF use the effective boolean value and the spec's error
+rules, and IF and COALESCE evaluate their arguments lazily. When NIL
+(the s-expression DSL, QUERY), SAFE-EVAL behaves as before.")
+
+(defvar *sparql-false* (intern-literal nil +xsd-boolean+)
+  "The boolean false as a SPARQL value. NIL can't be used: it also means
+unbound. LIT-VAL of it is NIL, and its effective boolean value is false.
+Data stored as a bare NIL object (Turtle `false`) is read as this value.")
+
+(defun sparql-bool (x)
+  "Lisp generalized boolean -> SPARQL boolean value (T or *SPARQL-FALSE*)."
+  (if x t *sparql-false*))
+
+(defun sparql-boolean-term-p (x)
+  "Is X a boolean as stored in data or produced by SPARQL: T, NIL, or an
+xsd:boolean literal?"
+  (or (eq x t) (null x)
+      (and (rdf-literal-p x) (equal (rdf-literal-datatype x) +xsd-boolean+))))
+
+(defparameter +sparql-boolean-ops+
+  '("=" "/=" "!=" "<" ">" "<=" ">=" "NOT" "AND" "OR" "BOUND" "ISIRI" "ISURI"
+    "ISBLANK" "ISLITERAL" "ISNUMERIC" "LANGMATCHES" "CONTAINS" "STRSTARTS"
+    "STRENDS" "REGEX" "SAMETERM" "IN" "NOT-IN" "EQUAL" "EQUALP" "EQL"
+    "STRING=" "STRING-EQUAL" "NUMBERP" "STRINGP" "INTEGERP" "FLOATP")
+  "Operators whose SPARQL value is a boolean.")
+
+(defun sparql-ebv-checked (val)
+  "Effective boolean value of VAL for NOT, &&, ||, IF. An unbound variable
+is an error."
+  (when (variable-p val) (error "SPARQL: unbound variable ~A" val))
+  (sparql-ebv val))
+
+(defun sparql-logical (op args)
+  "NOT, AND, OR with SPARQL 1.1 section 17.2 error rules. ARGS unevaluated."
+  (flet ((ebv (e) (handler-case (if (sparql-ebv-checked (safe-eval e)) t nil)
+                    (error () :error))))
+    (cond
+      ((string-equal op "NOT")
+       (let ((v (sparql-ebv-checked (safe-eval (first args)))))
+         (sparql-bool (not v))))
+      ((string-equal op "OR")
+       (let ((a (ebv (first args))))
+         (if (eq a t) t
+             (let ((b (ebv (second args))))
+               (cond ((eq b t) t)
+                     ((or (eq a :error) (eq b :error)) (error "SPARQL: error in ||"))
+                     (t *sparql-false*))))))
+      (t ; AND
+       (let ((a (ebv (first args))))
+         (if (null a) *sparql-false*
+             (let ((b (ebv (second args))))
+               (cond ((null b) *sparql-false*)
+                     ((or (eq a :error) (eq b :error)) (error "SPARQL: error in &&"))
+                     (t t)))))))))
+
 (defun safe-eval (expr)
   "Evaluate EXPR using only whitelisted operations."
   (cond
+    ((and *sparql-semantics* (variable-p expr))
+     (error "SPARQL: unbound variable ~A" expr))
     ((atom expr) expr)
     ((null (first expr)) (error "Disallowed filter operation: NIL"))
     ((eq (first expr) 'quote) (second expr))
+    ;; BOUND looks at its argument without evaluating it
+    ((and *sparql-semantics* (symbolp (first expr)) (sym-name-equal (first expr) "BOUND"))
+     (let ((a (second expr))) (sparql-bool (not (or (null a) (variable-p a))))))
+    ((and *sparql-semantics* (symbolp (first expr))
+          (member (symbol-name (first expr)) '("NOT" "AND" "OR") :test #'string-equal))
+     (sparql-logical (symbol-name (first expr)) (rest expr)))
+    ((and *sparql-semantics* (symbolp (first expr)) (sym-name-equal (first expr) "IF"))
+     (if (sparql-ebv-checked (safe-eval (second expr)))
+         (safe-eval (third expr))
+         (safe-eval (fourth expr))))
+    ((and *sparql-semantics* (symbolp (first expr)) (sym-name-equal (first expr) "COALESCE"))
+     (dolist (e (rest expr) (error "SPARQL: COALESCE has no value"))
+       (multiple-value-bind (v ok) (handler-case (values (safe-eval e) t) (error () (values nil nil)))
+         (when (and ok v) (return v)))))
     ;; IN needs special handling — second arg is a list of exprs, not a function call
     ((sym-name-equal (first expr) "IN")
      (let ((val (safe-eval (second expr)))
            (list-vals (mapcar (lambda (e) (handler-case (safe-eval e) (error () :error)))
                               (third expr))))
-       (member (lit-val val) (mapcar #'lit-val (remove :error list-vals)) :test #'equal)))
+       (let ((found (member (lit-val val) (mapcar #'lit-val (remove :error list-vals)) :test #'equal)))
+         (if *sparql-semantics* (sparql-bool found) found))))
     ((sym-name-equal (first expr) "SUBQUERY")
      (let ((results (query *query-graph* (second expr))))
        (if (and results (= 1 (length results)) (= 1 (length (first results))))
            (caar results)
            results)))
-    (t (let ((op (first expr))
-             (args (mapcar #'safe-eval (rest expr))))
+    ((and *sparql-semantics* (symbolp (first expr))
+          (member (symbol-name (first expr)) +sparql-boolean-ops+ :test #'string-equal))
+     (sparql-bool (safe-eval-call expr)))
+    (t (safe-eval-call expr))))
+
+(defun safe-eval-call (expr)
+  "SAFE-EVAL of a function call EXPR, with its arguments evaluated first."
+  (let ((op (first expr))
+        (args (mapcar #'safe-eval (rest expr))))
          (cond
            ((member op '(+ - * /))
             (let ((result (apply (symbol-function op) (mapcar #'lit-val args))))
@@ -536,7 +619,7 @@
            ((or (sym-name-equal op "IRI") (sym-name-equal op "URI"))
             (let ((v (lit-val (first args))))
               (if (stringp v) v (princ-to-string v))))
-           (t (error "Disallowed filter operation: ~A" op)))))))
+           (t (error "Disallowed filter operation: ~A" op)))))
 
 (defun shacl-safe-compare (num-fn str-fn a b)
   (let ((a (lit-val a)) (b (lit-val b)))

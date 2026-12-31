@@ -66,9 +66,11 @@
                    (eval-algebra (alg-minus-right node) graph dataset)))
     (alg-extend   (eval-extend-node
                    (eval-algebra (alg-extend-pattern node) graph dataset)
-                   (alg-extend-var node) (alg-extend-expr node)))
+                   (alg-extend-var node) (alg-extend-expr node) graph dataset))
     (alg-graph    (eval-graph-node node dataset))
-    (alg-path     (eval-path-node node graph))
+    (alg-path     (mapcar (lambda (mu)  ; a NIL end is the boolean false in data
+                            (mapcar (lambda (b) (if (cdr b) b (cons (car b) *sparql-false*))) mu))
+                          (eval-path-node node graph)))
     (alg-service  (eval-service-node node))
     (alg-table    (eval-table-node node))
     (alg-project  (eval-project-node
@@ -115,10 +117,32 @@
 ;;; ============================================================
 
 (defun eval-bgp-alg (triples graph)
-  "BGP matching — reuses existing pattern matcher."
+  "BGP matching — reuses the pattern matcher. Booleans in data may be
+stored as T / NIL or as xsd:boolean literals, so a boolean constant in a
+pattern is matched against both: it is replaced by a fresh variable whose
+value is then checked and dropped. A NIL value in a match is the boolean
+false (NIL can't be unbound there) and becomes *SPARQL-FALSE*."
   (if (null triples)
       (list nil)
-      (match-patterns-with-envs graph triples (list nil))))
+      (let ((checks nil) (n 0))
+        (let* ((rewritten
+                 (mapcar (lambda (tp)
+                           (if (sparql-boolean-term-p (third tp))
+                               (let ((v (intern (format nil "?_BOOL~D" (incf n)) :ariadne)))
+                                 (push (cons v (lit-val (third tp))) checks)
+                                 (list (first tp) (second tp) v))
+                               tp))
+                         triples))
+               (envs (match-patterns-with-envs graph rewritten (list nil))))
+          (loop for mu in envs
+                when (every (lambda (c)
+                              (let ((val (cdr (assoc (car c) mu))))
+                                (and (sparql-boolean-term-p val)
+                                     (eq (not (lit-val val)) (not (cdr c))))))
+                            checks)
+                  collect (loop for b in mu
+                                unless (assoc (car b) checks)
+                                  collect (if (null (cdr b)) (cons (car b) *sparql-false*) b)))))))
 
 (defun per-solution-path-op-p (path-expr)
   "Top-level path operators that EVAL-JOIN-DISPATCH may evaluate once per
@@ -280,19 +304,9 @@ e.g. FILTER NOT EXISTS { ?p ... } after a pattern that multiplies the
                    (setf (gethash key table)
                          (eval-exists-uncached expr mu graph dataset)))))
            (eval-exists-uncached expr mu graph dataset))))
-    ;; Compound expressions that may contain EXISTS
-    ((and (consp expr) (symbolp (car expr))
-          (string-equal (symbol-name (car expr)) "OR"))
-     (or (eval-filter-expr-alg (second expr) mu graph dataset)
-         (eval-filter-expr-alg (third expr) mu graph dataset)))
-    ((and (consp expr) (symbolp (car expr))
-          (string-equal (symbol-name (car expr)) "AND"))
-     (and (eval-filter-expr-alg (second expr) mu graph dataset)
-          (eval-filter-expr-alg (third expr) mu graph dataset)))
-    ((and (consp expr) (symbolp (car expr))
-          (string-equal (symbol-name (car expr)) "NOT"))
-     (not (eval-filter-expr-alg (second expr) mu graph dataset)))
-    ;; Check if any sub-expression contains an EXISTS struct
+    ;; Any other expression, with EXISTS sub-expressions (if any) resolved
+    ;; to T/NIL first. ||, && and ! are left to SAFE-EVAL, which applies
+    ;; the SPARQL error rules (an error is not the same as false).
     ((and (consp expr) (some #'alg-exists-p (flatten-expr expr)))
      ;; Evaluate by recursively resolving EXISTS sub-expressions first
      (let ((resolved (resolve-exists-in-expr expr mu graph dataset)))
@@ -315,7 +329,7 @@ e.g. FILTER NOT EXISTS { ?p ... } after a pattern that multiplies the
   "Replace EXISTS structs in expr with their boolean results."
   (cond ((null expr) nil)
         ((alg-exists-p expr)
-         (if (eval-filter-expr-alg expr mu graph dataset) t nil))
+         (sparql-bool (eval-filter-expr-alg expr mu graph dataset)))
         ((atom expr) expr)
         (t (cons (resolve-exists-in-expr (car expr) mu graph dataset)
                  (resolve-exists-in-expr (cdr expr) mu graph dataset)))))
@@ -442,18 +456,24 @@ would leave those alone."
            omega2))
    omega1))
 
-(defun eval-extend-node (omega var expr)
-  "Extend(Ω, var, expr). When expr raises an error, μ is kept without a
-binding for var (SPARQL 1.1 section 18.5, Extend), so a later pattern can
-still bind it."
-  (mapcar (lambda (mu)
-            (if (assoc var mu)
-                mu ; undefined when var in dom(μ)
-                (multiple-value-bind (val ok)
-                    (handler-case (values (safe-eval (subst-vars expr mu)) t)
-                      (error () (values nil nil)))
-                  (if ok (acons var val mu) mu))))
-          omega))
+(defun eval-extend-node (omega var expr graph dataset)
+  "Extend(Ω, var, expr). When expr raises an error or has no value, μ is
+kept without a binding for var (SPARQL 1.1 section 18.5, Extend), so a
+later pattern can still bind it. EXISTS in expr is evaluated per μ."
+  (let ((has-exists (some #'alg-exists-p (flatten-expr expr))))
+    (mapcar (lambda (mu)
+              (if (assoc var mu)
+                  mu ; undefined when var in dom(μ)
+                  (multiple-value-bind (val ok)
+                      (handler-case
+                          (values (safe-eval (subst-vars (if has-exists
+                                                             (resolve-exists-in-expr expr mu graph dataset)
+                                                             expr)
+                                                         mu))
+                                  t)
+                        (error () (values nil nil)))
+                    (if (and ok val) (acons var val mu) mu))))
+            omega)))
 
 (defun eval-project-node (omega vars)
   "Project(Ω, PV)"
@@ -851,7 +871,7 @@ still bind it."
                 (setf pattern (make-agg-join (nreverse agg-pairs) group-node))
                 ;; Apply Extend for non-aggregate projections
                 (dolist (ep (nreverse extend-pairs))
-                  (setf pattern (make-alg-extend pattern (first ep) (second ep)))))
+                  (setf pattern (make-alg-extend pattern (first ep) (translate-filter-expr (second ep))))))
               ;; GROUP BY without aggregates — just group and take one per group
               (setf pattern (make-agg-join nil group-node)))))
       ;; Step 5: HAVING
@@ -866,7 +886,7 @@ still bind it."
       (when (null group-by)
         (dolist (proj (nreverse projections))
           (unless (aggregate-expr-p (second proj))
-            (setf pattern (make-alg-extend pattern (first proj) (second proj))))))
+            (setf pattern (make-alg-extend pattern (first proj) (translate-filter-expr (second proj)))))))
       ;; Step 8: Solution modifiers
       (when order-by
         (setf pattern (make-alg-order (if (listp order-by) order-by (list order-by)) pattern)))
@@ -1035,7 +1055,7 @@ is applied at the end of the group, as without pushdown."
                 (or (sym-name-equal (car e) "BIND")
                     (sym-name-equal (car e) "INLINE-BIND")))
            (flush-bgp)
-           (setf g (make-alg-extend g (second e) (third e))))
+           (setf g (make-alg-extend g (second e) (translate-filter-expr (third e)))))
           ;; VALUES
           ((and (consp e) (symbolp (car e)) (sym-name-equal (car e) "VALUES"))
            (flush-bgp)
@@ -1142,11 +1162,13 @@ is applied at the end of the group, as without pushdown."
      (make-alg-exists (translate-group (rest expr)) t (group-syntax-vars (rest expr))))
     ((and (symbolp (car expr)) (sym-name-equal (car expr) "EXISTS"))
      (make-alg-exists (translate-group (rest expr)) nil (group-syntax-vars (rest expr))))
-    ;; Recurse into compound expressions (AND, OR, NOT, etc.)
+    ;; A subquery or quoted form is not an expression to translate
     ((and (symbolp (car expr))
-          (member (symbol-name (car expr)) '("AND" "OR" "NOT") :test #'string-equal))
-     (cons (car expr) (mapcar #'translate-filter-expr (rest expr))))
-    (t expr)))
+          (member (symbol-name (car expr)) '("SUBQUERY" "QUOTE") :test #'string-equal))
+     expr)
+    ;; Any other compound expression: EXISTS can appear in any argument
+    ;; (IF, comparisons, function calls), not only under ! && ||
+    (t (mapcar #'translate-filter-expr expr))))
 
 (defun aggregate-expr-p (expr)
   "Check if expression is an aggregate function call."
@@ -1224,7 +1246,8 @@ parsed query). VARS is the projection, the CONSTRUCT template, or * ."
     (multiple-value-bind (algebra form vars) (translate-query parsed)
       (if (eq form :describe)
           (values nil form vars algebra)
-          (values (eval-algebra algebra active-graph ds) form vars algebra)))))
+          (values (let ((*sparql-semantics* t)) (eval-algebra algebra active-graph ds))
+                  form vars algebra)))))
 
 (defun sparql-via-algebra (graph query-string &optional named-graphs)
   "Execute a SPARQL query using the algebra evaluator.

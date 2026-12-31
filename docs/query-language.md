@@ -459,7 +459,7 @@ WHERE {                              (where (?person "name" ?name)
 Key differences from SPARQL:
 - S-expression syntax instead of string-based grammar — composable, macroexpandable
 - Filter expressions use a safe, whitelisted evaluator — no arbitrary code execution
-- SPARQL string parser also available via `(sparql g "SELECT ...")` — W3C query test suite: 262/328 ([conformance.md](conformance.md))
+- SPARQL string parser also available via `(sparql g "SELECT ...")` — W3C query test suite: 268/328 ([conformance.md](conformance.md))
 - No PREFIX declarations needed in DSL (use CL strings or keywords directly)
 - Named graphs supported via GRAPH clause and add-quad/get-quads
 
@@ -926,7 +926,7 @@ Named graphs allow partitioning triples into separate contexts, useful for prove
 
 ## 12. SPARQL String Parser
 
-Execute standard SPARQL 1.1 query strings directly. W3C SPARQL 1.1 query test suite: 262/328; known gaps are listed in [conformance.md](conformance.md).
+Execute standard SPARQL 1.1 query strings directly. W3C SPARQL 1.1 query test suite: 268/328; known gaps are listed in [conformance.md](conformance.md).
 
 ```lisp
 ;; SELECT query

@@ -16,7 +16,8 @@ starts from 2026-12-29; changes before that are only in the git history
   only how many rows a SELECT returned and how many triples a CONSTRUCT
   returned, not what they contained. The runner now compares full
   results (solutions as RDF terms, blank nodes up to renaming, CONSTRUCT
-  graphs up to isomorphism), and 262 of the 328 tests pass. The failures
+  graphs up to isomorphism), and 262 of the 328 tests passed (the same
+  262 on v0.1.0; 268 after the boolean fixes below). The failures
   and their known causes are listed in `docs/conformance.md`; they are
   bugs to fix, not changes to the tests.
 - SHACL: the runners check only that `sh:conforms` is correct, which the
@@ -27,6 +28,23 @@ starts from 2026-12-29; changes before that are only in the git history
 
 ### Changed
 
+- **SPARQL results: `false` is no longer NIL.** `sparql` and
+  `sparql-via-algebra` return the boolean false as an `xsd:boolean`
+  literal (`ariadne::*sparql-false*`, an interned `rdf-literal` whose
+  value is NIL), because NIL also means "unbound" and the two couldn't be
+  told apart. `true` is still `T`. Code that tested a SPARQL result with
+  `(null v)` for false should test `(and (rdf-literal-p v) (null
+  (rdf-literal-value v)))`. Data is not
+  changed: a Turtle `false` is still stored as NIL and `get-triples`
+  returns it as before; only SPARQL evaluation reads it as false. The
+  s-expression DSL (`query`) is not affected by any of these changes.
+- SPARQL expressions now follow SPARQL 1.1 §17 for errors: an unbound
+  variable in an expression is an error, so `FILTER(?unbound > 2)` and
+  `FILTER(!(?unbound > 2))` both drop the row, and `BIND(?unbound AS ?v)`
+  leaves `?v` unbound (it returned the symbol `?UNBOUND`). `||` and `&&`
+  use the error rules of §17.2 (`error || true` is true, `error && false`
+  is false), `IF` evaluates only the chosen branch, and `COALESCE` skips
+  arguments that are unbound or raise an error.
 - **`sparql` now executes through `sparql-via-algebra` instead of the
   older query-DSL interpreter.** `(sparql g "SELECT ...")` is the
   documented, exported entry point for running a SPARQL query string, and
@@ -50,6 +68,14 @@ starts from 2026-12-29; changes before that are only in the git history
 
 ### Fixed
 
+- `sparql-via-algebra`: `true` and `false` in a triple pattern or VALUES
+  were read as the IRIs `<true>` and `<false>`, so `?s ex:flag false`
+  never matched. They are booleans now, and a boolean in a pattern matches
+  data stored either way (bare `true`/`false` in Turtle, or
+  `"true"^^xsd:boolean`).
+- `sparql-via-algebra`: `BIND(EXISTS { ... } AS ?b)`, and EXISTS inside
+  any other expression than `!`, `&&` and `||` (e.g. in `IF`), was not
+  evaluated; `?b` got an internal object.
 - `sparql-via-algebra`: a `BIND` whose expression raises an error (e.g.
   `BIND(1/0 AS ?v)`, or an unbound variable in the expression) bound the
   variable to NIL instead of leaving it unbound, so a later pattern could

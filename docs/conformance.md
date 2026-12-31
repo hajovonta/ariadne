@@ -1,13 +1,14 @@
 # W3C Conformance
 
 What each conformance runner checks, what it covers, and the current
-results. Measured on 2026-12-31.
+results.
 
 Until 2026-12-31 this project claimed "full conformance: 328/328 (100%)"
 for SPARQL 1.1. That number came from a runner that compared only the
 **number** of rows a SELECT query returned, not their values, and only the
 number of triples a CONSTRUCT returned. With the values compared, 262 of
-the 328 tests pass. See [the changelog](../CHANGELOG.md).
+the 328 tests passed; the same 262 on v0.1.0, so the gap was not caused
+by later changes. Fixes since then are in [the changelog](../CHANGELOG.md).
 
 ## SPARQL 1.1 Query
 
@@ -35,29 +36,25 @@ ORDER BY queries.
 | Category | Pass | Fail |
 |----------|------|------|
 | aggregates | 34 | 13 |
-| bind | 9 | 1 |
+| bind | 10 | 0 |
 | bindings | 11 | 0 |
 | cast | 0 | 6 |
 | construct | 7 | 0 |
 | exists | 6 | 0 |
-| functions | 36 | 39 |
-| grouping | 5 | 1 |
+| functions | 37 | 38 |
+| grouping | 6 | 0 |
 | negation | 12 | 0 |
-| project-expression | 2 | 5 |
+| project-expression | 5 | 2 |
 | property-path | 33 | 0 |
 | subquery | 13 | 1 |
 | syntax-query | 94 | 0 |
-| **Total** | **262** | **66** |
+| **Total** | **268** | **60** |
 
 Main causes of the failures, as found so far:
 
-- Boolean `false` is stored as Lisp NIL, the same as an unbound variable,
-  both in data and in expression results.
-- An unbound variable used in an expression can leak into results as a
-  symbol (e.g. `BIND(?nope AS ?v)` gives `?NOPE`).
-- Errors in SELECT expressions produce a value instead of leaving the
-  variable unbound (DATATYPE of an unbound variable, STRBEFORE, STRAFTER,
-  STRLANG, STRDT on wrong argument types).
+- Type errors in functions produce a value instead of an error, which
+  would leave the variable unbound (STRBEFORE, STRAFTER, STRLANG, STRDT
+  on wrong argument types; casts of values that can't be cast).
 - Numbers: decimals are computed as floats (SUM gives 11.099999 for 11.1);
   AVG returns a Lisp ratio; aggregates over doubles return decimals;
   ROUND(2.5) gives 2; FLOOR and CEIL return integers for decimals.
@@ -67,7 +64,8 @@ Main causes of the failures, as found so far:
   non-ASCII characters; REPLACE ignores flags and `$1` groups; TZ,
   TIMEZONE and SECONDS return nothing; BNODE(str) gives different blank
   nodes for the same string within one solution.
-- `GROUP BY (expr AS ?x)` leaves `?x` unbound.
+- A SELECT expression can't use a variable bound by an earlier SELECT
+  expression of the same query.
 - A CONSTRUCT template using `;` or `a` treats them as IRIs.
 
 Not run: the SPARQL 1.0 test suite (`sparql10/`), the SPARQL 1.1 Update
