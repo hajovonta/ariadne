@@ -385,3 +385,66 @@ ex:shape a sh:NodeShape ;
   sh:sparql [ sh:message \"m\" ; sh:select \"\"\"
     SELECT $this WHERE { $this <http://example.org/text> ?t . { SELECT * WHERE { ?a ?b ?c } } }\"\"\" ] .")
     (signals error (shacl-validate g))))
+
+;;; ==========================================================================
+;;; Result mapping (SHACL 5.3.2): component, source constraint, ?path and
+;;; ?value by name
+;;; ==========================================================================
+
+(test shacl-sparql-result-source-constraint
+  "A sh:sparql result names sh:SPARQLConstraintComponent and the sh:sparql
+node; ?value and ?path are read by name, not by column; without ?value a
+node shape reports the focus node"
+  (let ((g (make-graph :name "shsp-mapping")))
+    (add-triple g (ex "fn") (ex "inPackage") (ex "pkg"))
+    (shacl-sparql-shapes g "
+ex:shape a sh:NodeShape ;
+  sh:targetObjectsOf ex:inPackage ;
+  sh:sparql ex:byName , ex:noValue .
+ex:byName sh:select \"\"\"SELECT ?value $this (<http://example.org/inPackage> AS ?path)
+    WHERE { ?value <http://example.org/inPackage> $this }\"\"\" .
+ex:noValue sh:select \"\"\"SELECT $this WHERE { ?x <http://example.org/inPackage> $this }\"\"\" .")
+    (let* ((results (getf (shacl-validate g) :results))
+           (by-name (find (ex "byName") results :key (lambda (r) (getf r :source-constraint))
+                                                 :test #'equal))
+           (no-value (find (ex "noValue") results :key (lambda (r) (getf r :source-constraint))
+                                                  :test #'equal)))
+      (is (= 2 (length results)))
+      (is (every (lambda (r) (equal (sh "SPARQLConstraintComponent")
+                                    (getf r :source-constraint-component)))
+                 results))
+      (is (equal (ex "fn") (getf by-name :value)))
+      (is (equal (ex "inPackage") (getf by-name :result-path)))
+      (is (equal (ex "pkg") (getf no-value :value)))
+      (is (null (getf no-value :result-path))))))
+
+(test shacl-sparql-result-property-shape-path
+  "A sh:sparql constraint of a property shape reports its sh:path and the
+property shape as source shape"
+  (let ((g (make-graph :name "shsp-prop-path")))
+    (add-triple g (ex "a") (ex "p") (ex "b"))
+    (shacl-sparql-shapes g "
+ex:P a sh:PropertyShape ; sh:targetNode ex:a ; sh:path ex:p ;
+  sh:sparql [ sh:select \"\"\"SELECT $this ?value WHERE { $this $PATH ?value }\"\"\" ] .")
+    (let ((results (getf (shacl-validate g) :results)))
+      (is (= 1 (length results)))
+      (is (equal (ex "p") (getf (first results) :result-path)))
+      (is (equal (ex "b") (getf (first results) :value)))
+      (is (equal (ex "P") (getf (first results) :source-shape))))))
+
+(test shacl-sparql-component-result-mapping
+  "A SPARQL-based constraint component's results name the component and
+take ?value by name"
+  (let ((g (make-graph :name "shsp-component-mapping")))
+    (add-triple g (ex "a") (ex "p") (ex "b"))
+    (shacl-sparql-shapes g "
+ex:Comp a sh:ConstraintComponent ;
+  sh:parameter [ sh:path ex:forbidden ] ;
+  sh:propertyValidator [ sh:select \"\"\"SELECT DISTINCT $this ?value
+    WHERE { $this $PATH ?value . FILTER (?value = $forbidden) }\"\"\" ] .
+ex:shape a sh:NodeShape ; sh:targetNode ex:a ;
+  sh:property [ sh:path ex:p ; ex:forbidden ex:b ] .")
+    (let ((results (getf (shacl-validate g) :results)))
+      (is (= 1 (length results)))
+      (is (equal (ex "Comp") (getf (first results) :source-constraint-component)))
+      (is (equal (ex "b") (getf (first results) :value))))))

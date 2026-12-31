@@ -649,8 +649,14 @@ and source shape, and the shacl-validate plist keeps its keys"
            (results (report-results rg))
            (r (first results))
            (root (triple-subject (first (get-triples rg :predicate (sh "result"))))))
-      (is (equal '(:focus-node :result-path :source-shape :result-message :value :result-severity)
+      ;; The keys before FEAT-003 come first, in their old order; results
+      ;; now also carry :source-constraint-component
+      (is (equal '(:focus-node :result-path :source-shape :result-message :value :result-severity
+                   :source-constraint-component)
                  (loop for k in (first (getf report :results)) by #'cddr collect k)))
+      (is (equal (sh "MinCountConstraintComponent")
+                 (report-value rg r (sh "sourceConstraintComponent"))))
+      (is (equal (ex "P1") (report-value rg r (sh "sourceShape"))))
       (is (null (report-value rg root (sh "conforms"))))
       (is (has-triple-p rg root (sh "conforms") nil))
       (is (= 1 (length results)))
@@ -691,3 +697,187 @@ ex:P1 sh:path ( ex:p [ sh:inversePath ex:q ] ) ; sh:minCount 1 .")
                         (and (ariadne::blank-node-p (triple-object tr))
                              (get-triples g :subject (triple-object tr)))))
                   (get-triples rg))))))
+
+;;; ==========================================================================
+;;; Validation result contents (SHACL 3.6.2, section 4 result definitions)
+;;; ==========================================================================
+
+(defparameter *shacl-result-prefixes*
+  "@prefix ex: <http://example.org/> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+")
+
+(defun shacl-result-graph (turtle)
+  "A graph holding TURTLE (with ex:, sh:, xsd:, rdf: and rdfs: prefixes)."
+  (let ((g (make-graph :name "shacl-results")))
+    (import-turtle g (concatenate 'string *shacl-result-prefixes* turtle))
+    g))
+
+(defun shacl-results-of (turtle)
+  "The result plists of validating TURTLE."
+  (getf (shacl-validate (shacl-result-graph turtle)) :results))
+
+(defun results-with-component (results name)
+  "The results in RESULTS whose component is sh:<NAME>ConstraintComponent."
+  (remove-if-not (lambda (r) (equal (getf r :source-constraint-component)
+                                    (sh (concatenate 'string name "ConstraintComponent"))))
+                 results))
+
+(test shacl-result-source-constraint-component
+  "Every result names its constraint component"
+  (let ((results (shacl-results-of "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:nodeKind sh:BlankNode ;
+  sh:property [ sh:path ex:p ; sh:minCount 2 ; sh:datatype xsd:integer ;
+                sh:pattern \"^x\" ; sh:class ex:C ] .
+ex:a ex:p \"y\" .")))
+    (is (= 5 (length results)))
+    (is (every (lambda (r) (getf r :source-constraint-component)) results))
+    (dolist (name '("NodeKind" "MinCount" "Datatype" "Pattern" "Class"))
+      (is (= 1 (length (results-with-component results name))) "~A" name))
+    ;; The keys of earlier versions are still there
+    (dolist (r results)
+      (dolist (k '(:focus-node :result-path :source-shape :result-message :value :result-severity))
+        (is (member k r))))))
+
+(test shacl-result-source-shape-is-property-shape
+  "A property shape's results have the property shape as :source-shape,
+also for a property shape nested in a property shape"
+  (let* ((results (shacl-results-of "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:property ex:P .
+ex:P sh:path ex:p ; sh:minCount 2 ; sh:property ex:Q .
+ex:Q sh:path ex:q ; sh:minCount 1 .
+ex:a ex:p ex:b ."))
+         (min-p (find (ex "a") results :key (lambda (r) (getf r :focus-node)) :test #'equal))
+         (min-q (find (ex "b") results :key (lambda (r) (getf r :focus-node)) :test #'equal)))
+    (is (= 2 (length results)))
+    (is (equal (ex "P") (getf min-p :source-shape)))
+    (is (equal (ex "Q") (getf min-q :source-shape)))
+    (is (equal (ex "q") (getf min-q :result-path)))))
+
+(test shacl-result-node-level-value
+  "Node-level value constraints report the focus node as :value; hasValue
+reports none"
+  (let ((results (shacl-results-of "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:class ex:C ; sh:hasValue ex:b .")))
+    (is (= 2 (length results)))
+    (is (equal (ex "a") (getf (first (results-with-component results "Class")) :value)))
+    (is (null (getf (first (results-with-component results "HasValue")) :value)))))
+
+(test shacl-result-class-subclass
+  "sh:class accepts instances of subclasses (SHACL instance) and rejects literals"
+  (let ((results (shacl-results-of "
+ex:Sub rdfs:subClassOf ex:C .
+ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:property [ sh:path ex:p ; sh:class ex:C ] .
+ex:a ex:p ex:b , \"lit\" .
+ex:b a ex:Sub .")))
+    (is (= 1 (length results)))
+    (is (equal "lit" (ariadne::lit-val (getf (first results) :value))))))
+
+(test shacl-result-severity-and-message
+  "sh:severity and sh:message of the shape are used; any result makes the
+graph non-conforming"
+  (let* ((g (shacl-result-graph "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ;
+  sh:property [ sh:path ex:p ; sh:minCount 1 ; sh:severity sh:Warning ;
+                sh:message \"Test message\"@en ] .
+ex:T a sh:NodeShape ; sh:targetNode ex:a ; sh:severity ex:MySeverity ; sh:nodeKind sh:Literal ."))
+         (report (shacl-validate g))
+         (results (getf report :results))
+         (min (first (results-with-component results "MinCount")))
+         (nk (first (results-with-component results "NodeKind"))))
+    (is-false (getf report :conforms))
+    (is (equal (sh "Warning") (getf min :result-severity)))
+    (is (equal "Test message" (getf min :result-message)))
+    (is (equal "en" (ariadne::rdf-literal-language (first (getf min :result-messages)))))
+    (is (equal (ex "MySeverity") (getf nk :result-severity)))
+    ;; Without sh:message the generated text stays
+    (is (stringp (getf nk :result-message)))
+    (is (null (getf nk :result-messages)))
+    ;; The report graph keeps the language tag
+    (let* ((rg (shacl-report-graph g report))
+           (msgs (mapcar #'triple-object (get-triples rg :predicate (sh "resultMessage")))))
+      (is (find-if (lambda (m) (and (ariadne::rdf-literal-p m)
+                                    (equal "en" (ariadne::rdf-literal-language m))))
+                   msgs)))))
+
+(test shacl-result-unique-lang-count
+  "sh:uniqueLang gives one result per duplicated language, without :value"
+  (let ((results (shacl-results-of "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:property [ sh:path ex:p ; sh:uniqueLang true ] .
+ex:a ex:p \"a\"@en , \"b\"@en , \"c\"@en , \"d\"@de , \"e\"@de , \"f\"@fr .")))
+    (is (= 2 (length results)))
+    (is (every (lambda (r) (null (getf r :value))) results))))
+
+(test shacl-result-closed
+  "sh:closed gives one result per triple with a predicate that is not
+allowed, with the predicate as path and the object as value; rdf:type is
+not allowed implicitly"
+  (let ((results (shacl-results-of "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:closed true ;
+  sh:property [ sh:path ex:p ] .
+ex:a ex:p 1 ; ex:q 2 ; a ex:C .")))
+    (is (= 2 (length results)))
+    (is (equal (list (ex "q") (rdf "type"))
+               (sort (mapcar (lambda (r) (getf r :result-path)) results) #'string<)))
+    (is (member (ex "C") results :key (lambda (r) (getf r :value)) :test #'equal))))
+
+(test shacl-result-equals
+  "sh:equals gives one result per value missing on either side"
+  (let ((results (shacl-results-of "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:property [ sh:path ex:p ; sh:equals ex:q ] .
+ex:a ex:p 1 , 2 ; ex:q 2 , 3 .")))
+    (is (= 2 (length results)))
+    (is (equal '(1 3) (sort (mapcar (lambda (r) (ariadne::lit-val (getf r :value))) results) #'<)))))
+
+(test shacl-result-ill-formed-datatype
+  "An ill-formed or out-of-range literal does not match its datatype"
+  (let ((results (shacl-results-of "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:property [ sh:path ex:p ; sh:datatype xsd:byte ] .
+ex:a ex:p \"300\"^^xsd:byte , \"c\"^^xsd:byte , \"12\"^^xsd:byte .")))
+    (is (= 2 (length results)))
+    (is (equal '("300" "c") (sort (mapcar (lambda (r) (ariadne::lit-val (getf r :value))) results)
+                                  #'string<)))))
+
+(test shacl-result-incomparable-range
+  "sh:minInclusive rejects values that can't be compared: an IRI, and a
+dateTime without timezone that is within 14 hours of one with a timezone"
+  (let ((results (shacl-results-of "
+ex:S a sh:NodeShape ; sh:minInclusive \"2002-10-10T12:00:00\"^^xsd:dateTime ;
+  sh:targetNode ex:S , \"2002-10-10T12:00:00-05:00\"^^xsd:dateTime ,
+                \"2002-10-11T12:00:00\"^^xsd:dateTime .")))
+    (is (= 2 (length results)))
+    (is (member (ex "S") results :key (lambda (r) (getf r :value)) :test #'equal))))
+
+(test shacl-result-value-nodes-are-a-set
+  "A value reached twice through a path is one value node"
+  (let ((results (shacl-results-of "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ;
+  sh:property [ sh:path ( ex:p ex:q ) ; sh:maxCount 1 ; sh:nodeKind sh:IRI ] .
+ex:a ex:p [ ex:q \"v\" ] , [ ex:q \"v\" ] .")))
+    (is (= 1 (length results)))
+    (is (= 1 (length (results-with-component results "NodeKind"))))))
+
+(test shacl-result-property-shape-with-target
+  "A property shape with its own target checks the values of its path, not
+the focus node itself"
+  (let ((results (shacl-results-of "
+ex:P a sh:PropertyShape ; sh:targetNode ex:a ; sh:path ex:p ; sh:nodeKind sh:Literal .
+ex:a ex:p 1 .")))
+    (is (null results))))
+
+(test shacl-report-graph-path-triples-only
+  "The report copies only the triples that form the path: a list node that
+also has sh:inversePath is copied as the list"
+  (let* ((g (shacl-result-graph "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:property ex:P .
+ex:P sh:path _:path ; sh:minCount 1 .
+_:path rdf:first ex:p ; rdf:rest rdf:nil ; sh:inversePath ex:q ."))
+         (rg (shacl-report-graph g (shacl-validate g)))
+         (path (report-value rg (first (report-results rg)) (sh "resultPath"))))
+    (is (ariadne::blank-node-p path))
+    (is (equal (ex "p") (report-value rg path (rdf "first"))))
+    (is (null (get-triples rg :subject path :predicate (sh "inversePath"))))
+    (is (= 2 (length (get-triples rg :subject path))))))

@@ -131,3 +131,48 @@ tests it equals PASS-P. REASON is a short text when FULL-P is NIL."
   (multiple-value-bind (pass fail errors) (run-shacl-w3c-suite "misc/")
     (format t "~%  misc: ~A pass, ~A fail, ~A errors~%" pass fail errors)
     (is (> pass 0))))
+
+;;; Full compliance
+
+(defparameter *shacl-w3c-full-known-failures*
+  '(;; "none"^^xsd:boolean is ill-formed, so it fails every sh:datatype of
+    ;; the sh:or and the suite expects a result with it as sh:value. The
+    ;; Turtle importer stores an ill-formed boolean as false, so Ariadne
+    ;; sees a well-formed false (a storage limit, see docs/conformance.md),
+    ;; and a result value that is false can't be written as sh:value.
+    "core/property/or-datatypes-001")
+  "W3C SHACL tests (relative to tests/, without .ttl) that pass partially
+but are known not to pass fully, with the reason.")
+
+(defun shacl-w3c-test-files (subdirs)
+  "Test files of the W3C SHACL suite in SUBDIRS (relative to tests/), as
+(name . pathname), skipping manifests and -data / -shapes files, the
+same files the runners use."
+  (loop for subdir in subdirs
+        nconc (loop for file in (sort (directory (merge-pathnames
+                                                  (concatenate 'string "../" subdir "*.ttl")
+                                                  *shacl-test-base*))
+                                      #'string< :key #'namestring)
+                    for name = (pathname-name file)
+                    unless (or (string= "manifest" name)
+                               (and (> (length name) 5)
+                                    (string= "-data" (subseq name (- (length name) 5))))
+                               (and (> (length name) 7)
+                                    (string= "-shapes" (subseq name (- (length name) 7)))))
+                      collect (cons (concatenate 'string subdir name) file))))
+
+(test shacl-w3c-full-compliance
+  "Every W3C SHACL Core and SHACL-SPARQL test passes fully (validation
+report), except the known failures listed in *shacl-w3c-full-known-failures*"
+  (let ((files (shacl-w3c-test-files
+                '("core/targets/" "core/node/" "core/property/" "core/misc/" "core/complex/"
+                  "core/path/" "core/validation-reports/"
+                  "sparql/component/" "sparql/node/" "sparql/property/" "sparql/pre-binding/"))))
+    (is (= 121 (length files)))
+    (dolist (f files)
+      (multiple-value-bind (ok expected actual full-p reason) (run-shacl-w3c-test (cdr f))
+        (declare (ignore expected actual))
+        (is-true ok "~A: not even partial compliance" (car f))
+        (if (member (car f) *shacl-w3c-full-known-failures* :test #'string=)
+            (is-false full-p "~A passes fully now: remove it from the known failures" (car f))
+            (is-true full-p "~A: ~A" (car f) reason))))))
