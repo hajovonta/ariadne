@@ -595,6 +595,31 @@ so replaying it gives the live graph"
         (is (= 1 (triple-count replayed)))
         (is-true (su-has replayed "s" "p" "o7"))))))
 
+(test update-clear-txlog-complete-when-callback-errors
+  "A :remove callback that signals an error during CLEAR does not keep the
+remaining removals out of the transaction log"
+  (uiop:with-temporary-file (:pathname path :keep nil)
+    (let ((g (make-graph))
+          (calls 0))
+      (start-txlog g path)
+      (unwind-protect
+           (progn
+             (sparql-update g "INSERT DATA { <http://ex.org/s> <http://ex.org/p> <http://ex.org/o1> .
+                                             <http://ex.org/s> <http://ex.org/p> <http://ex.org/o2> .
+                                             <http://ex.org/s> <http://ex.org/p> <http://ex.org/o3> }")
+             (on-graph-event g "su-fail" :event :remove
+                             :callback (lambda (e)
+                                         (declare (ignore e))
+                                         (incf calls)
+                                         (error "callback failure")))
+             (signals error (sparql-update g "CLEAR DEFAULT"))
+             (is (= 1 calls))
+             (is (= 0 (triple-count g))))
+        (stop-txlog g))
+      (let ((replayed (make-graph)))
+        (replay-txlog replayed path)
+        (is (= 0 (triple-count replayed)))))))
+
 (test update-clear-fires-remove-events
   "CLEAR and the other whole-graph removals fire one :remove event per triple"
   (let ((g (make-graph))

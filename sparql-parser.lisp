@@ -2422,19 +2422,24 @@ become new blank nodes. Returns (values count named)."
 (defun sparql-update-empty-graph (graph)
   "Remove every triple of GRAPH as REMOVE-TRIPLE does: each removal is
 written to the transaction log and fires the :remove graph events. A
-plain GRAPH is emptied with CLEAR-GRAPH, then the log entries and events
-follow (REMOVE-TRIPLE one triple at a time takes time quadratic in the
-number of triples with the same predicate). Any other graph class (e.g.
-PARTITIONED-GRAPH, or a subclass with its own REMOVE-TRIPLE methods) gets
-REMOVE-TRIPLE for each triple. Returns the number removed."
+plain GRAPH is emptied with CLEAR-GRAPH, then all the log entries are
+written, then the events fire (REMOVE-TRIPLE one triple at a time takes
+time quadratic in the number of triples with the same predicate). As
+with REMOVE-TRIPLE, every removal is logged before its event fires, so
+an error from a :remove callback leaves the log matching the graph; the
+error propagates and the remaining events do not fire. Any other graph
+class (e.g. PARTITIONED-GRAPH, or a subclass with its own REMOVE-TRIPLE
+methods) gets REMOVE-TRIPLE for each triple. Returns the number removed."
   (if (eq (class-of graph) (find-class 'graph))
       (bt:with-lock-held ((graph-lock graph))
         (let ((triples (get-triples graph)))
           (clear-graph graph)
           (dolist (tr triples)
-            (let ((s (triple-subject tr)) (p (triple-predicate tr)) (o (triple-object tr)))
-              (txlog-write graph :remove s p o)
-              (fire-graph-events graph :remove s p o)))
+            (txlog-write graph :remove (triple-subject tr) (triple-predicate tr)
+                         (triple-object tr)))
+          (dolist (tr triples)
+            (fire-graph-events graph :remove (triple-subject tr) (triple-predicate tr)
+                               (triple-object tr)))
           (length triples)))
       (loop for tr in (get-triples graph)
             count (remove-triple graph (triple-subject tr) (triple-predicate tr)

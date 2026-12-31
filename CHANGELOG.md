@@ -55,7 +55,10 @@ starts from 2026-12-29; changes before that are only in the git history
   them. Every triple a request removes, also by `CLEAR`, `DROP`, `COPY`
   and `MOVE`, is written to the transaction log (`start-txlog`) and fires
   the `:remove` graph events, as with `remove-triple`, and the operations
-  work on a `partitioned-graph`. See `docs/api/sparql-update.md`.
+  work on a `partitioned-graph`. All removals are logged before the
+  events fire, so a `:remove` callback that signals an error does not
+  leave the log out of step with the graph. See
+  `docs/api/sparql-update.md`.
 - **`sparql-update` takes named graphs and returns them.** The new
   signature is `(sparql-update graph update-string &optional
   named-graphs)` and it returns `(values count named-graphs)`.
