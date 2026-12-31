@@ -1,4 +1,28 @@
 ;;;; run-sparql-w3c.lisp — W3C SPARQL 1.1 query conformance tests
+;;;;
+;;;; sbcl --load ~/quicklisp/setup.lisp --load run-sparql-w3c.lisp --run-all
+;;;;
+;;;; A QueryEvaluationTest passes when the actual results equal the expected
+;;;; results:
+;;;; - SELECT: the same multiset of solutions. Each solution is compared
+;;;;   variable by variable as RDF terms; blank nodes match under one
+;;;;   consistent one-to-one mapping for the whole result. With an explicit
+;;;;   projection, the projected variables must also match the expected
+;;;;   head (for SELECT *, Ariadne does not report never-bound variables, so
+;;;;   only the solutions are compared).
+;;;; - ASK: the same boolean.
+;;;; - CONSTRUCT: isomorphic graphs.
+;;;; RDF term equality: IRIs and blank nodes as above. Literals need the
+;;;; same datatype and language tag (xsd:string for simple literals), and
+;;;; the same lexical form, except that numeric and boolean literals are
+;;;; compared by value (Ariadne keeps the value, not the lexical form, so
+;;;; "01"^^xsd:integer and "1"^^xsd:integer can't be told apart). A value
+;;;; held as a single or double float equals a decimal when it is the float
+;;;; nearest to it.
+;;;; Not checked: the order of solutions for ORDER BY queries. Variable
+;;;; names are compared case-insensitively, because Ariadne upcases them.
+;;;; Positive and negative syntax tests check that the query parses or is
+;;;; rejected.
 
 (require :asdf)
 (asdf:load-system :ariadne)
@@ -7,182 +31,433 @@
 (defvar *sbase* (merge-pathnames "test-data/rdf-tests/sparql/sparql11/"
                                  (asdf:system-source-directory :ariadne)))
 
+(defparameter *w3c-categories*
+  '("bind" "bindings" "cast" "construct" "exists" "functions" "grouping" "negation"
+    "project-expression" "property-path" "subquery" "syntax-query" "aggregates"))
+
+(defvar *w3c-verbose* t "Print a reason for each failure.")
+
 (defun slurp (path)
   (uiop:read-file-string path))
 
+;;; --------------------------------------------------------------------
+;;; RDF terms: (:iri string) (:bnode label) (:literal lexical datatype lang)
+;;; (:invalid description) for values that are not RDF terms. NIL = unbound.
+;;; --------------------------------------------------------------------
+
+(defparameter +w3c-numeric-types+
+  (mapcar (lambda (n) (concatenate 'string "http://www.w3.org/2001/XMLSchema#" n))
+          '("integer" "decimal" "float" "double" "nonPositiveInteger" "negativeInteger"
+            "long" "int" "short" "byte" "nonNegativeInteger" "unsignedLong" "unsignedInt"
+            "unsignedShort" "unsignedByte" "positiveInteger")))
+
+(defun w3c-literal (lexical datatype lang)
+  (list :literal lexical
+        (cond (lang +rdf-langstring+)
+              ((or (null datatype) (string= datatype "")) +xsd-string+)
+              (t datatype))
+        (when lang (string-downcase lang))))
+
+(defun w3c-lexical (x)
+  (cond ((stringp x) x)
+        ((eq x t) "true")
+        ((null x) "false")
+        ((integerp x) (princ-to-string x))
+        ((rationalp x) (princ-to-string x))
+        ((floatp x) (let ((*read-default-float-format* (type-of x))) (princ-to-string x)))
+        (t (princ-to-string x))))
+
+(defun w3c-term-of-value (v &key (nil-is :unbound))
+  "Ariadne value -> RDF term. NIL-IS :unbound (solution values) or
+:false (triple objects, where NIL can only be the boolean false)."
+  (cond ((null v) (if (eq nil-is :false) (w3c-literal "false" +xsd-boolean+ nil) nil))
+        ((eq v t) (w3c-literal "true" +xsd-boolean+ nil))
+        ((variable-p v) (list :invalid (format nil "unbound variable ~A as a value" v)))
+        ((rdf-literal-p v)
+         (let ((dt (rdf-literal-datatype v))
+               (val (rdf-literal-value v)))
+           (w3c-literal (if (and (equal dt +xsd-boolean+) (not (stringp val)))
+                            (if val "true" "false")
+                            (w3c-lexical val))
+                        dt (rdf-literal-language v))))
+        ((stringp v) (if (and (> (length v) 1) (string= "_:" v :end2 2))
+                         (list :bnode v)
+                         (list :iri v)))
+        ((integerp v) (w3c-literal (princ-to-string v) +xsd-integer+ nil))
+        ((realp v) (w3c-literal (w3c-lexical v) +xsd-decimal+ nil))
+        (t (list :invalid (prin1-to-string v)))))
+
+(defun w3c-parse-number (lexical)
+  "Exact rational value of an XSD numeric lexical form, or NIL."
+  (let ((s (string-trim " " lexical)))
+    (multiple-value-bind (m regs)
+        (cl-ppcre:scan-to-strings "^([+-]?)(\\d*)(?:\\.(\\d*))?(?:[eE]([+-]?\\d+))?$" s)
+      (when (and m (or (plusp (length (aref regs 1)))
+                       (and (aref regs 2) (plusp (length (aref regs 2))))))
+        (let* ((int (aref regs 1)) (frac (or (aref regs 2) ""))
+               (mant (parse-integer (concatenate 'string "0" int frac)))
+               (exp (- (if (aref regs 3) (parse-integer (aref regs 3)) 0) (length frac))))
+          (* (if (string= (aref regs 0) "-") -1 1) mant (expt 10 exp)))))))
+
+(defun w3c-literal-value (lexical datatype)
+  "Numeric or boolean value of a literal, or :none."
+  (cond ((member datatype +w3c-numeric-types+ :test #'string=)
+         (or (w3c-parse-number lexical)
+             ;; Ariadne's own lexical form of a float, e.g. 1.0e10, 1.5d0
+             (let ((x (ignore-errors (let ((*read-eval* nil))
+                                       (read-from-string (substitute #\e #\d (string-downcase lexical)))))))
+               (if (realp x) (rational x) :none))))
+        ((string= datatype +xsd-boolean+)
+         (cond ((member lexical '("true" "1") :test #'string=) :true)
+               ((member lexical '("false" "0") :test #'string=) :false)
+               (t :none)))
+        (t :none)))
+
+(defun w3c-number-equal (actual-lex expected-lex)
+  "Compare by value; a float equals the decimal it is nearest to."
+  (let ((a (w3c-literal-value actual-lex +xsd-decimal+))
+        (e (w3c-literal-value expected-lex +xsd-decimal+)))
+    (and (rationalp a) (rationalp e)
+         (or (= a e)
+             (let ((af (ignore-errors (let ((*read-eval* nil))
+                                        (read-from-string (substitute #\e #\d (string-downcase actual-lex)))))))
+               (and (floatp af) (= af (coerce e (type-of af)))))))))
+
+(defun w3c-literal-equal (a e)
+  "A, E: (:literal lexical datatype lang)."
+  (destructuring-bind (al adt alang) (rest a)
+    (destructuring-bind (el edt elang) (rest e)
+      (and (string= adt edt)
+           (equal alang elang)
+           (or (string= al el)
+               (cond ((member edt +w3c-numeric-types+ :test #'string=) (w3c-number-equal al el))
+                     ((string= edt +xsd-boolean+)
+                      (let ((av (w3c-literal-value al edt)))
+                        (and (not (eq av :none)) (eq av (w3c-literal-value el edt)))))
+                     (t nil)))))))
+
+(defun w3c-term-equal (a e bmap)
+  "Compare actual term A with expected term E. BMAP: alist expected-bnode
+-> actual-bnode. Returns (values matched-p new-bmap)."
+  (cond ((and (null a) (null e)) (values t bmap))
+        ((or (null a) (null e)) (values nil bmap))
+        ((and (eq (first e) :bnode) (eq (first a) :bnode))
+         (let ((m (assoc (second e) bmap :test #'string=))
+               (r (rassoc (second a) bmap :test #'string=)))
+           (cond ((and m (string= (cdr m) (second a))) (values t bmap))
+                 ((or m r) (values nil bmap))
+                 (t (values t (acons (second e) (second a) bmap))))))
+        ((not (eq (first a) (first e))) (values nil bmap))
+        ((eq (first e) :iri) (values (string= (second a) (second e)) bmap))
+        ((eq (first e) :literal) (values (w3c-literal-equal a e) bmap))
+        (t (values nil bmap))))
+
+;;; --------------------------------------------------------------------
+;;; Expected results
+;;; --------------------------------------------------------------------
+
+(defun w3c-child-elements (el &optional local-name)
+  (let ((out nil))
+    (stp:do-children (c el)
+      (when (and (typep c 'stp:element)
+                 (or (null local-name) (string= (stp:local-name c) local-name)))
+        (push c out)))
+    (nreverse out)))
+
+(defun w3c-srx-term (el)
+  (let ((name (stp:local-name el)))
+    (cond ((string= name "uri") (list :iri (stp:string-value el)))
+          ((string= name "bnode") (list :bnode (concatenate 'string "_:" (stp:string-value el))))
+          ((string= name "literal")
+           (w3c-literal (stp:string-value el)
+                        (stp:attribute-value el "datatype")
+                        (stp:attribute-value el "lang" "http://www.w3.org/XML/1998/namespace")))
+          (t (list :invalid name)))))
+
 (defun parse-srx (path)
-  "Parse .srx into list of alists, or T/NIL for ASK."
-  (let ((xml (slurp path)) (results nil) (bindings nil) (var nil))
-    (dolist (line (cl-ppcre:split "\\n" xml))
-      (let ((s (string-trim '(#\Space #\Tab #\Return) line)))
-        (cond
-          ((search "<boolean>true</boolean>" s) (return-from parse-srx t))
-          ((search "<boolean>false</boolean>" s) (return-from parse-srx nil))
-          (t
-           (when (cl-ppcre:scan "<binding name=\"([^\"]+)\"" s)
-             (setf var (aref (nth-value 1 (cl-ppcre:scan-to-strings "<binding name=\"([^\"]+)\"" s)) 0)))
-           (cond
-             ((cl-ppcre:scan "<uri>([^<]+)</uri>" s)
-              (push (cons var (aref (nth-value 1 (cl-ppcre:scan-to-strings "<uri>([^<]+)</uri>" s)) 0)) bindings))
-             ((cl-ppcre:scan "<literal[^>]*>([^<]*)</literal>" s)
-              (push (cons var (aref (nth-value 1 (cl-ppcre:scan-to-strings "<literal[^>]*>([^<]*)</literal>" s)) 0)) bindings))
-             ((search "<unbound/>" s) (push (cons var nil) bindings)))
-           (when (search "</result>" s)
-             (push (nreverse bindings) results) (setf bindings nil))))))
-    (nreverse results)))
+  "Expected SPARQL XML results: (values :boolean value) or
+(values :solutions rows head-vars); a row is an alist (name . term)."
+  (let* ((root (stp:document-element (cxml:parse (slurp path) (stp:make-builder))))
+         (boolean (first (w3c-child-elements root "boolean"))))
+    (if boolean
+        (values :boolean (string= (string-trim " " (stp:string-value boolean)) "true"))
+        (let ((head (mapcar (lambda (v) (stp:attribute-value v "name"))
+                            (mapcan (lambda (h) (w3c-child-elements h "variable"))
+                                    (w3c-child-elements root "head"))))
+              (rows nil))
+          (dolist (results (w3c-child-elements root "results"))
+            (dolist (r (w3c-child-elements results "result"))
+              (push (mapcar (lambda (b)
+                              (cons (stp:attribute-value b "name")
+                                    (w3c-srx-term (first (w3c-child-elements b)))))
+                            (w3c-child-elements r "binding"))
+                    rows)))
+          (values :solutions (nreverse rows) head)))))
 
 (defun parse-srj (path)
-  "Parse .srj (JSON) into list of alists, or T/NIL for ASK."
+  "Expected SPARQL JSON results, same values as PARSE-SRX."
   (let ((json (com.inuoe.jzon:parse (slurp path))))
-    ;; ASK results
-    (let ((bool (gethash "boolean" json)))
-      (when (not (null bool)) (return-from parse-srj (if (eq bool t) t nil))))
-    ;; SELECT results
-    (let ((results-obj (gethash "results" json)))
-      (when results-obj
-        (let ((bindings (gethash "bindings" results-obj)))
-          (when bindings
-            (map 'list
-                 (lambda (row)
-                   (let ((alist nil))
-                     (maphash (lambda (k v)
-                                (push (cons k (gethash "value" v)) alist))
-                              row)
-                     (nreverse alist)))
-                 bindings)))))))
+    (multiple-value-bind (bool present) (gethash "boolean" json)
+      (if present
+          (values :boolean (eq bool t))
+          (values :solutions
+                  (map 'list
+                       (lambda (b)
+                         (let ((alist nil))
+                           (maphash (lambda (k v)
+                                      (let ((type (gethash "type" v)) (value (gethash "value" v)))
+                                        (push (cons k (cond ((equal type "uri") (list :iri value))
+                                                            ((equal type "bnode") (list :bnode (concatenate 'string "_:" value)))
+                                                            (t (w3c-literal value (gethash "datatype" v)
+                                                                            (gethash "xml:lang" v)))))
+                                              alist)))
+                                    b)
+                           alist))
+                       (gethash "bindings" (gethash "results" json)))
+                  (coerce (gethash "vars" (gethash "head" json)) 'list))))))
+
+(defparameter +rs+ "http://www.w3.org/2001/sw/DataAccess/tests/result-set#")
 
 (defun parse-expected-graph (path)
-  "Parse .ttl result into a graph and return triple count."
+  "Expected results in Turtle: a result set encoded in RDF (values
+:solutions rows head) or :boolean, else a graph (values :graph graph)."
   (let ((g (make-graph)))
     (import-turtle g (slurp path))
-    g))
+    (let ((rs (triple-subject (or (first (get-triples g :predicate "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
+                                                        :object (concatenate 'string +rs+ "ResultSet")))
+                                  (return-from parse-expected-graph (values :graph g))))))
+      (flet ((obj (s p) (triple-object (first (get-triples g :subject s :predicate (concatenate 'string +rs+ p))))))
+        (let ((bool (get-triples g :subject rs :predicate (concatenate 'string +rs+ "boolean"))))
+          (if bool
+              (values :boolean (eq (lit-val (triple-object (first bool))) t))
+              (values :solutions
+                      (mapcar (lambda (sol)
+                                (mapcar (lambda (b)
+                                          (cons (lit-val (obj b "variable"))
+                                                (w3c-term-of-value (obj b "value") :nil-is :false)))
+                                        (mapcar #'triple-object
+                                                (get-triples g :subject (triple-object sol)
+                                                               :predicate (concatenate 'string +rs+ "binding")))))
+                              (get-triples g :subject rs :predicate (concatenate 'string +rs+ "solution")))
+                      (mapcar (lambda (tr) (lit-val (triple-object tr)))
+                              (get-triples g :subject rs :predicate (concatenate 'string +rs+ "resultVariable"))))))))))
 
 (defun parse-expected (dir rf)
   "Parse expected result file in any supported format."
   (let ((path (merge-pathnames rf dir))
         (rf-str (lit-val rf)))
     (cond
-      ((cl-ppcre:scan "\\.srx$" rf-str) (values (parse-srx path) :srx))
-      ((cl-ppcre:scan "\\.srj$" rf-str) (values (parse-srj path) :srj))
-      ((cl-ppcre:scan "\\.ttl$" rf-str) (values (parse-expected-graph path) :ttl))
-      (t (values nil :unknown)))))
+      ((cl-ppcre:scan "\\.srx$" rf-str) (parse-srx path))
+      ((cl-ppcre:scan "\\.srj$" rf-str) (parse-srj path))
+      ((cl-ppcre:scan "\\.ttl$" rf-str) (parse-expected-graph path))
+      (t :unknown))))
+
+;;; --------------------------------------------------------------------
+;;; Comparison
+;;; --------------------------------------------------------------------
+
+(defun w3c-row-match (actual expected names bmap)
+  "Match ACTUAL row against EXPECTED row on NAMES. Returns (values ok bmap)."
+  (dolist (n names (values t bmap))
+    (multiple-value-bind (ok new)
+        (w3c-term-equal (cdr (assoc n actual :test #'string-equal))
+                        (cdr (assoc n expected :test #'string-equal))
+                        bmap)
+      (unless ok (return (values nil bmap)))
+      (setf bmap new))))
+
+(defun w3c-match-rows (actual expected names)
+  "Is there a one-to-one matching of ACTUAL and EXPECTED rows under one
+consistent blank-node mapping? Backtracking search, bounded."
+  (let ((budget 200000))
+    (labels ((rec (as es bmap)
+               (when (minusp (decf budget)) (return-from w3c-match-rows :too-hard))
+               (if (null as)
+                   (null es)
+                   (loop for e in es
+                         thereis (multiple-value-bind (ok new) (w3c-row-match (first as) e names bmap)
+                                   (and ok (rec (rest as) (remove e es :count 1 :test #'eq) new)))))))
+      (and (= (length actual) (length expected))
+           (rec actual expected nil)))))
+
+(defun w3c-graph-isomorphic-p (actual expected)
+  "ACTUAL, EXPECTED: lists of (s p o) term triples."
+  (let ((budget 200000))
+    (labels ((triple-match (a e bmap)
+               (let ((ok t))
+                 (loop for x in a for y in e while ok
+                       do (multiple-value-setq (ok bmap) (w3c-term-equal x y bmap)))
+                 (values ok bmap)))
+             (rec (as es bmap)
+               (when (minusp (decf budget)) (return-from w3c-graph-isomorphic-p :too-hard))
+               (if (null as)
+                   (null es)
+                   (loop for e in es
+                         thereis (multiple-value-bind (ok new) (triple-match (first as) e bmap)
+                                   (and ok (rec (rest as) (remove e es :count 1 :test #'eq) new)))))))
+      (let ((actual (remove-duplicates actual :test #'equal))
+            (expected (remove-duplicates expected :test #'equal)))
+        (and (= (length actual) (length expected))
+             (rec actual expected nil))))))
+
+(defun w3c-graph-terms (g)
+  (mapcar (lambda (tr) (list (w3c-term-of-value (triple-subject tr))
+                             (w3c-term-of-value (triple-predicate tr))
+                             (w3c-term-of-value (triple-object tr) :nil-is :false)))
+          (get-triples g)))
+
+(defun w3c-internal-var-p (v)
+  "Variables Ariadne introduces itself (blank nodes in patterns, HAVING
+aggregates, collections), which SELECT * must not return."
+  (let ((n (symbol-name v))) (and (> (length n) 1) (char= (char n 1) #\_))))
+
+(defun w3c-actual-select (g query named)
+  "(values rows names explicit-projection-p) for a SELECT query."
+  (multiple-value-bind (mus form vars) (sparql-solutions g query named)
+    (declare (ignore form))
+    (let* ((star (or (eq vars '*) (equal vars '("*"))))
+           (vs (if star
+                   (remove-if #'w3c-internal-var-p
+                              (remove-duplicates (loop for mu in mus append (mapcar #'car mu))))
+                   (mapcar (lambda (v) (if (consp v) (second v) v)) vars))))
+      (values (mapcar (lambda (mu)
+                        (mapcar (lambda (v)
+                                  (cons (string-left-trim "?" (symbol-name v))
+                                        (w3c-term-of-value (cdr (assoc v mu)))))
+                                vs))
+                      mus)
+              (mapcar (lambda (v) (string-left-trim "?" (symbol-name v))) vs)
+              (not star)))))
+
+(defun w3c-load-graph (g file dir)
+  (let ((path (merge-pathnames file dir)))
+    (when (probe-file path)
+      (if (cl-ppcre:scan "\\.rdf$" file)
+          (import-rdf-xml g (slurp path) :base-uri file)
+          (import-turtle g (slurp path) :base-uri file)))))
 
 (defun run-one-eval-test (dir qf df rf &optional graph-data-files)
-  "Run one evaluation test with 5s timeout. Returns :pass, :fail, or :skip."
-  (multiple-value-bind (expected fmt) (parse-expected dir rf)
-    (when (eq fmt :unknown) (return-from run-one-eval-test :skip))
-    (handler-case
-        (#+sbcl sb-ext:with-timeout #+sbcl 5
-         #-sbcl progn
+  "Run one evaluation test with a 5 s timeout. Returns :pass, :skip, or
+(values :fail reason)."
+  (handler-case
+      (#+sbcl sb-ext:with-timeout #+sbcl 5
+       #-sbcl progn
+        (multiple-value-bind (kind expected head) (parse-expected dir rf)
+          (when (eq kind :unknown) (return-from run-one-eval-test :skip))
           (let ((g (make-graph))
-                (named nil))
-            (when df
-              (let ((path (merge-pathnames df dir)))
-                (when (probe-file path)
-                  (if (cl-ppcre:scan "\\.rdf$" df)
-                      (import-rdf-xml g (slurp path) :base-uri df)
-                      (import-turtle g (slurp path) :base-uri df)))))
+                (named nil)
+                (query (slurp (merge-pathnames qf dir))))
+            (when df (w3c-load-graph g df dir))
             (dolist (gf graph-data-files)
-              (let ((ng (make-graph))
-                    (gpath (merge-pathnames gf dir)))
-                (when (probe-file gpath)
-                  (if (cl-ppcre:scan "\\.rdf$" gf)
-                      (import-rdf-xml ng (slurp gpath) :base-uri gf)
-                      (import-turtle ng (slurp gpath) :base-uri gf)))
+              (let ((ng (make-graph)))
+                (w3c-load-graph ng gf dir)
                 (push (cons gf ng) named)))
-            (let ((actual (sparql-via-algebra g (slurp (merge-pathnames qf dir)) named)))
-              (cond
-                ;; ASK result
-                ((member expected '(t nil))
-                 (if (eq (not (not actual)) expected) :pass :fail))
-                ;; CONSTRUCT/graph result — compare triple counts or result set solutions
-                ((eq fmt :ttl)
-                 (let ((rs-solutions (get-triples expected
-                                      :predicate "http://www.w3.org/2001/sw/DataAccess/tests/result-set#solution")))
-                   (if rs-solutions
-                       ;; Result set encoded as RDF — count solutions
-                       (if (= (length actual) (length rs-solutions)) :pass :fail)
-                       ;; CONSTRUCT result — compare triple counts
-                       (if (and (listp actual)
-                                (= (length actual) (graph-count expected)))
-                           :pass :fail))))
-                ;; SELECT result — compare row counts
-                (t (if (= (length actual) (length expected)) :pass :fail))))))
-      (error () :fail)
-      #+sbcl (sb-ext:timeout () :fail))))
+            (ecase kind
+              (:boolean
+               (let ((actual (not (null (sparql-via-algebra g query named)))))
+                 (if (eq actual expected) :pass
+                     (values :fail (format nil "ASK returned ~A" actual)))))
+              (:graph
+               (let* ((actual (mapcar (lambda (tr) (list (w3c-term-of-value (first tr))
+                                                         (w3c-term-of-value (second tr))
+                                                         (w3c-term-of-value (third tr) :nil-is :false)))
+                                      (sparql-via-algebra g query named)))
+                      (r (w3c-graph-isomorphic-p actual (w3c-graph-terms expected))))
+                 (case r
+                   ((t) :pass)
+                   (:too-hard (values :fail "graph comparison exceeded its search budget"))
+                   (t (values :fail (format nil "graph not isomorphic: ~D triples, expected ~D"
+                                            (length actual) (graph-count expected)))))))
+              (:solutions
+               (multiple-value-bind (rows names explicit) (w3c-actual-select g query named)
+                 (let* ((all (remove-duplicates
+                              (append names head (loop for r in expected append (mapcar #'car r)))
+                              :test #'string-equal))
+                        (r (w3c-match-rows rows expected all)))
+                   (cond
+                     ((and explicit head
+                           (set-exclusive-or names head :test #'string-equal))
+                      (values :fail (format nil "projected ~S, expected ~S" names head)))
+                     ((eq r t) :pass)
+                     ((eq r :too-hard) (values :fail "result comparison exceeded its search budget"))
+                     ((/= (length rows) (length expected))
+                      (values :fail (format nil "~D solutions, expected ~D" (length rows) (length expected))))
+                     (t
+                      (let ((missing (find-if-not (lambda (e) (some (lambda (a) (w3c-row-match a e all nil)) rows))
+                                                  expected)))
+                        (values :fail (format nil "same count, different solutions; e.g. no match for ~S"
+                                              missing))))))))))))
+    (error (e) (values :fail (format nil "error: ~A" (type-of e))))
+    #+sbcl (sb-ext:timeout () (values :fail "timeout"))))
+
+;;; --------------------------------------------------------------------
+;;; Manifest
+;;; --------------------------------------------------------------------
+
+(defparameter +mf+ "http://www.w3.org/2001/sw/DataAccess/tests/test-manifest#")
+(defparameter +qt+ "http://www.w3.org/2001/sw/DataAccess/tests/test-query#")
+
+(defun w3c-report-failure (name reason)
+  (format t "  FAIL  ~A~@[~%        ~A~]~%" name (when *w3c-verbose* reason)))
 
 (defun run-category (cat)
+  "Run one category. Returns (values pass fail skip)."
   (let* ((dir (merge-pathnames (format nil "~A/" cat) *sbase*))
          (mf (merge-pathnames "manifest.ttl" dir))
          (pass 0) (fail 0) (skip 0))
     (unless (probe-file mf) (return-from run-category (values 0 0 0)))
     (let ((mg (make-graph)))
       (handler-case (import-turtle mg (slurp mf)) (error () (return-from run-category (values 0 0 1))))
-      (dolist (tr (get-triples mg :predicate "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"))
-        (let ((subj (triple-subject tr))
-              (typ (triple-object tr)))
-          (unless (search "Manifest" typ)
-          (handler-case
-              (let ((name (or (lit-val (triple-object (first (get-triples mg :subject subj
-                                :predicate "http://www.w3.org/2001/sw/DataAccess/tests/test-manifest#name"))))
-                              (subseq subj (1+ (or (position #\# subj :from-end t) -1))))))
-                (cond
-                  ((equal typ "http://www.w3.org/2001/sw/DataAccess/tests/test-manifest#QueryEvaluationTest")
-                   (let* ((act-tr (first (get-triples mg :subject subj
-                                 :predicate "http://www.w3.org/2001/sw/DataAccess/tests/test-manifest#action")))
-                          (act (when act-tr (triple-object act-tr)))
-                          (qf-tr (when act (first (get-triples mg :subject act
-                                 :predicate "http://www.w3.org/2001/sw/DataAccess/tests/test-query#query"))))
-                          (qf (when qf-tr (triple-object qf-tr)))
-                          (df-tr (when act (first (get-triples mg :subject act
-                                 :predicate "http://www.w3.org/2001/sw/DataAccess/tests/test-query#data"))))
-                          (df (when df-tr (triple-object df-tr)))
-                          (gfs (when act (mapcar #'triple-object
-                                                 (get-triples mg :subject act
-                                                   :predicate "http://www.w3.org/2001/sw/DataAccess/tests/test-query#graphData"))))
-                          (rf-tr (first (get-triples mg :subject subj
-                                :predicate "http://www.w3.org/2001/sw/DataAccess/tests/test-manifest#result")))
-                          (rf (when rf-tr (triple-object rf-tr))))
-                     (cond
-                       ((not (and qf rf)) (incf skip))
-                       (t (let ((r (run-one-eval-test dir qf df rf gfs)))
-                            (case r
-                              (:pass (incf pass))
-                              (:skip (incf skip))
-                              (t (incf fail) (format t "  FAIL  ~A~%" name))))))))
-                  ((equal typ "http://www.w3.org/2001/sw/DataAccess/tests/test-manifest#PositiveSyntaxTest11")
-                   (let ((qf (triple-object (first (get-triples mg :subject subj
-                               :predicate "http://www.w3.org/2001/sw/DataAccess/tests/test-manifest#action")))))
-                     (when qf
-                       (handler-case
-                           (sb-ext:with-timeout 5
-                             (parse-sparql (slurp (merge-pathnames qf dir))) (incf pass))
-                         (error () (incf fail) (format t "  FAIL  ~A~%" name))
-                         (sb-ext:timeout () (incf fail) (format t "  FAIL  ~A (timeout)~%" name))))))
-                  ((equal typ "http://www.w3.org/2001/sw/DataAccess/tests/test-manifest#NegativeSyntaxTest11")
-                   (let ((qf (triple-object (first (get-triples mg :subject subj
-                               :predicate "http://www.w3.org/2001/sw/DataAccess/tests/test-manifest#action")))))
-                     (when qf
-                       (handler-case
-                           (sb-ext:with-timeout 5
-                             (parse-sparql (slurp (merge-pathnames qf dir)))
-                             (incf fail) (format t "  FAIL  ~A (should reject)~%" name))
-                         (error () (incf pass))
-                         (sb-ext:timeout () (incf fail) (format t "  FAIL  ~A (timeout)~%" name))))))
-                  (t nil)))
-            (error () (incf skip)))))))
+      (flet ((obj (s p) (let ((tr (first (get-triples mg :subject s :predicate p)))) (when tr (triple-object tr)))))
+        (dolist (tr (get-triples mg :predicate "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"))
+          (let* ((subj (triple-subject tr))
+                 (typ (triple-object tr))
+                 (name (or (lit-val (obj subj (concatenate 'string +mf+ "name")))
+                           (subseq subj (1+ (or (position #\# subj :from-end t) -1))))))
+            (cond
+              ((search "Manifest" typ) nil)
+              ((equal typ (concatenate 'string +mf+ "QueryEvaluationTest"))
+               (let* ((act (obj subj (concatenate 'string +mf+ "action")))
+                      (qf (when act (obj act (concatenate 'string +qt+ "query"))))
+                      (df (when act (obj act (concatenate 'string +qt+ "data"))))
+                      (gfs (when act (mapcar #'triple-object
+                                             (get-triples mg :subject act :predicate (concatenate 'string +qt+ "graphData")))))
+                      (rf (obj subj (concatenate 'string +mf+ "result"))))
+                 (if (not (and qf rf))
+                     (progn (incf skip) (format t "  SKIP  ~A (no query or result)~%" name))
+                     (multiple-value-bind (r reason) (run-one-eval-test dir qf df rf gfs)
+                       (case r
+                         (:pass (incf pass))
+                         (:skip (incf skip) (format t "  SKIP  ~A (result format)~%" name))
+                         (t (incf fail) (w3c-report-failure name reason)))))))
+              ((equal typ (concatenate 'string +mf+ "PositiveSyntaxTest11"))
+               (let ((qf (obj subj (concatenate 'string +mf+ "action"))))
+                 (when qf
+                   (handler-case
+                       (#+sbcl sb-ext:with-timeout #+sbcl 5 #-sbcl progn
+                        (parse-sparql (slurp (merge-pathnames qf dir))) (incf pass))
+                     (error () (incf fail) (w3c-report-failure name "rejected a valid query"))
+                     #+sbcl (sb-ext:timeout () (incf fail) (w3c-report-failure name "timeout"))))))
+              ((equal typ (concatenate 'string +mf+ "NegativeSyntaxTest11"))
+               (let ((qf (obj subj (concatenate 'string +mf+ "action"))))
+                 (when qf
+                   (handler-case
+                       (#+sbcl sb-ext:with-timeout #+sbcl 5 #-sbcl progn
+                        (progn (parse-sparql (slurp (merge-pathnames qf dir)))
+                               (incf fail) (w3c-report-failure name "accepted an invalid query")))
+                     (error () (incf pass))
+                     #+sbcl (sb-ext:timeout () (incf fail) (w3c-report-failure name "timeout"))))))
+              (t nil))))))
     (values pass fail skip)))
 
 ;; Run all categories when loaded directly
-(when (member "--run-all" sb-ext:*posix-argv* :test #'equal)
-  (let ((tp 0) (tf 0) (te 0))
-    (dolist (cat '("bind" "bindings" "cast" "construct" "exists"
-                   "functions" "grouping" "negation" "project-expression"
-                   "property-path" "subquery" "syntax-query" "aggregates"))
+(when (member "--run-all" (uiop:raw-command-line-arguments) :test #'equal)
+  (let ((tp 0) (tf 0) (ts 0))
+    (dolist (cat *w3c-categories*)
       (format t "~%=== ~A ===~%" cat)
       (handler-case
-          (multiple-value-bind (p f e) (run-category cat)
-            (format t "  ~A pass, ~A fail, ~A errors~%" p f e)
-            (incf tp p) (incf tf f) (incf te e))
+          (multiple-value-bind (p f s) (run-category cat)
+            (format t "  ~A pass, ~A fail, ~A skip~%" p f s)
+            (incf tp p) (incf tf f) (incf ts s))
         (serious-condition (e) (format t "  CRASHED: ~A~%" (type-of e)))))
-    (format t "~%=== TOTAL: ~A/~A pass ===~%" tp (+ tp tf te))))
+    (format t "~%=== TOTAL: ~A/~A pass (~A skipped) ===~%" tp (+ tp tf) ts)))

@@ -1200,9 +1200,12 @@ is applied at the end of the group, as without pushdown."
 ;;; New entry point: sparql-via-algebra
 ;;; ============================================================
 
-(defun sparql-via-algebra (graph query-string &optional named-graphs)
-  "Execute a SPARQL query using the algebra evaluator.
-   NAMED-GRAPHS is an alist of (name . graph) pairs."
+(defun sparql-solutions (graph query-string &optional named-graphs)
+  "Parse and evaluate QUERY-STRING. Returns (values solutions form vars
+algebra), where SOLUTIONS are the solution mappings (alists from variable
+to value) before projection to rows; FORM is :select, :ask, :construct or
+:describe (DESCRIBE is not evaluated: SOLUTIONS is NIL and ALGEBRA is the
+parsed query). VARS is the projection, the CONSTRUCT template, or * ."
   (let* ((*package* (find-package :ariadne))
          (parsed (parse-sparql query-string))
          ;; Handle FROM clause: merge specified named graphs into default graph
@@ -1219,10 +1222,19 @@ is applied at the end of the group, as without pushdown."
                            graph))
          (ds (make-dataset active-graph named-graphs)))
     (multiple-value-bind (algebra form vars) (translate-query parsed)
+      (if (eq form :describe)
+          (values nil form vars algebra)
+          (values (eval-algebra algebra active-graph ds) form vars algebra)))))
+
+(defun sparql-via-algebra (graph query-string &optional named-graphs)
+  "Execute a SPARQL query using the algebra evaluator.
+   NAMED-GRAPHS is an alist of (name . graph) pairs."
+  (let ((*package* (find-package :ariadne)))
+    (multiple-value-bind (results form vars algebra)
+        (sparql-solutions graph query-string named-graphs)
       (case form
         (:describe (execute-describe graph algebra))
         (t
-         (let ((results (eval-algebra algebra active-graph ds)))
            (case form
              (:ask (not (null results)))
              (:select
@@ -1258,5 +1270,5 @@ is applied at the end of the group, as without pushdown."
                              (p (resolve-term (second tp)))
                              (o (resolve-term (third tp))))
                          (when (and s p o (not (variable-p s)) (not (variable-p p)) (not (variable-p o)))
-                           (push (list s p o) triples)))))))))))))))))
+                           (push (list s p o) triples))))))))))))))))
 
