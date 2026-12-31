@@ -306,8 +306,17 @@ starts from 2026-12-29; changes before that are only in the git history
   constraint components in such a shape are still ignored. Like a
   top-level shape, a deactivated member shape is skipped: every value
   conforms to it (SHACL 2.1.6), so a `sh:not` of a deactivated shape now
-  gives a result for each value. A deactivated `sh:property` shape inside
-  a member is skipped as well.
+  gives a result for each value. A deactivated `sh:xone` member counts as
+  a match for every value, so a value that also conforms to another
+  member now gives a result, and a value that conforms to no other member
+  no longer does. Every value conforms to a deactivated
+  `sh:qualifiedValueShape`, so every value counts toward
+  `sh:qualifiedMinCount` and `sh:qualifiedMaxCount`, and
+  `sh:qualifiedMaxCount` can now fail. Under
+  `sh:qualifiedValueShapesDisjoint`, every value conforms to a deactivated
+  sibling shape, so no value counts and a `sh:qualifiedMinCount` above 0
+  fails. A deactivated `sh:property` shape inside a member is skipped as
+  well.
 
 ### Fixed
 

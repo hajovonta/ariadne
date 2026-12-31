@@ -970,6 +970,46 @@ ex:a ex:p ex:v , ex:w .")))
     (is (= 2 (length results)))
     (is (= 2 (length (results-with-component results "Not"))))))
 
+(test shacl-xone-deactivated-member
+  "Every value conforms to a deactivated sh:xone member (SHACL 2.1.6), so a
+value that also conforms to another member gives a result (N = 2) and a
+value that conforms to no other member gives none (N = 1)"
+  (let ((results (shacl-results-of "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ;
+  sh:property [ sh:path ex:p ;
+    sh:xone ( [ sh:class ex:C ; sh:deactivated true ] [ sh:nodeKind sh:IRI ] ) ] .
+ex:a ex:p ex:v , \"x\" .")))
+    (is (= 1 (length results)))
+    (is (= 1 (length (results-with-component results "Xone"))))
+    (is (equal (ex "v") (getf (first results) :value)))))
+
+(test shacl-qualified-max-count-deactivated-shape
+  "Every value conforms to a deactivated sh:qualifiedValueShape (SHACL
+2.1.6), so every value counts toward sh:qualifiedMaxCount"
+  (let ((results (shacl-results-of "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ;
+  sh:property [ sh:path ex:p ; sh:qualifiedMaxCount 1 ;
+    sh:qualifiedValueShape [ sh:class ex:C ; sh:deactivated true ] ] .
+ex:a ex:p ex:v , ex:w .")))
+    (is (= 1 (length results)))
+    (is (= 1 (length (results-with-component results "QualifiedMaxCount"))))))
+
+(test shacl-qualified-disjoint-deactivated-sibling
+  "Under sh:qualifiedValueShapesDisjoint, every value conforms to a
+deactivated sibling shape (SHACL 2.1.6, 4.7.3), so no value counts toward
+sh:qualifiedMinCount"
+  (let ((results (shacl-results-of "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ;
+  sh:property ex:PS1 , ex:PS2 .
+ex:PS1 sh:path ex:p ; sh:qualifiedMinCount 1 ; sh:qualifiedValueShapesDisjoint true ;
+  sh:qualifiedValueShape [ sh:nodeKind sh:IRI ] .
+ex:PS2 sh:path ex:p ; sh:qualifiedMaxCount 5 ; sh:qualifiedValueShapesDisjoint true ;
+  sh:qualifiedValueShape [ sh:class ex:C ; sh:deactivated true ] .
+ex:a ex:p ex:v .")))
+    (is (= 1 (length results)))
+    (is (= 1 (length (results-with-component results "QualifiedMinCount"))))
+    (is (equal (ex "PS1") (getf (first results) :source-shape)))))
+
 ;;; ==========================================================================
 ;;; sh:datatype and sh:pattern on values added as bare Lisp values
 ;;; ==========================================================================
