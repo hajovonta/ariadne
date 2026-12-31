@@ -764,3 +764,95 @@ failure: about 2^-199)"
     (let ((n (length (sev-query g "ex:p ex:item ?i . FILTER EXISTS { ex:p ex:item ex:i0 FILTER(RAND() < 0.5) }"
                                 :select "?i"))))
       (is (< 0 n 200) "~D of 200 rows passed" n))))
+
+;;; ==========================================================================
+;;; ORDER BY: several conditions, ASC / DESC, expressions, term kinds
+;;; (it used to sort on the first token after ORDER BY only, and compared
+;;; keys as printed strings)
+;;; ==========================================================================
+
+(defun sev-order-graph ()
+  (let ((g (make-graph :name "sev-order")))
+    (import-turtle g "@prefix ex: <http://example.org/> .
+ex:r1 ex:a 1 ; ex:b \"x\" ; ex:s \"ccc\" .
+ex:r2 ex:a 2 ; ex:b \"y\" ; ex:s \"a\" .
+ex:r3 ex:a 1 ; ex:b \"z\" ; ex:s \"bb\" .
+ex:r4 ex:a 10 ; ex:b \"w\" ; ex:s \"dddd\" .")
+    g))
+
+(defun sev-ordered (g where order &key (select "?r") (fn #'sparql-via-algebra) (after ""))
+  "Rows of SELECT SELECT WHERE { WHERE } ORDER BY ORDER, in result order, with local names."
+  (mapcar (lambda (row) (mapcar #'sev-local row))
+          (funcall fn g (format nil "PREFIX ex: <~A> SELECT ~A WHERE { ~A } ORDER BY ~A ~A"
+                                *sev-ns* select where order after))))
+
+(test order-by-numbers-not-as-strings
+  "Numeric keys sort by value (2 before 10), in both directions"
+  (let ((g (sev-order-graph)))
+    (is (equal '(("r2") ("r4"))
+               (sev-ordered g "?r ex:a ?a FILTER(?a > 1)" "?a")))
+    (is (equal '(("r4") ("r2"))
+               (sev-ordered g "?r ex:a ?a FILTER(?a > 1)" "DESC(?a)")))))
+
+(test order-by-several-conditions
+  "Later conditions break ties of earlier ones, each with its own direction"
+  (let ((g (sev-order-graph)))
+    (is (equal '(("r3") ("r1") ("r2") ("r4"))
+               (sev-ordered g "?r ex:a ?a ; ex:b ?b" "?a DESC(?b)")))
+    (is (equal '(("r1") ("r3") ("r2") ("r4"))
+               (sev-ordered g "?r ex:a ?a ; ex:b ?b" "ASC(?a) ?b")))
+    (is (equal '(("r4") ("r2") ("r1") ("r3"))
+               (sev-ordered g "?r ex:a ?a ; ex:b ?b" "DESC(?a) ASC(?b)")))))
+
+(test order-by-expression
+  "A condition can be a function call or a bracketted expression"
+  (let ((g (sev-order-graph)))
+    (is (equal '(("r2") ("r3") ("r1") ("r4"))
+               (sev-ordered g "?r ex:s ?s" "STRLEN(?s)")))
+    (is (equal '(("r4") ("r1") ("r3") ("r2"))
+               (sev-ordered g "?r ex:s ?s" "(-STRLEN(?s))")))
+    (is (equal '(("r4") ("r1") ("r3") ("r2"))
+               (sev-ordered g "?r ex:s ?s" "DESC(STRLEN(?s))")))))
+
+(test order-by-then-limit-offset
+  "LIMIT and OFFSET after several conditions apply to the sorted sequence"
+  (let ((g (sev-order-graph)))
+    (is (equal '(("r1") ("r2"))
+               (sev-ordered g "?r ex:a ?a ; ex:b ?b" "?a DESC(?b)" :after "LIMIT 2 OFFSET 1")))))
+
+(test order-by-term-kinds
+  "Unbound sorts first, then blank nodes, IRIs, literals (15.1)"
+  (let ((g (make-graph :name "sev-order-kinds")))
+    (import-turtle g "@prefix ex: <http://example.org/> .
+ex:k1 ex:v \"lit\" . ex:k2 ex:v ex:iri . ex:k3 ex:v _:b . ex:k4 ex:w 1 .")
+    (let ((rows (sev-ordered g "?k ?p ?any OPTIONAL { ?k ex:v ?v }" "?v" :select "?k")))
+      (is (equal '(("k4") ("k3") ("k2") ("k1")) rows)))
+    (let ((rows (sev-ordered g "?k ?p ?any OPTIONAL { ?k ex:v ?v }" "DESC(?v)" :select "?k")))
+      (is (equal '(("k1") ("k2") ("k3") ("k4")) rows)))))
+
+(test order-by-through-sparql
+  "ariadne:sparql gives the same order (single variable and several conditions)"
+  (let ((g (sev-order-graph)))
+    (is (equal '(("r1") ("r3") ("r2") ("r4"))
+               (sev-ordered g "?r ex:a ?a ; ex:b ?b" "?a ?b" :fn #'sparql)))
+    (is (equal '(("r4") ("r2") ("r3") ("r1"))
+               (sev-ordered g "?r ex:a ?a ; ex:b ?b" "DESC(?a) DESC(?b)" :fn #'sparql)))))
+
+(test order-by-invalid-condition
+  "ORDER BY without a valid condition is a syntax error"
+  (signals error (sparql-via-algebra (sev-order-graph) "SELECT ?r WHERE { ?r ?p ?o } ORDER BY"))
+  (signals error (sparql-via-algebra (sev-order-graph) "SELECT ?r WHERE { ?r ?p ?o } ORDER BY LIMIT 1")))
+
+(test sparql-minus-operator
+  "Binary and unary minus parse with or without spaces (a '-' not
+followed by a digit used to be a syntax error, and 3-1 gave no value)"
+  (dolist (case '(("3 - 1" 2) ("3-1" 2) ("3 -1" 2) ("10 - 2 - 3" 5) ("- 1" -1) ("-(1 + 2)" -3)
+                  ("-STRLEN(\"ab\")" -2) ("2 * -3" -6) ("+5" 5) ("-1" -1)))
+    (let ((v (sev-value (first case))))
+      (is (eql (second case) (ariadne::lit-val v))
+          "~A gave ~S, expected ~A" (first case) v (second case))))
+  (let ((g (make-graph :name "sev-minus")))
+    (is (= 1 (ariadne::lit-val (sev-value "?x-1" "BIND(2 AS ?x)" g))) "?x-1 is ?x - 1")
+    (is (= -2 (ariadne::lit-val (sev-value "-?x" "BIND(2 AS ?x)" g))))
+    (is (equal '((1)) (mapcar (lambda (r) (mapcar #'ariadne::lit-val r))
+                              (sev-query g "BIND(2 AS ?x) FILTER(-?x < 0) BIND(1 AS ?v)" :select "?v"))))))

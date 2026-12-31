@@ -509,27 +509,31 @@ later pattern can still bind it. EXISTS in expr is evaluated per μ."
         seq)))
 
 (defun eval-order-node (omega conditions)
-  "OrderBy(Ω, conditions)"
-  (stable-sort (copy-list omega)
-               (lambda (a b)
-                 (dolist (c conditions nil)
-                   (let ((va (eval-order-key c a))
-                         (vb (eval-order-key c b)))
-                     (cond ((sparql-less-than-p va vb) (return t))
-                           ((sparql-less-than-p vb va) (return nil))))))))
+  "OrderBy(Ω, conditions) (15.1). A condition is a variable, an
+expression, or (ASC e) / (DESC e). Keys are compared as RDF terms
+(SPARQL-TERM<: unbound first, then blank nodes, IRIs, literals); a key
+whose expression raises an error counts as unbound. Ties keep their
+order (stable sort)."
+  (let ((conds (mapcar (lambda (c)
+                         (if (and (consp c) (symbolp (car c))
+                                  (member (symbol-name (car c)) '("ASC" "DESC") :test #'string-equal))
+                             (cons (if (sym-name-equal (car c) "DESC") :desc :asc) (second c))
+                             (cons :asc c)))
+                       conditions)))
+    (stable-sort (copy-list omega)
+                 (lambda (a b)
+                   (dolist (c conds nil)
+                     (let ((va (eval-order-key (cdr c) a))
+                           (vb (eval-order-key (cdr c) b)))
+                       (when (eq (car c) :desc) (rotatef va vb))
+                       (cond ((sparql-term< va vb) (return t))
+                             ((sparql-term< vb va) (return nil)))))))))
 
 (defun eval-order-key (cond mu)
   (if (variable-p cond)
-      (lit-val (lookup-binding cond mu))
-      (handler-case (safe-eval (subst-vars cond mu)) (error () nil))))
-
-(defun sparql-less-than-p (a b)
-  (cond
-    ((and (numberp a) (numberp b)) (< a b))
-    ((and (stringp a) (stringp b)) (string< a b))
-    ((and a b) (string< (princ-to-string a) (princ-to-string b)))
-    ((and (null a) b) t)
-    (t nil)))
+      (lookup-binding cond mu)
+      (handler-case (let ((*sparql-semantics* t)) (safe-eval (subst-vars cond mu)))
+        (error () nil))))
 
 (defun eval-table-node (node)
   "Inline data — VALUES."

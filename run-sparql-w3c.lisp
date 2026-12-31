@@ -19,8 +19,13 @@
 ;;;; "01"^^xsd:integer and "1"^^xsd:integer can't be told apart). A value
 ;;;; held as a single or double float equals a decimal when it is the float
 ;;;; nearest to it.
-;;;; Not checked: the order of solutions for ORDER BY queries. Variable
-;;;; names are compared case-insensitively, because Ariadne upcases them.
+;;;; ORDER BY: the sequence of the sort keys must match the expected
+;;;; results row by row (rows that tie on the keys may come in any order).
+;;;; Only keys that are projected variables can be checked; a query whose
+;;;; keys are all expressions or unprojected variables is not checked for
+;;;; order. A result set in Turtle without rs:index has no order either.
+;;;; Variable names are compared case-insensitively, because Ariadne
+;;;; upcases them.
 ;;;; Positive and negative syntax tests check that the query parses or is
 ;;;; rejected.
 
@@ -218,6 +223,25 @@
 
 (defparameter +rs+ "http://www.w3.org/2001/sw/DataAccess/tests/result-set#")
 
+(defvar *w3c-expected-ordered* t
+  "Set by the expected-result parsers: is the expected sequence ordered?")
+
+(defvar *w3c-order-checked* 0
+  "How many passing results were also checked for ORDER BY order.")
+
+(defun w3c-indexed-solutions (g rs)
+  "rs:solution triples of RS, by rs:index when every solution has one."
+  (let* ((sols (get-triples g :subject rs :predicate (concatenate 'string +rs+ "solution")))
+         (idx (mapcar (lambda (tr)
+                        (let ((i (first (get-triples g :subject (triple-object tr)
+                                                       :predicate (concatenate 'string +rs+ "index")))))
+                          (and i (lit-val (triple-object i)))))
+                      sols)))
+    (if (and sols (every #'integerp idx))
+        (progn (setf *w3c-expected-ordered* t)
+               (mapcar #'cdr (sort (mapcar #'cons idx sols) #'< :key #'car)))
+        (progn (setf *w3c-expected-ordered* nil) sols))))
+
 (defun parse-expected-graph (path)
   "Expected results in Turtle: a result set encoded in RDF (values
 :solutions rows head) or :boolean, else a graph (values :graph graph)."
@@ -238,7 +262,7 @@
                                         (mapcar #'triple-object
                                                 (get-triples g :subject (triple-object sol)
                                                                :predicate (concatenate 'string +rs+ "binding")))))
-                              (get-triples g :subject rs :predicate (concatenate 'string +rs+ "solution")))
+                              (w3c-indexed-solutions g rs))
                       (mapcar (lambda (tr) (lit-val (triple-object tr)))
                               (get-triples g :subject rs :predicate (concatenate 'string +rs+ "resultVariable"))))))))))
 
@@ -311,6 +335,32 @@ consistent blank-node mapping? Backtracking search, bounded."
 aggregates, collections), which SELECT * must not return."
   (let ((n (symbol-name v))) (and (> (length n) 1) (char= (char n 1) #\_))))
 
+(defun w3c-order-key-names (query)
+  "Names of the top-level ORDER BY keys of QUERY that are variables (also
+under ASC / DESC), or NIL if it has no ORDER BY. :none if no key is a
+variable."
+  (let* ((*package* (find-package :ariadne))
+         (parsed (parse-sparql query))
+         (clause (find-if (lambda (c) (and (consp c) (symbolp (car c)) (sym-name-equal (car c) "ORDER-BY")))
+                          (cddr parsed))))
+    (when clause
+      (let ((names (loop for c in (second clause)
+                         for v = (if (and (consp c) (symbolp (car c))
+                                          (member (symbol-name (car c)) '("ASC" "DESC") :test #'string-equal))
+                                     (second c) c)
+                         while (variable-p v)  ; keys after an expression can't be checked
+                         collect (string-left-trim "?" (symbol-name v)))))
+        (or names :none)))))
+
+(defun w3c-order-matches-p (rows expected keys)
+  "Do ROWS and EXPECTED have the same sequence of values for KEYS?"
+  (every (lambda (a e)
+           (every (lambda (k) (w3c-term-equal (cdr (assoc k a :test #'string-equal))
+                                              (cdr (assoc k e :test #'string-equal))
+                                              nil))
+                  keys))
+         rows expected))
+
 (defun w3c-actual-select (g query named)
   "(values rows names explicit-projection-p) for a SELECT query."
   (multiple-value-bind (mus form vars) (sparql-solutions g query named)
@@ -342,7 +392,8 @@ aggregates, collections), which SELECT * must not return."
   (handler-case
       (#+sbcl sb-ext:with-timeout #+sbcl 5
        #-sbcl progn
-        (multiple-value-bind (kind expected head) (parse-expected dir rf)
+        (multiple-value-bind (kind expected head)
+            (progn (setf *w3c-expected-ordered* t) (parse-expected dir rf))
           (when (eq kind :unknown) (return-from run-one-eval-test :skip))
           (let ((g (make-graph))
                 (named nil)
@@ -378,7 +429,14 @@ aggregates, collections), which SELECT * must not return."
                      ((and explicit head
                            (set-exclusive-or names head :test #'string-equal))
                       (values :fail (format nil "projected ~S, expected ~S" names head)))
-                     ((eq r t) :pass)
+                     ((eq r t)
+                      (let* ((order (w3c-order-key-names query))
+                             (keys (and (consp order)
+                                        (remove-if-not (lambda (k) (member k names :test #'string-equal)) order))))
+                        (cond ((or (null keys) (not *w3c-expected-ordered*)) :pass)
+                              ((w3c-order-matches-p rows expected keys)
+                               (incf *w3c-order-checked*) :pass)
+                              (t (values :fail (format nil "solutions not in ORDER BY order (keys ~S)" keys))))))
                      ((eq r :too-hard) (values :fail "result comparison exceeded its search budget"))
                      ((/= (length rows) (length expected))
                       (values :fail (format nil "~D solutions, expected ~D" (length rows) (length expected))))
@@ -460,4 +518,6 @@ aggregates, collections), which SELECT * must not return."
             (format t "  ~A pass, ~A fail, ~A skip~%" p f s)
             (incf tp p) (incf tf f) (incf ts s))
         (serious-condition (e) (format t "  CRASHED: ~A~%" (type-of e)))))
-    (format t "~%=== TOTAL: ~A/~A pass (~A skipped) ===~%" tp (+ tp tf) ts)))
+    (format t "~%=== TOTAL: ~A/~A pass (~A skipped) ===~%" tp (+ tp tf) ts)
+    (format t "~A of the passing results were also checked for ORDER BY order.~%"
+            *w3c-order-checked*)))

@@ -584,6 +584,10 @@ the suffix after the closing quote (\"\", \"@lang\" or \"^^type\")."
                    ;; No colon — plain keyword
                    (t
                     (push (subseq str start pos) tokens)))))
+              ;; Minus not followed by a digit: binary or unary minus
+              ((char= ch #\-)
+               (push "-" tokens)
+               (incf pos))
               ;; Anything else is an error
               (t
                (error "Unexpected character '~A' (code ~A) at position ~A"
@@ -693,7 +697,23 @@ the suffix after the closing quote (\"\", \"@lang\" or \"^^type\")."
              (pop toks)
              (when (and toks (string-equal (car toks) "BY"))
                (pop toks))
-             (push (list 'order-by (pop toks)) clauses))
+             ;; OrderCondition+ (19.8 [23]-[24]): a variable, ASC(e) / DESC(e),
+             ;; a bracketted expression or a function call; up to LIMIT /
+             ;; OFFSET / VALUES or the end. Always a list of conditions.
+             (let ((conditions nil))
+               (loop while (and toks
+                                (not (and (stringp (car toks))
+                                          (member (car toks) '("LIMIT" "OFFSET" "VALUES" "}")
+                                                  :test #'string-equal))))
+                     do (if (variable-p (car toks))
+                            (push (pop toks) conditions)
+                            (multiple-value-bind (expr rest) (parse-unary-expr toks prefixes)
+                              (when (eq rest toks)
+                                (error "SPARQL: invalid ORDER BY condition ~S" (car toks)))
+                              (push expr conditions)
+                              (setf toks rest))))
+               (unless conditions (error "SPARQL: ORDER BY without a condition"))
+               (push (list 'order-by (nreverse conditions)) clauses)))
             ((string-equal (car toks) "GROUP")
              (pop toks)
              (when (and toks (stringp (car toks)) (string-equal (car toks) "BY"))
@@ -877,16 +897,29 @@ the suffix after the closing quote (\"\", \"@lang\" or \"^^type\")."
            (setf rest rest2)))))
     (values left rest)))
 
+(defun sparql-negative-number-token-p (tok)
+  "Is TOK a number the tokenizer read with a leading minus sign? (An
+integer -0 reads as 0 and can't be told apart.)"
+  (and (realp tok)
+       (or (minusp tok) (and (floatp tok) (minusp (float-sign tok))))))
+
 (defun parse-additive-expr (toks prefixes)
-  "Parse additive: expr (+|-) expr"
+  "Parse additive: expr (+|-) expr. A negative number right after an
+operand is added to it (grammar [116]: ?x -1 is ?x + -1), because the
+tokenizer reads -1 as one token."
   (multiple-value-bind (left rest) (parse-multiplicative-expr toks prefixes)
     (loop while (and rest
                      (or (and (symbolp (car rest)) (member (car rest) '(+ -) :test #'eq))
-                         (and (stringp (car rest)) (member (car rest) '("+" "-") :test #'string=)))) do
-      (let ((op (if (stringp (car rest)) (intern (pop rest)) (pop rest))))
-        (multiple-value-bind (right rest2) (parse-multiplicative-expr rest prefixes)
-          (setf left (list op left right))
-          (setf rest rest2))))
+                         (and (stringp (car rest)) (member (car rest) '("+" "-") :test #'string=))
+                         (sparql-negative-number-token-p (car rest)))) do
+      (if (realp (car rest))
+          (multiple-value-bind (right rest2) (parse-multiplicative-expr rest prefixes)
+            (setf left (list '+ left right))
+            (setf rest rest2))
+          (let ((op (if (stringp (car rest)) (intern (pop rest) :cl) (pop rest))))
+            (multiple-value-bind (right rest2) (parse-multiplicative-expr rest prefixes)
+              (setf left (list op left right))
+              (setf rest rest2)))))
     (values left rest)))
 
 (defun parse-multiplicative-expr (toks prefixes)
@@ -961,6 +994,14 @@ the suffix after the closing quote (\"\", \"@lang\" or \"^^type\")."
                (values (cons 'not-exists elts) toks))))
          (multiple-value-bind (expr rest) (parse-primary-expr toks prefixes)
            (values (list 'not expr) rest))))
+    ;; Unary - and + (grammar [119])
+    ((and toks (stringp (car toks)) (member (car toks) '("-" "+") :test #'string=)
+          (cdr toks))
+     (let ((op (if (string= (pop toks) "-") '- '+)))
+       (multiple-value-bind (expr rest) (parse-primary-expr toks prefixes)
+         (when (eq rest toks)
+           (error "SPARQL: expression expected after unary ~A" op))
+         (values (list op expr) rest))))
     (t (parse-primary-expr toks prefixes))))
 
 (defun parse-primary-expr (toks prefixes)

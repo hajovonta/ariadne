@@ -19,8 +19,9 @@ starts from 2026-12-29; changes before that are only in the git history
   graphs up to isomorphism), and 262 of the 328 tests passed (the same
   262 on v0.1.0). With the fixes below, all 328 pass; the failures were
   bugs fixed in Ariadne, not changes to the tests. `docs/conformance.md`
-  says what the runner checks and what it doesn't (e.g. ORDER BY order,
-  and suites that aren't run).
+  says what the runner checks and what it doesn't (e.g. suites that
+  aren't run). The runner also checks that ORDER BY results come in the
+  expected order (9 tests, where the sort keys are projected variables).
 - SHACL: the runners check only that `sh:conforms` is correct, which the
   W3C SHACL test suite calls partial compliance. The docs now say so
   instead of "100% conformance". Full validation reports are not
@@ -68,6 +69,19 @@ starts from 2026-12-29; changes before that are only in the git history
   DSL (`(query g '(select ...))`, documented separately) is untouched.
 
 ### Fixed
+
+- SPARQL ORDER BY with several conditions, `ASC(...)` / `DESC(...)` or
+  an expression sorted by the first token after `ORDER BY` only:
+  `ORDER BY DESC(?x)` sorted on nothing, and in `ORDER BY ?a ?b` the `?b`
+  was ignored. All conditions are now used, each in its direction. Keys
+  are compared as RDF terms (SPARQL 1.1 §15.1): numbers by value (they
+  were compared as printed strings in some cases), and unbound before
+  blank nodes, IRIs and literals. The DSL's `(order-by ?var)` is not
+  changed.
+- SPARQL minus: `-` followed by anything but a digit was a syntax error
+  (`?x - 1`, `3 - ?y`, `-?x`, `-STRLEN(?s)`), and `3-1` or `?x-1` gave no
+  value, because `-1` is read as a number. Binary and unary minus (and
+  unary plus) now work with or without spaces.
 
 - SPARQL aggregates: SUM, AVG, MIN and MAX keep the promoted numeric
   type of their input (doubles came back as decimals, AVG as a Lisp

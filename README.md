@@ -198,7 +198,7 @@ Tested on SBCL and ECL.
 
 | Standard | What is compared | Result |
 |----------|------------------|--------|
-| SPARQL 1.1 Query (13 categories) | Full results (not ORDER BY order) | 328/328 |
+| SPARQL 1.1 Query (13 categories) | Full results, including ORDER BY order | 328/328 |
 | Turtle | Parse / reject only | 209/209 positive, 82/82 negative |
 | SHACL Core | `sh:conforms` only (partial compliance) | 98/98 |
 | SHACL-SPARQL | `sh:conforms` only (partial compliance) | 23/23 |

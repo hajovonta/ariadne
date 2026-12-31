@@ -30,8 +30,13 @@ A query evaluation test passes when the results equal the expected results:
 
 Literals must have the same datatype, language tag and lexical form, except
 that numeric and boolean literals are compared by value (Ariadne keeps the
-value, not the lexical form). Not checked yet: the order of solutions for
-ORDER BY queries.
+value, not the lexical form).
+
+For ORDER BY queries, the solutions must also come in the expected order of
+the sort keys, row by row (rows that tie on all keys may come in any
+order). This is checked only for keys that are projected variables, and
+only when the expected results are ordered (an `.srx` / `.srj` file, or
+Turtle results with `rs:index`); 9 of the 328 tests are checked this way.
 
 | Category | Pass | Fail |
 |----------|------|------|
@@ -53,7 +58,8 @@ ORDER BY queries.
 All 328 tests of these categories pass. This is not a claim of full
 SPARQL 1.1 conformance:
 
-- The runner does not check the order of solutions for ORDER BY queries.
+- The order of ORDER BY results is not checked when the sort keys are
+  expressions or variables that the query doesn't project.
 - Numeric and boolean literals are compared by value, not lexical form
   (Ariadne keeps values: `"01"^^xsd:integer` comes back as `1`).
 - Variable names are compared case-insensitively (Ariadne upcases them,
