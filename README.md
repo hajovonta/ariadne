@@ -1,6 +1,6 @@
 # Ariadne
 
-A **graph database** in Common Lisp with full W3C SPARQL 1.1 and SHACL conformance, Gremlin-style traversal, RDF import/export, property graph support, inference rules, graph analytics, and Graphviz visualization. Built with TDD — 798/798 tests passing.
+A **graph database** in Common Lisp with SPARQL 1.1 queries, SHACL validation, Gremlin-style traversal, RDF import/export, property graph support, inference rules, graph analytics, and Graphviz visualization. W3C test results: [docs/conformance.md](docs/conformance.md).
 
 ## Key Features
 
@@ -12,7 +12,7 @@ A **graph database** in Common Lisp with full W3C SPARQL 1.1 and SHACL conforman
 - **Named Graphs** — Quad store with GRAPH clause for multi-graph queries
 
 ### Query & Pattern Matching
-- **W3C SPARQL 1.1** — Full conformance: 328/328 tests (100%). SELECT, ASK, CONSTRUCT, DESCRIBE, WHERE, FILTER, OPTIONAL, UNION, NOT EXISTS, MINUS, BIND, VALUES, GRAPH, subqueries, FROM
+- **W3C SPARQL 1.1** — SELECT, ASK, CONSTRUCT, DESCRIBE, WHERE, FILTER, OPTIONAL, UNION, NOT EXISTS, MINUS, BIND, VALUES, GRAPH, subqueries, FROM. W3C query test suite: 262/328 ([details](docs/conformance.md))
 - **SPARQL String Parser** — Execute standard SPARQL query strings directly, including `DESCRIBE`
 - **SPARQL UPDATE** — `INSERT DATA`, `DELETE DATA`, `DELETE WHERE` via string parser and HTTP endpoint
 - **SPARQL SERVICE** — Federated queries to remote SPARQL endpoints via Drakma
@@ -28,11 +28,11 @@ A **graph database** in Common Lisp with full W3C SPARQL 1.1 and SHACL conforman
 - **Inference Rules** — Forward-chaining rule engine with fixed-point evaluation
 - **OWL/RDFS Reasoning** — subClassOf, subPropertyOf, domain/range, inverseOf, transitiveProperty, symmetricProperty, sameAs
 - **Schema Validation** — Class/property type and cardinality constraints
-- **SHACL Validation** — W3C Shapes Constraint Language: 98/98 core + 23/23 SPARQL tests (100% conformance)
+- **SHACL Validation** — W3C Shapes Constraint Language: `sh:conforms` correct on 98/98 core and 23/23 SPARQL tests; full validation reports not yet compared ([details](docs/conformance.md))
 - **Duplicate Detection** — Jaccard bigram similarity for near-duplicate entities
 
 ### Import & Export
-- **RDF Import** — N-Triples, Turtle (W3C conformant: 209/209 positive, 82/82 negative), N-Quads, RDF/XML, JSON-LD
+- **RDF Import** — N-Triples, Turtle (W3C syntax tests: 209/209 positive, 82/82 negative), N-Quads, RDF/XML, JSON-LD
 - **RDF Export** — N-Triples, Turtle, N-Quads, JSON-LD, Cytoscape JSON, DOT/Graphviz
 - **Streaming Import** — Line-by-line import for large files (~100K triples/sec)
 - **Blank Node Skolemization** — Replace blank nodes with stable `/.well-known/genid/` URIs
@@ -155,7 +155,7 @@ Tested on SBCL and ECL.
 | `:import-export` | N-Triples, Turtle, N-Quads parsing and serialization |
 | `:turtle-real-world` | Real-world Turtle: 'a' shorthand, booleans, long literals, comments |
 | `:turtle-export` | Proper Turtle export with prefixes, semicolons, commas |
-| `:w3c-turtle` | W3C Turtle conformance (209/209 positive, 82/82 negative) |
+| `:w3c-turtle` | W3C Turtle syntax tests (209/209 positive, 82/82 negative) |
 | `:streaming-import` | Line-by-line N-Triples/N-Quads import for large files |
 | `:repl-formatting` | Pretty-print query results as aligned tables |
 | `:error-handling` | Graceful errors for malformed input, bad queries, persistence |
@@ -196,12 +196,15 @@ Tested on SBCL and ECL.
 
 ### W3C Conformance
 
-| Standard | Tests | Result |
-|----------|-------|--------|
-| SPARQL 1.1 | 328/328 | 100% |
-| Turtle (syntax) | 209/209 positive, 82/82 negative | 100% |
-| SHACL Core | 98/98 | 100% |
-| SHACL-SPARQL | 23/23 | 100% |
+| Standard | What is compared | Result |
+|----------|------------------|--------|
+| SPARQL 1.1 Query (13 categories) | Full results | 262/328 |
+| Turtle | Parse / reject only | 209/209 positive, 82/82 negative |
+| SHACL Core | `sh:conforms` only (partial compliance) | 98/98 |
+| SHACL-SPARQL | `sh:conforms` only (partial compliance) | 23/23 |
+
+What each runner checks, what is not run, and the known causes of the
+failures: [docs/conformance.md](docs/conformance.md).
 
 ## Architecture
 
@@ -257,7 +260,7 @@ Query DSL expression
 | `repl.lisp` | REPL result formatting |
 | `persistence.lisp` | Save/load to disk |
 | `sparql-parser.lisp` | SPARQL 1.1 query string parsing (`sparql`, `parse-sparql`) |
-| `sparql-algebra.lisp` | SPARQL 1.1 algebra evaluator (`sparql-via-algebra`) — what `sparql` runs on, and what the W3C conformance numbers below are measured against |
+| `sparql-algebra.lisp` | SPARQL 1.1 algebra evaluator (`sparql-via-algebra`) — what `sparql` runs on, and what the W3C conformance numbers above are measured against |
 
 ## Documentation
 

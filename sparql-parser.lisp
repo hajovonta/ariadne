@@ -7,9 +7,10 @@
 
 (defun sparql (g query-string)
   "Parse and execute a SPARQL query string against graph G.
-Delegates to SPARQL-VIA-ALGEBRA, the W3C-conformant algebra evaluator
-(328/328 on the SPARQL 1.1 query test suite). Earlier versions ran the
-string through the older s-expression query-DSL interpreter instead,
+Delegates to SPARQL-VIA-ALGEBRA, the algebra evaluator that the W3C
+SPARQL 1.1 query tests run against (see docs/conformance.md). Earlier
+versions ran the string through the older s-expression query-DSL
+interpreter instead,
 which never supported a UNION of three or more branches, or a property
 path inside FILTER EXISTS / FILTER NOT EXISTS, when reached via the
 string parser. See CHANGELOG.md."

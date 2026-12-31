@@ -459,7 +459,7 @@ WHERE {                              (where (?person "name" ?name)
 Key differences from SPARQL:
 - S-expression syntax instead of string-based grammar — composable, macroexpandable
 - Filter expressions use a safe, whitelisted evaluator — no arbitrary code execution
-- SPARQL string parser also available via `(sparql g "SELECT ...")` — full W3C conformance (328/328 tests)
+- SPARQL string parser also available via `(sparql g "SELECT ...")` — W3C query test suite: 262/328 ([conformance.md](conformance.md))
 - No PREFIX declarations needed in DSL (use CL strings or keywords directly)
 - Named graphs supported via GRAPH clause and add-quad/get-quads
 
@@ -926,7 +926,7 @@ Named graphs allow partitioning triples into separate contexts, useful for prove
 
 ## 12. SPARQL String Parser
 
-Execute standard SPARQL 1.1 query strings directly. Full W3C conformance: 328/328 tests (100%).
+Execute standard SPARQL 1.1 query strings directly. W3C SPARQL 1.1 query test suite: 262/328; known gaps are listed in [conformance.md](conformance.md).
 
 ```lisp
 ;; SELECT query
@@ -951,7 +951,7 @@ Execute standard SPARQL 1.1 query strings directly. Full W3C conformance: 328/32
 
 ## 13. SHACL Validation
 
-W3C Shapes Constraint Language for validating RDF graphs against shape definitions. Full conformance: 98/98 core tests, 23/23 SPARQL tests.
+W3C Shapes Constraint Language for validating RDF graphs against shape definitions. `sh:conforms` is correct on 98/98 core and 23/23 SPARQL tests of the W3C suite (partial compliance; see [conformance.md](conformance.md)).
 
 ```lisp
 ;; Validate a graph containing both data and shapes

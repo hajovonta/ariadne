@@ -3,10 +3,10 @@
 ## Current Status (v0.1.0)
 
 - **798 unit tests passing** across 46 test suites
-- **W3C SPARQL 1.1**: 328/328 (100%)
-- **W3C SHACL Core**: 98/98 (100%)
-- **W3C SHACL-SPARQL**: 23/23 (100%)
-- **W3C Turtle**: 209/209 positive, 82/82 negative (100%)
+- **W3C SPARQL 1.1 Query**: 262/328 with full results compared (an earlier runner compared only row counts and reported 328/328; see [docs/conformance.md](docs/conformance.md))
+- **W3C SHACL Core**: `sh:conforms` correct on 98/98 (partial compliance; full reports not yet compared)
+- **W3C SHACL-SPARQL**: `sh:conforms` correct on 23/23 (partial compliance)
+- **W3C Turtle**: 209/209 positive and 82/82 negative syntax tests
 - Import throughput: ~500K triples/sec (Turtle), ~100K triples/sec (N-Quads streaming)
 - Scale: 3.6M triples in 34 seconds (drugbank full)
 - Published at [git.sr.ht/~hajovonta/ariadne](https://git.sr.ht/~hajovonta/ariadne)
@@ -81,7 +81,7 @@ Disk-backed persistence, transaction log, graph partitioning, profiling, backup/
 SPARQL UPDATE, CONSTRUCT, GROUP BY/HAVING, OPTIONAL/UNION/BIND, property paths, DELETE WHERE, DESCRIBE, SERVICE federation.
 
 ### Phase 12 — SHACL ✓
-Full W3C SHACL Core (98/98) and SHACL-SPARQL (23/23). Custom constraint components, pre-binding per B.3.4.2, ASK/SELECT validators.
+W3C SHACL Core (98/98) and SHACL-SPARQL (23/23) at partial compliance (`sh:conforms`). Custom constraint components, pre-binding per B.3.4.2, ASK/SELECT validators.
 
 ### Phase 13 — Full SPARQL 1.1 Conformance ✓
-328/328 W3C tests. Algebra-based evaluator, FROM clause, CONSTRUCT collections, GROUP BY expression scope, RDF collections in WHERE, all 14 categories at 100%.
+Algebra-based evaluator, FROM clause, CONSTRUCT collections, GROUP BY expression scope, RDF collections in WHERE. W3C query tests: 262/328 with full results compared (the 328/328 reported earlier compared only row counts).

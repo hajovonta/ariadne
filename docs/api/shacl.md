@@ -1,6 +1,6 @@
 # SHACL Validation
 
-W3C Shapes Constraint Language validation — 95/95 core tests (100% conformance).
+W3C Shapes Constraint Language validation — `sh:conforms` is correct on 98/98 core and 23/23 SPARQL tests (partial compliance; see [../conformance.md](../conformance.md)).
 
 ## `shacl-validate`
 

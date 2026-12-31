@@ -9,6 +9,22 @@ starts from 2026-12-29; changes before that are only in the git history
 
 ## [Unreleased]
 
+### Conformance figures corrected
+
+- The README, ROADMAP and docs claimed "full conformance: 328/328 (100%)"
+  for the W3C SPARQL 1.1 query test suite. `run-sparql-w3c.lisp` counted
+  only how many rows a SELECT returned and how many triples a CONSTRUCT
+  returned, not what they contained. The runner now compares full
+  results (solutions as RDF terms, blank nodes up to renaming, CONSTRUCT
+  graphs up to isomorphism), and 262 of the 328 tests pass. The failures
+  and their known causes are listed in `docs/conformance.md`; they are
+  bugs to fix, not changes to the tests.
+- SHACL: the runners check only that `sh:conforms` is correct, which the
+  W3C SHACL test suite calls partial compliance. The docs now say so
+  instead of "100% conformance". Full validation reports are not
+  compared yet. Turtle: the W3C syntax tests are run (209/209 positive,
+  82/82 negative); evaluation results are not compared yet.
+
 ### Changed
 
 - **`sparql` now executes through `sparql-via-algebra` instead of the
@@ -22,7 +38,8 @@ starts from 2026-12-29; changes before that are only in the git history
   and on any property path inside `FILTER EXISTS` / `FILTER NOT EXISTS`,
   either erroring or silently returning wrong results. `sparql` now uses
   the evaluator that is actually tested against the W3C suite, so the
-  documented conformance claim is true of the function it names.
+  documented W3C results apply to the function they name. (The 328/328
+  figure itself was wrong; see "Conformance figures corrected" above.)
 
   No internal code called `sparql` (only `sparql-via-algebra`), and no
   test exercised it directly either, so this should only affect external
