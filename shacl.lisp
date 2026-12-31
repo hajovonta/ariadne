@@ -222,7 +222,7 @@ the shape that has PROP-SHAPE as an sh:property value (PROP-SHAPE itself
 when it is validated on its own); sh:qualifiedValueShapesDisjoint looks up
 the sibling property shapes there."
   (let* ((path (prop-shape-path g prop-shape))
-         ;; Value nodes are a set (SHACL 1.5): a path can reach a node twice
+         ;; Value nodes are a set (SHACL 3.7): a path can reach a node twice
          (values (remove-duplicates (resolve-path-values g focus-node path)
                                     :test #'equal :from-end t))
          (count (length values))
@@ -250,7 +250,7 @@ the sibling property shapes there."
           (when (and n (> count n))
             (push (viol "MaxCount" (format nil "maxCount ~A but found ~A" n count))
                   violations)))))
-    ;; sh:hasValue — a check on the whole value set (SHACL 4.8.3): at least
+    ;; sh:hasValue — a check on the whole value set (SHACL 4.8.2): at least
     ;; one value node must equal the required value. Must run even when
     ;; VALUES is empty, and must push at most one violation, not one per value.
     (let ((required (prop-shape-value g prop-shape "hasValue")))
@@ -399,7 +399,7 @@ the sibling property shapes there."
               (unless (shacl-value<= val ov)
                 (push (viol "LessThanOrEquals" (format nil "~A not <= ~A" val ov) :value val)
                       violations)))))))
-    ;; sh:uniqueLang (SHACL 4.5.5): one result, without sh:value, for each
+    ;; sh:uniqueLang (SHACL 4.4.5): one result, without sh:value, for each
     ;; language tag that two or more value nodes use
     (let ((ul (lit-val (prop-shape-value g prop-shape "uniqueLang"))))
       (when (or (eq ul t) (equal ul "true"))
@@ -506,7 +506,7 @@ MESSAGE, a text Ariadne generates."
                  (when messages (list :result-messages messages)))))
 
 (defun shape-severity (g shape)
-  "The sh:severity of SHAPE, sh:Violation when it has none (SHACL 2.1.5)."
+  "The sh:severity of SHAPE, sh:Violation when it has none (SHACL 2.1.4)."
   (or (prop-shape-value g shape "severity") (sh-uri "Violation")))
 
 (defun shape-messages (g shape)
@@ -515,7 +515,7 @@ MESSAGE, a text Ariadne generates."
 
 (defun shacl-instance-p (g node class)
   "Is NODE a SHACL instance of CLASS: does it have an rdf:type that is
-CLASS or a (transitive) rdfs:subClassOf CLASS (SHACL 1.5)?"
+CLASS or a (transitive) rdfs:subClassOf CLASS (SHACL 1.1)?"
   (and (stringp node)
        (or (has-triple-p g node *rdf-type* class)
            (some (lambda (sub) (has-triple-p g node *rdf-type* sub))
@@ -560,7 +560,7 @@ ranges (min . max), NIL meaning unbounded.")
 (defun xsd-literal-well-formed-p (lit)
   "Is the literal LIT, whose datatype is an XSD datatype, well-formed: is
 its lexical form (or the value the importer stored for it) in the
-datatype's lexical space and range (SHACL 4.2.1 rejects ill-formed
+datatype's lexical space and range (SHACL 4.1.2 rejects ill-formed
 literals)? Importers keep the lexical string when they can't parse a
 literal, e.g. \"aldi\"^^xsd:integer or \"300\"^^xsd:byte, so such a string
 is checked here. Datatypes not listed below are taken as well-formed. An
@@ -590,7 +590,7 @@ importers store it as false."
       (t t))))
 
 (defun value-matches-datatype-p (val datatype)
-  "Check if VAL matches the expected datatype (SHACL 4.2.1): VAL is a
+  "Check if VAL matches the expected datatype (SHACL 4.1.2): VAL is a
 literal of DATATYPE and, for XSD datatypes, well-formed. An IRI or blank
 node never matches; a Lisp string without an IRI scheme is a plain
 literal (xsd:string)."
@@ -637,58 +637,19 @@ number, boolean, timestamp) is a literal."
 
 (defun check-value-against-subshape (g val sub-shape)
   "Check a single value against a sub-shape's constraints. Returns T if valid.
-Per SHACL 4.6.2, a member of sh:and/sh:or/sh:not/sh:xone/sh:node is itself a
+Per SHACL 4.6 and 4.7.1, a member of sh:and/sh:or/sh:not/sh:xone/sh:node is itself a
 shape; VAL conforms to it as a focus node. If SUB-SHAPE has sh:path, it is a
 property shape, so conformance is checked by resolving the path from VAL,
-not by applying its value constraints to VAL directly."
-  (let ((path (prop-shape-path g sub-shape)))
-    (when path
-      (return-from check-value-against-subshape
-        (null (check-property-shape g val sub-shape sub-shape)))))
-  (let ((dt (prop-shape-value g sub-shape "datatype"))
-        (pat (prop-shape-value g sub-shape "pattern"))
-        (nk (prop-shape-value g sub-shape "nodeKind"))
-        (mini (prop-shape-value g sub-shape "minInclusive"))
-        (maxi (prop-shape-value g sub-shape "maxInclusive"))
-        (mine (prop-shape-value g sub-shape "minExclusive"))
-        (maxe (prop-shape-value g sub-shape "maxExclusive"))
-        (cls (prop-shape-value g sub-shape "class"))
-        (hv (prop-shape-value g sub-shape "hasValue"))
-        (in-list (prop-shape-list-value g sub-shape "in"))
-        (not-shape (prop-shape-value g sub-shape "not"))
-        (and-shapes (prop-shape-list-value g sub-shape "and"))
-        (or-shapes (prop-shape-list-value g sub-shape "or"))
-        (xone-shapes (prop-shape-list-value g sub-shape "xone"))
-        (prop-shapes (shape-property-shapes g sub-shape))
-        (closed (lit-val (prop-shape-value g sub-shape "closed")))
-        (node-ref (prop-shape-value g sub-shape "node")))
-    (and (or (null dt) (value-matches-datatype-p val dt))
-         (or (null pat) (not (stringp (lit-val val))) (cl-ppcre:scan (lit-val pat) (lit-val val)))
-         (or (null nk) (value-matches-node-kind-p val nk))
-         (or (null mini) (shacl-value>= val mini))
-         (or (null maxi) (shacl-value<= val maxi))
-         (or (null mine) (shacl-value> val mine))
-         (or (null maxe) (shacl-value< val maxe))
-         (or (null cls) (shacl-instance-p g val cls))
-         (or (null hv) (equal val hv))
-         (or (null in-list) (member val in-list :test #'equal))
-         (or (null not-shape) (not (check-value-against-subshape g val not-shape)))
-         (or (null and-shapes) (every (lambda (ss) (check-value-against-subshape g val ss)) and-shapes))
-         (or (null or-shapes) (some (lambda (ss) (check-value-against-subshape g val ss)) or-shapes))
-         (or (null xone-shapes) (= 1 (count-if (lambda (ss) (check-value-against-subshape g val ss)) xone-shapes)))
-         (or (null prop-shapes)
-             (every (lambda (ps)
-                      (null (check-property-shape g val ps sub-shape)))
-                    prop-shapes))
-         ;; sh:closed
-         (or (not (or (eq closed t) (equal closed "true")))
-             (let ((allowed (mapcar (lambda (ps) (prop-shape-path g ps)) prop-shapes))
-                   (ignored (prop-shape-list-value g sub-shape "ignoredProperties")))
-               (dolist (ig ignored) (push ig allowed))
-               (every (lambda (tr) (member (triple-predicate tr) allowed :test #'equal))
-                      (get-triples g :subject val))))
-         ;; sh:node (recursive)
-         (or (null node-ref) (check-value-against-subshape g val node-ref)))))
+not by applying its value constraints to VAL directly. Otherwise VAL
+conforms when the node-level checks of a top-level node shape
+(CHECK-NODE-CONSTRAINTS) and its sh:property shapes give no result."
+  (when (prop-shape-path g sub-shape)
+    (return-from check-value-against-subshape
+      (null (check-property-shape g val sub-shape sub-shape))))
+  (and (null (check-node-constraints g val sub-shape))
+       (every (lambda (ps)
+                (null (check-property-shape g val ps sub-shape)))
+              (shape-property-shapes g sub-shape))))
 
 ;;; ==========================================================================
 ;;; Node-level constraint checking
@@ -696,7 +657,7 @@ not by applying its value constraints to VAL directly."
 
 (defun check-node-constraints (g focus-node shape)
   "Check constraints placed directly on a NodeShape against the focus node.
-The focus node is the only value node (SHACL 2.3.1), so results of value
+The focus node is the only value node (SHACL 3.7), so results of value
 constraints have it as sh:value."
   (let ((violations nil)
         (val focus-node)
@@ -730,7 +691,7 @@ constraints have it as sh:value."
       (when (and allowed (not (member val allowed :test #'equal)))
         (push (viol "In" "value not in allowed set")
               violations)))
-    ;; sh:hasValue (SHACL 4.8.1): the focus node must be the value; the
+    ;; sh:hasValue (SHACL 4.8.2): the focus node must be the value; the
     ;; result has no sh:value
     (let ((required (prop-shape-value g shape "hasValue")))
       (when (and required (not (equal val required)))
@@ -812,7 +773,7 @@ constraints have it as sh:value."
                             (format nil "language ~A not in ~S" lang (mapcar #'lit-val lang-list))
                             "no language tag"))
                   violations)))))
-    ;; sh:closed (SHACL 4.7.3): a result for each triple of the focus node
+    ;; sh:closed (SHACL 4.8.1): a result for each triple of the focus node
     ;; whose predicate is not a sh:path of a property shape of SHAPE or in
     ;; sh:ignoredProperties; sh:resultPath is the predicate, sh:value the
     ;; object
@@ -914,8 +875,10 @@ Returns a plist with :conforms (boolean) and :results (list of violations)."
                                                          :path is-prop-shape
                                                          :param-bindings bindings)))
                       (setf all-violations (nconc all-violations v))))))
-              ;; Custom constraint components on property shapes
-              (dolist (ps (unless is-prop-shape prop-shapes))
+              ;; Custom constraint components on property shapes. The
+              ;; sh:property shapes of a property shape apply to its value
+              ;; nodes (SHACL 4.7.2), those of a node shape to the focus node
+              (dolist (ps prop-shapes)
                 (dolist (comp components)
                   (let ((params (component-parameters g comp))
                         (bindings nil)
@@ -934,11 +897,16 @@ Returns a plist with :conforms (boolean) and :results (list of violations)."
                               (push (cons local val) bindings))
                             (unless optional-p (setf all-present nil)))))
                     (when all-present
-                      (let* ((ps-path (prop-shape-path g ps))
-                             (v (check-component-constraint g focus comp ps
-                                                            :path ps-path
-                                                            :param-bindings bindings)))
-                        (setf all-violations (nconc all-violations v)))))))))))
+                      (dolist (ps-focus (if is-prop-shape
+                                            (remove-duplicates
+                                             (resolve-path-values g focus is-prop-shape)
+                                             :test #'equal :from-end t)
+                                            (list focus)))
+                        (let* ((ps-path (prop-shape-path g ps))
+                               (v (check-component-constraint g ps-focus comp ps
+                                                              :path ps-path
+                                                              :param-bindings bindings)))
+                          (setf all-violations (nconc all-violations v))))))))))))
     (list :conforms (null all-violations)
           :results all-violations)))
 
@@ -1092,7 +1060,8 @@ fresh and do not occur in G."
             (ask-q (lit-val (prop-shape-value g validator "ask")))
             (message (or (lit-val (prop-shape-value g validator "message"))
                          "Custom constraint violation"))
-            ;; sh:message of the shape, else of the validator (SHACL 6.4)
+            ;; sh:message of the shape (SHACL 2.1.5), else of the validator,
+            ;; as in the validator examples of SHACL 6.2.3
             (messages (or (shape-messages g shape) (shape-messages g validator))))
         ;; Collect prefixes from validator
         ;; Check for BIND reassigning pre-bound variables (spec 6.3.3)

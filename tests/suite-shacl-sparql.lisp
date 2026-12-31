@@ -448,3 +448,27 @@ ex:shape a sh:NodeShape ; sh:targetNode ex:a ;
       (is (= 1 (length results)))
       (is (equal (ex "Comp") (getf (first results) :source-constraint-component)))
       (is (equal (ex "b") (getf (first results) :value))))))
+
+(test shacl-sparql-component-on-nested-property-of-property-shape
+  "A custom component on a sh:property of a property shape that has its
+own target runs with each value node of the outer path as focus node"
+  (let ((g (make-graph :name "shsp-component-nested")))
+    (add-triple g (ex "a") (ex "p") (ex "b"))
+    (add-triple g (ex "a") (ex "p") (ex "c"))
+    (add-triple g (ex "b") (ex "q") (ex "bad"))
+    (add-triple g (ex "c") (ex "q") (ex "good"))
+    (shacl-sparql-shapes g "
+ex:Comp a sh:ConstraintComponent ;
+  sh:parameter [ sh:path ex:forbidden ] ;
+  sh:propertyValidator [ sh:select \"\"\"SELECT DISTINCT $this ?value
+    WHERE { $this $PATH ?value . FILTER (?value = $forbidden) }\"\"\" ] .
+ex:P a sh:PropertyShape ; sh:targetNode ex:a ; sh:path ex:p ;
+  sh:property ex:Q .
+ex:Q sh:path ex:q ; ex:forbidden ex:bad .")
+    (let ((results (getf (shacl-validate g) :results)))
+      (is (= 1 (length results)))
+      (is (equal (ex "Comp") (getf (first results) :source-constraint-component)))
+      (is (equal (ex "b") (getf (first results) :focus-node)))
+      (is (equal (ex "bad") (getf (first results) :value)))
+      (is (equal (ex "q") (getf (first results) :result-path)))
+      (is (equal (ex "Q") (getf (first results) :source-shape))))))

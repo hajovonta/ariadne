@@ -881,3 +881,98 @@ _:path rdf:first ex:p ; rdf:rest rdf:nil ; sh:inversePath ex:q ."))
     (is (equal (ex "p") (report-value rg path (rdf "first"))))
     (is (null (get-triples rg :subject path :predicate (sh "inversePath"))))
     (is (= 2 (length (get-triples rg :subject path))))))
+
+;;; ==========================================================================
+;;; Shapes without sh:path inside sh:or / sh:not / sh:node use the same
+;;; checks as a top-level node shape
+;;; ==========================================================================
+
+(test shacl-nested-shape-pattern-rejects-blank-node
+  "sh:pattern in a sh:or member rejects a blank node instead of matching
+its label"
+  (let ((results (shacl-results-of "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ;
+  sh:property [ sh:path ex:p ; sh:or ( [ sh:pattern \"b\" ] ) ] .
+ex:a ex:p _:b1 , \"abc\" .")))
+    (is (= 1 (length results)))
+    (is (= 1 (length (results-with-component results "Or"))))
+    (is (ariadne::blank-node-p (getf (first results) :value)))))
+
+(test shacl-nested-shape-pattern-flags
+  "sh:flags applies to sh:pattern in a sh:node shape"
+  (let ((results (shacl-results-of "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ;
+  sh:property [ sh:path ex:p ; sh:node [ sh:pattern \"^abc$\" ; sh:flags \"i\" ] ] .
+ex:a ex:p \"ABC\" .")))
+    (is (null results))))
+
+(test shacl-nested-shape-every-class
+  "Every sh:class value of a sh:not member is checked: a node that is an
+instance of only one of the classes does not conform to the member"
+  (let ((results (shacl-results-of "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ;
+  sh:property [ sh:path ex:p ; sh:not [ sh:class ex:C1 , ex:C2 ] ] .
+ex:a ex:p ex:v , ex:w , ex:x .
+ex:v a ex:C1 . ex:w a ex:C2 . ex:x a ex:C1 , ex:C2 .")))
+    (is (= 1 (length results)))
+    (is (equal (ex "x") (getf (first results) :value)))))
+
+(test shacl-nested-shape-length-language-equals
+  "sh:minLength, sh:languageIn and sh:equals apply in a sh:node shape"
+  (let ((results (shacl-results-of "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ;
+  sh:property [ sh:path ex:p ; sh:node [ sh:minLength 3 ] ] ;
+  sh:property [ sh:path ex:l ; sh:node [ sh:languageIn ( \"en\" ) ] ] ;
+  sh:property [ sh:path ex:e ; sh:node [ sh:equals ex:same ] ] .
+ex:a ex:p \"ab\" , \"abc\" ; ex:l \"x\"@en , \"y\"@de ; ex:e ex:b , ex:c .
+ex:b ex:same ex:b . ex:c ex:same ex:d .")))
+    (is (= 3 (length results)))
+    (is (every (lambda (r) (equal (sh "NodeConstraintComponent")
+                                  (getf r :source-constraint-component)))
+               results))
+    (is (equal '("ab" "y")
+               (sort (mapcar (lambda (r) (ariadne::lit-val (getf r :value)))
+                             (remove (ex "c") results :key (lambda (r) (getf r :value))
+                                                      :test #'equal))
+                     #'string<)))
+    (is (member (ex "c") results :key (lambda (r) (getf r :value)) :test #'equal))))
+
+;;; ==========================================================================
+;;; sh:datatype and sh:pattern on values added as bare Lisp values
+;;; ==========================================================================
+
+(defun shacl-datatype-results (datatype &rest values)
+  "The results of sh:datatype DATATYPE on the ex:p values VALUES of ex:a,
+added with ADD-TRIPLE as they are."
+  (let ((g (shacl-result-graph (format nil "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:property [ sh:path ex:p ; sh:datatype <~A> ] ."
+                                       datatype))))
+    (dolist (v values) (add-triple g (ex "a") (ex "p") v))
+    (getf (shacl-validate g) :results)))
+
+(test shacl-datatype-bare-lisp-string
+  "A bare Lisp string is an xsd:string literal only without an IRI scheme;
+text that starts with a word and a colon must be an rdf-literal"
+  (is (null (shacl-datatype-results (xsd "string") "plain text")))
+  (is (null (shacl-datatype-results (xsd "string")
+                                    (intern-literal "Note: call back" +xsd-string+))))
+  (let ((results (shacl-datatype-results (xsd "string") "Note: call back")))
+    (is (= 1 (length results)))
+    (is (equal "Note: call back" (getf (first results) :value)))))
+
+(test shacl-datatype-bare-lisp-number
+  "A bare Lisp integer matches xsd:integer (and, as before, xsd:decimal,
+xsd:float and xsd:double), not the derived integer types or xsd:string"
+  (dolist (dt '("integer" "decimal" "float" "double"))
+    (is (null (shacl-datatype-results (xsd dt) 5)) "~A" dt))
+  (dolist (dt '("nonNegativeInteger" "int" "long" "string"))
+    (is (= 1 (length (shacl-datatype-results (xsd dt) 5))) "~A" dt))
+  (is (null (shacl-datatype-results (xsd "nonNegativeInteger")
+                                    (intern-literal "5" (xsd "nonNegativeInteger"))))))
+
+(test shacl-pattern-on-decimal-printed-form
+  "sh:pattern checks a decimal in its printed form, which is its lexical
+form when it has at most about seven significant digits"
+  (is (null (shacl-results-of "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:property [ sh:path ex:p ; sh:pattern \"^19.99$\" ] .
+ex:a ex:p 19.99 ."))))

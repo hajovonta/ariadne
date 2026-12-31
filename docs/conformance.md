@@ -246,12 +246,33 @@ The test suite passing does not mean SHACL is fully implemented. Known
 gaps that no test of the suite exercises:
 
 - A member of `sh:or`, `sh:and`, `sh:not`, `sh:xone` or `sh:node`, or a
-  `sh:qualifiedValueShape`, that has no `sh:path` is checked with a
-  reduced set of constraints: `sh:minLength`, `sh:maxLength`,
-  `sh:languageIn`, `sh:equals`, `sh:disjoint`, `sh:flags`, `sh:sparql` and
-  custom constraint components in such a shape are ignored, `sh:pattern`
-  there skips values that are not strings, and only one value of each
-  constraint is used (of two `sh:class` values, only one is checked).
+  `sh:qualifiedValueShape`, that has no `sh:path` is checked like a
+  top-level node shape, with its `sh:property` shapes, but `sh:sparql`
+  constraints and custom constraint components in such a shape are
+  ignored.
+- `sh:sparql` constraints run only on shapes that have targets. A
+  `sh:sparql` on a `sh:property` shape of a node shape, or on any shape
+  reached through `sh:property`, `sh:node`, `sh:or` and the like, is not
+  run.
+- Custom constraint components run on shapes that have targets and on
+  their `sh:property` shapes (with the value nodes as focus nodes when
+  the shape with targets is a property shape). On property shapes nested
+  deeper, and in shapes reached through `sh:node`, `sh:or` and the like,
+  they are ignored.
+- When a shape has two values for a parameter that takes one value, for
+  example two `sh:datatype`, `sh:pattern` or `sh:minCount` values, only
+  one of them is checked. `sh:class`, and `sh:node` at node level, check
+  every value.
+- `sh:pattern`, `sh:minLength` and `sh:maxLength` check a number in its
+  printed form. `xsd:decimal` values are stored as single floats, so a
+  decimal with more than about seven significant digits is checked with
+  a different string than its lexical form (`1234567.25` as
+  `"1234567.3"`).
+- A bare Lisp number added with `add-triple` matches `sh:datatype`
+  `xsd:decimal`, `xsd:float` and `xsd:double` whatever its Lisp type,
+  where SHACL compares the literal's datatype IRI exactly. Turtle import
+  stores numbers as typed `rdf-literal`s, whose datatype is compared
+  exactly.
 - `sh:message` templates such as `{?value}` or `{$this}` are not filled
   in; the message text is reported as written.
 - In SPARQL-based constraints and components, `$PATH` is substituted only

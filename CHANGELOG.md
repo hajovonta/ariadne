@@ -289,7 +289,21 @@ starts from 2026-12-29; changes before that are only in the git history
   only its path values are checked: node-level constraints are no longer
   also applied to the focus node, its `sh:property` shapes apply to the
   value nodes instead of the focus node, and custom constraint components
-  use the property validator with `$PATH`.
+  use the property validator with `$PATH`. Custom constraint components
+  on those `sh:property` shapes also run with each value node as the
+  focus node; they used to run with the outer focus node.
+- **SHACL: shapes without `sh:path` inside `sh:and`, `sh:or`, `sh:not`,
+  `sh:xone`, `sh:node` and `sh:qualifiedValueShape` are checked like a
+  top-level node shape.** Such a shape was checked with a reduced set of
+  constraints: `sh:minLength`, `sh:maxLength`, `sh:languageIn`,
+  `sh:equals`, `sh:disjoint` and `sh:flags` were ignored, `sh:pattern`
+  skipped values that are not strings and matched blank-node labels, and
+  only the first `sh:class` and `sh:node` value was checked. It now goes
+  through the same checks as the focus node of a top-level node shape,
+  followed by its `sh:property` shapes. More data can therefore fail a
+  `sh:or`, `sh:and`, `sh:xone` or `sh:node` member than before, and fewer
+  values give a `sh:not` result. `sh:sparql` constraints and custom
+  constraint components in such a shape are still ignored.
 
 ### Fixed
 
@@ -482,7 +496,26 @@ starts from 2026-12-29; changes before that are only in the git history
   such as `rdf:HTML`. Literals are now checked against the lexical space
   and range of the XSD integer types, `xsd:decimal`, `xsd:float`,
   `xsd:double`, `xsd:boolean`, `xsd:dateTime` and `xsd:date`, and IRIs
-  and blank nodes never match a datatype.
+  and blank nodes never match a datatype. This also changes the outcome
+  for values added with `add-triple` as bare Lisp values rather than as
+  `rdf-literal`s (Turtle import stores literals as `rdf-literal`s,
+  except the shorthand booleans `true` and `false`, which it stores as T
+  and NIL; those now match only `xsd:boolean`, where they used to match
+  `xsd:string` and other datatypes too). A bare Lisp string is now
+  classified with the rule the SPARQL engine uses: it is a plain
+  `xsd:string` literal only when it does not start with an IRI scheme
+  and a colon (letters, digits, `+`, `-` or `.`, then `:`), and
+  otherwise it is an IRI. Free text such as `"Note: call back"` or
+  `"TODO: fix"` therefore now violates `sh:datatype xsd:string`, where
+  any Lisp string used to pass; store such text as an `rdf-literal`,
+  e.g. `(intern-literal "Note: call back" +xsd-string+)`. A bare Lisp
+  number still matches `xsd:decimal`, `xsd:float` and `xsd:double`, and
+  a Lisp integer `xsd:integer`, but a bare number now violates
+  `xsd:int`, `xsd:long`, `xsd:nonNegativeInteger`, the other derived
+  integer types and every other datatype it used to match by default,
+  such as `xsd:string`, `xsd:date` or a non-XSD datatype. Use an
+  `rdf-literal` with the derived datatype, e.g.
+  `(intern-literal "5" "http://www.w3.org/2001/XMLSchema#nonNegativeInteger")`.
 - **SHACL range constraints and `sh:lessThan` / `sh:lessThanOrEquals`**
   compared `xsd:dateTime` values, which the importer keeps as lexical
   strings, as strings, and compared IRIs as strings against string
@@ -496,7 +529,12 @@ starts from 2026-12-29; changes before that are only in the git history
   literals that are not strings and matched blank-node labels as strings.
   They now check the string form of every value (a number in its printed
   form, since Ariadne doesn't keep lexical forms), and blank nodes always
-  violate.
+  violate, also in shapes used through `sh:node`, `sh:or` and the like.
+  Because `xsd:decimal` values are stored as single floats, a decimal
+  with more than about seven significant digits prints differently from
+  its lexical form: `1234567.25` is checked as `"1234567.3"`, so it now
+  violates `sh:pattern "^1234567.25$"`, where the check used to be
+  skipped.
 - **SHACL `sh:languageIn`** accepted IRIs and blank nodes at property
   level; they now violate. At node level it looked for an `@` in Lisp
   strings and so never matched a language-tagged focus node; it now
@@ -504,7 +542,7 @@ starts from 2026-12-29; changes before that are only in the git history
 - **SHACL node-level `sh:disjoint`** compared all objects of the focus
   node with the values of the `sh:disjoint` property and reported
   results for unrelated values. It now checks only whether the focus
-  node is one of those values (SHACL 4.4.2).
+  node is one of those values (SHACL 4.5.2).
 - **SHACL node-level `sh:node`** checked only the first `sh:node` value;
   it now checks every one.
 - **SHACL `sh:deactivated`** was ignored on a `sh:property` nested in a
