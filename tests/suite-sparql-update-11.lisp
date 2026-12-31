@@ -436,7 +436,12 @@ document's blank nodes are new nodes"
     (is (string= "café" (ariadne::sparql-update-decode-body latin1 "text/turtle;charset=\"iso-8859-1\"")))
     (is (string= "é" (ariadne::sparql-update-decode-body utf8 "application/n-triples")))
     (is (string= "é" (ariadne::sparql-update-decode-body utf8 nil)))
-    (signals error (ariadne::sparql-update-decode-body utf8 "text/turtle; charset=no-such-charset"))))
+    (is (string= "é" (ariadne::sparql-update-decode-body utf8 "text/turtle; charset=utf8")))
+    (is (string= "é" (ariadne::sparql-update-decode-body utf8 "text/turtle; charset=UTF-8")))
+    (signals error (ariadne::sparql-update-decode-body utf8 "text/turtle; charset=no-such-charset"))
+    ;; the charset name of a server is not interned
+    (signals error (ariadne::sparql-update-decode-body utf8 "text/turtle; charset=su-unknown-cs-4711"))
+    (is (null (find-symbol "SU-UNKNOWN-CS-4711" :keyword)))))
 
 (defun su-serve-once (socket response)
   "Accept one connection on the usocket SOCKET, read the request head and
@@ -535,12 +540,90 @@ and parsed as Turtle"
       (is-true (su-has (su-named (su-iri "c") named2) "d" "p" "o")))))
 
 (test update-copy-same-object-two-names
-  "COPY between two names of the same graph object keeps its triples"
+  "ADD, COPY and MOVE between two names of the same graph object, or
+DEFAULT and a name for the default graph object, change nothing"
   (let* ((g (make-graph))
          (a (su-graph '("s" "p" "o")))
          (named (list (cons (su-iri "a") a) (cons (su-iri "b") a))))
-    (is (= 2 (sparql-update g "COPY <http://ex.org/a> TO <http://ex.org/b>" named)))
-    (is (= 1 (triple-count a)))))
+    (is (= 0 (sparql-update g "COPY <http://ex.org/a> TO <http://ex.org/b>" named)))
+    (is (= 1 (triple-count a))))
+  (let* ((g (su-graph '("s" "p" "o1") '("s" "p" "o2")))
+         (named (list (cons (su-iri "x") g))))
+    (dolist (req '("MOVE DEFAULT TO <http://ex.org/x>" "COPY DEFAULT TO <http://ex.org/x>"
+                   "ADD DEFAULT TO <http://ex.org/x>" "MOVE <http://ex.org/x> TO DEFAULT"
+                   "COPY <http://ex.org/x> TO DEFAULT"))
+      (multiple-value-bind (count named2) (sparql-update g req named)
+        (is (= 0 count) "~A" req)
+        (is (= 2 (triple-count g)) "~A" req)
+        (is (eq g (su-named (su-iri "x") named2)) "~A" req)))))
+
+(defparameter *su-clearing-requests*
+  '("INSERT DATA { <http://ex.org/s> <http://ex.org/p> <http://ex.org/o1> .
+                   <http://ex.org/s> <http://ex.org/p> <http://ex.org/o2> }"
+    "CLEAR DEFAULT"
+    "INSERT DATA { <http://ex.org/s> <http://ex.org/p> <http://ex.org/o3> }"
+    "COPY <http://ex.org/a> TO DEFAULT"
+    "INSERT DATA { <http://ex.org/s> <http://ex.org/p> <http://ex.org/o4> }"
+    "MOVE DEFAULT TO <http://ex.org/b>"
+    "INSERT DATA { <http://ex.org/s> <http://ex.org/p> <http://ex.org/o5> }"
+    "DROP ALL"
+    "INSERT DATA { <http://ex.org/s> <http://ex.org/p> <http://ex.org/o6> }"
+    "CLEAR ALL")
+  "Requests that empty the default graph in every way Update can; each
+needs a fresh named graph <a> holding (s p a).")
+
+(defun su-run-clearing-requests (g)
+  "Run *SU-CLEARING-REQUESTS* on G, each with a fresh <a>. Returns the
+list of counts."
+  (loop for req in *su-clearing-requests*
+        collect (sparql-update g req (list (cons (su-iri "a") (su-graph '("s" "p" "a")))))))
+
+(test update-clear-writes-txlog
+  "CLEAR, COPY, MOVE and DROP write their removals to the transaction log,
+so replaying it gives the live graph"
+  (uiop:with-temporary-file (:pathname path :keep nil)
+    (let ((g (make-graph)))
+      (start-txlog g path)
+      (unwind-protect
+           (progn
+             (is (equal '(2 2 1 2 1 4 1 2 1 2) (su-run-clearing-requests g)))
+             (is (= 0 (triple-count g)))
+             (sparql-update g "INSERT DATA { <http://ex.org/s> <http://ex.org/p> <http://ex.org/o7> }"))
+        (stop-txlog g))
+      (let ((replayed (make-graph)))
+        (replay-txlog replayed path)
+        (is (= 1 (triple-count replayed)))
+        (is-true (su-has replayed "s" "p" "o7"))))))
+
+(test update-clear-fires-remove-events
+  "CLEAR and the other whole-graph removals fire one :remove event per triple"
+  (let ((g (make-graph))
+        (removed '()))
+    (on-graph-event g "su-count" :event :remove
+                    :callback (lambda (e) (push (getf e :object) removed)))
+    (su-run-clearing-requests g)
+    (is (equal (mapcar #'su-iri '("a" "o1" "o2" "o3" "o4" "o5" "o6"))
+               (sort (copy-list removed) #'string<)))))
+
+(test update-partitioned-graph
+  "Update operations, also whole-graph removals, work on a partitioned graph"
+  (let ((pg (make-partitioned-graph)))
+    (is (equal '(2 2 1 2 1 4 1 2 1 2) (su-run-clearing-requests pg)))
+    (is (= 0 (triple-count pg)))
+    (sparql-update pg "INSERT DATA { <http://ex.org/s> <http://ex.org/p> <http://ex.org/o1> }")
+    (is (= 1 (sparql-update pg "DROP DEFAULT")))
+    (is (= 0 (triple-count pg))))
+  ;; as a named graph
+  (let ((g (su-graph '("s" "p" "o1") '("s" "p" "o2")))
+        (pg (make-partitioned-graph)))
+    (sparql-update pg "INSERT DATA { <http://ex.org/s> <http://ex.org/p> <http://ex.org/old> }")
+    (let ((named (list (cons (su-iri "pg") pg))))
+      (is (= 3 (sparql-update g "COPY DEFAULT TO <http://ex.org/pg>" named)))
+      (is (= 2 (triple-count pg)))
+      (is (= 2 (sparql-update g "CLEAR GRAPH <http://ex.org/pg>" named)))
+      (is (= 0 (triple-count pg)))
+      (is (= 1 (sparql-update g "INSERT { GRAPH <http://ex.org/pg> { ?s ?p ?o } } WHERE { ?s ?p <http://ex.org/o1> . BIND (<http://ex.org/o1> AS ?o) }" named)))
+      (is-true (su-has pg "s" "p" "o1")))))
 
 (defun su-json (json)
   (com.inuoe.jzon:parse json))

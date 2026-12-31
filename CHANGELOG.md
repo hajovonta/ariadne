@@ -52,7 +52,10 @@ starts from 2026-12-29; changes before that are only in the git history
   and `GRAPH` in templates), `LOAD`, `CLEAR`, `DROP`, `CREATE`, `ADD`,
   `MOVE` and `COPY`, with `SILENT`. A request may hold several
   operations separated by `;`, with `BASE` and `PREFIX` before any of
-  them. See `docs/api/sparql-update.md`.
+  them. Every triple a request removes, also by `CLEAR`, `DROP`, `COPY`
+  and `MOVE`, is written to the transaction log (`start-txlog`) and fires
+  the `:remove` graph events, as with `remove-triple`, and the operations
+  work on a `partitioned-graph`. See `docs/api/sparql-update.md`.
 - **`sparql-update` takes named graphs and returns them.** The new
   signature is `(sparql-update graph update-string &optional
   named-graphs)` and it returns `(values count named-graphs)`.
@@ -60,8 +63,10 @@ starts from 2026-12-29; changes before that are only in the git history
   takes it; graphs in it are changed in place, graphs the request creates
   are added to a copy of the list, and `DROP` / `MOVE` remove entries
   (the removed graph object keeps its triples, so code that still holds
-  it is not affected). Callers that use named graphs must keep the
-  second value. Calls with two arguments work as before.
+  it is not affected). `ADD`, `COPY` and `MOVE` between two names of one
+  graph object (or DEFAULT and a name for it) do nothing. Callers that
+  use named graphs must keep the second value. Calls with two arguments
+  work as before.
 - **The count `sparql-update` returns is the number of triples actually
   added plus actually removed.** It was the number of triples written in
   the request, so `INSERT DATA` of a triple that was already there, or
@@ -100,7 +105,7 @@ starts from 2026-12-29; changes before that are only in the git history
   seconds an `http:` / `https:` LOAD may take to connect and then to
   download the document (default 30, NIL for no limit; the download
   limit needs SBCL). The document is decoded with the charset of its
-  Content-Type, or as UTF-8 without one.
+  Content-Type (`utf8` is taken as UTF-8), or as UTF-8 without one.
 - The HTTP `/update` endpoint accepts the new operations on the server's
   graph, so a client can now run e.g. `CLEAR DEFAULT` or `DROP ALL` to
   empty it, or `DELETE` / `INSERT` ... `WHERE`. The endpoint has no named

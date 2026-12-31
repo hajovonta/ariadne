@@ -41,7 +41,16 @@ a caller that uses named graphs must keep the second return value.
 `DROP` and `MOVE` only remove the entry: the graph object keeps its
 triples, so code that still holds it (or the same object passed as GRAPH
 too) is not affected. `MOVE DEFAULT TO <g>` empties GRAPH, since the
-default graph can't be removed.
+default graph can't be removed. `ADD`, `COPY` and `MOVE` between two
+names of one graph object, or between DEFAULT and a name for GRAPH
+itself, do nothing, as for the same name.
+
+Every triple an operation removes, also by `CLEAR`, `DROP DEFAULT` /
+`ALL`, `COPY` and `MOVE`, is removed as `remove-triple` removes it: it is
+written to the graph's transaction log (`start-txlog`) and fires its
+`:remove` [graph events](graph-events.md). For a whole graph the events
+come after the graph is empty. A `partitioned-graph` works as GRAPH and
+as a named graph.
 
 These named graphs are not the quad index of `add-triple :graph-name`
 ([named graphs](named-graphs.md)); `sparql-update` does not read or
@@ -109,8 +118,9 @@ merge with blank nodes already in the store.
   `%XX` escapes are decoded as UTF-8) are read from the local disk.
 - `http:` and `https:` IRIs are fetched with Drakma, asking for Turtle,
   N-Triples or RDF/XML. A status other than 2xx is an error. The body is
-  decoded with the `charset` of its Content-Type, or as UTF-8 without
-  one; an unknown charset is an error. `*sparql-update-load-timeout*`
+  decoded with the `charset` of its Content-Type (`utf8` is read as
+  UTF-8), or as UTF-8 without one; an unknown charset is an error.
+  `*sparql-update-load-timeout*`
   (exported, default 30) is the number of seconds the connection, and
   then the whole download, may take before the LOAD fails; NIL means no
   limit. The download limit needs SBCL.
@@ -264,8 +274,9 @@ ADD ex:staff TO DEFAULT")
 empties the destination first. `MOVE` is `COPY` followed by dropping the
 source (for `MOVE DEFAULT TO <g>`, the default graph is emptied). The
 destination is created if missing; a missing source is an error unless
-`SILENT`. When source and destination are the same graph, nothing
-happens. Above, `COPY` added 2 triples, `MOVE` added 2 to ex:staff and
+`SILENT`. When source and destination are the same graph (the same
+name, or two names for one graph object), nothing happens and the count
+is 0. Above, `COPY` added 2 triples, `MOVE` added 2 to ex:staff and
 removed ex:people and its 2 triples from the store, and `ADD` added 2.
 
 #### LOAD

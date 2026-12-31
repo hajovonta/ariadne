@@ -2324,14 +2324,18 @@ known, else by the extension of IRI (.rdf, .owl, .xml)?"
 (defun sparql-update-decode-body (octets content-type)
   "The text of the HTTP body OCTETS: decoded with the charset parameter
 of the media type CONTENT-TYPE, or as UTF-8 (the encoding of Turtle and
-N-Triples) when there is none. Signals an error for a charset babel
-doesn't know."
+N-Triples) when there is none; utf8 is taken as UTF-8. Signals an error
+for a charset babel doesn't know. The charset name is looked up, not
+interned, so a server can't add symbols to KEYWORD."
   (let* ((charset (and content-type
                        (cl-ppcre:register-groups-bind (cs)
                            ("(?i);\\s*charset\\s*=\\s*\"?([^\";\\s]+)" content-type)
                          cs)))
-         (encoding (if charset (intern (string-upcase charset) :keyword) :utf-8)))
-    (unless (ignore-errors (babel-encodings:get-character-encoding encoding))
+         (encoding (if charset
+                       (let ((name (string-upcase charset)))
+                         (find-symbol (if (string= name "UTF8") "UTF-8" name) :keyword))
+                       :utf-8)))
+    (unless (and encoding (ignore-errors (babel-encodings:get-character-encoding encoding)))
       (error "SPARQL Update: LOAD: unknown charset ~A" charset))
     (babel:octets-to-string (coerce (or octets #()) '(vector (unsigned-byte 8)))
                             :encoding encoding)))
@@ -2416,8 +2420,25 @@ become new blank nodes. Returns (values count named)."
       (error "SPARQL Update: ~A: graph <~A> does not exist" what iri)))
 
 (defun sparql-update-empty-graph (graph)
-  "Remove every triple of GRAPH. Returns the number removed."
-  (prog1 (triple-count graph) (clear-graph graph)))
+  "Remove every triple of GRAPH as REMOVE-TRIPLE does: each removal is
+written to the transaction log and fires the :remove graph events. A
+plain GRAPH is emptied with CLEAR-GRAPH, then the log entries and events
+follow (REMOVE-TRIPLE one triple at a time takes time quadratic in the
+number of triples with the same predicate). Any other graph class (e.g.
+PARTITIONED-GRAPH, or a subclass with its own REMOVE-TRIPLE methods) gets
+REMOVE-TRIPLE for each triple. Returns the number removed."
+  (if (eq (class-of graph) (find-class 'graph))
+      (bt:with-lock-held ((graph-lock graph))
+        (let ((triples (get-triples graph)))
+          (clear-graph graph)
+          (dolist (tr triples)
+            (let ((s (triple-subject tr)) (p (triple-predicate tr)) (o (triple-object tr)))
+              (txlog-write graph :remove s p o)
+              (fire-graph-events graph :remove s p o)))
+          (length triples)))
+      (loop for tr in (get-triples graph)
+            count (remove-triple graph (triple-subject tr) (triple-predicate tr)
+                                 (triple-object tr)))))
 
 (defun sparql-update-clear-drop (g op named)
   "CLEAR and DROP (SPARQL 1.1 Update 3.1.2, 3.2.2): CLEAR removes the
@@ -2452,17 +2473,18 @@ DEFAULT) to another. ADD inserts the source triples into the destination
 (created if missing), COPY empties the destination first, MOVE is COPY
 followed by DROP of the source (a named source loses its alist entry,
 DEFAULT is emptied). Nothing happens when source and destination are the
-same graph. A missing source graph is an error. Returns (values count
-named)."
+same graph: the same name, or two names (or DEFAULT and a name) for the
+same graph object. A missing source graph is an error. Returns (values
+count named)."
   (destructuring-bind (&key silent from to) (rest op)
     (declare (ignore silent))
     (let* ((kind (first op))
            (what (symbol-name kind))
            (source (if (eq from :default) g (sparql-update-require-graph from named what)))
+           (old-dest (if (eq to :default) g (sparql-update-graph to named)))
            (count 0))
-      (unless (equal from to)
-        ;; Take the source triples first: the destination may be the
-        ;; same graph object under another name
+      (unless (or (equal from to) (eq source old-dest))
+        ;; Take the source triples before the destination is emptied
         (let ((triples (get-triples source))
               (dest g))
           (unless (eq to :default)
