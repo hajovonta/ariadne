@@ -1,38 +1,347 @@
 # SPARQL UPDATE
 
-Execute SPARQL UPDATE operations via string parsing.
+Run SPARQL 1.1 Update requests against a graph and its named graphs.
+
+All operations of [SPARQL 1.1 Update](https://www.w3.org/TR/sparql11-update/)
+are implemented: `INSERT DATA`, `DELETE DATA`, `DELETE WHERE`,
+`DELETE` / `INSERT` ... `WHERE` (with `WITH`, `USING`, `USING NAMED` and
+`GRAPH` in templates), `LOAD`, `CLEAR`, `DROP`, `CREATE`, `ADD`, `MOVE`
+and `COPY`, each with `SILENT` where the grammar allows it. A request may
+hold several operations separated by `;`, with `BASE` and `PREFIX`
+before any of them. W3C test results: [conformance](../conformance.md#sparql-11-update).
 
 ## `sparql-update`
 
 ```lisp
-(sparql-update graph update-string)
+(sparql-update graph update-string &optional named-graphs)
+;; => count, named-graphs
 ```
 
-Execute a SPARQL UPDATE string. Supports INSERT DATA, DELETE DATA, and DELETE WHERE. Returns the number of triples affected.
+Execute the SPARQL 1.1 Update request UPDATE-STRING. Returns two values:
+the number of triples changed and the updated list of named graphs.
+Called with two arguments it works as before: the request changes GRAPH
+and the first value is the count.
 
-### INSERT DATA
+### Graph store
+
+The request works on a graph store made of:
+
+- the **default graph**: GRAPH, changed in place;
+- the **named graphs**: NAMED-GRAPHS, an alist `(iri . graph)` of
+  separate graph objects. This is the same shape `sparql-via-algebra`
+  takes for FROM / FROM NAMED and `GRAPH`, so the same list can be used
+  for queries and updates.
+
+A named graph exists when it has an entry in the alist, even if the graph
+is empty. Graphs already in the list are changed in place. Graphs the
+request creates (`CREATE`, `INSERT` or `LOAD` into a new graph, `ADD` /
+`COPY` / `MOVE` to a new graph) are added to a copy of the list, and
+`DROP` and `MOVE` remove entries. The list passed in is not modified, so
+a caller that uses named graphs must keep the second return value.
+`DROP` and `MOVE` also empty the graph object they remove, so code that
+still holds that object sees an empty graph.
+
+These named graphs are not the quad index of `add-triple :graph-name`
+([named graphs](named-graphs.md)); `sparql-update` does not read or
+change that index.
+
+### Count
+
+The first value is the number of triples actually added plus the number
+actually removed, over all operations of the request. Inserting a triple
+that is already there, or deleting one that isn't, counts 0. `CLEAR`,
+`DROP`, `COPY` and `MOVE` count the triples they remove and add (`COPY` of
+a 1-triple graph onto a 2-triple graph counts 3: 2 removed, 1 added).
+
+### Errors and SILENT
+
+The whole request is parsed (`parse-sparql-update`) before anything is
+changed, so a syntax error leaves the store as it was. Besides the
+grammar, the parser enforces the restrictions of SPARQL 1.1 §19.8:
+
+- no variables in `INSERT DATA` / `DELETE DATA`;
+- no blank nodes in `DELETE DATA`, `DELETE WHERE` or `DELETE` templates;
+- no `GRAPH` inside `GRAPH`;
+- a blank node label used in `INSERT DATA` may not occur in another
+  operation of the same request.
+
+The `WHERE` part of `DELETE` / `INSERT` goes through the same checks as a
+query.
+
+The operations then run in order. An operation that fails signals an
+error and ends the request: `CREATE` of a graph that exists, `CLEAR` /
+`DROP` of a graph that doesn't, `ADD` / `COPY` / `MOVE` from a graph that
+doesn't, or a `LOAD` that can't read or parse its document. **Changes
+made by the earlier operations of the request stay**; there is no
+rollback. For all or nothing on the default graph, wrap the call in
+`(with-transaction (g) ...)`; it does not restore the named graphs,
+which are separate graph objects.
+
+With `SILENT`, an error in that operation is ignored: the operation does
+nothing and the request goes on.
+
+### LOAD
+
+`LOAD <iri>` adds the triples of the document to the default graph;
+`LOAD <iri> INTO GRAPH <g>` adds them to the named graph `<g>` (created
+if missing). Blank nodes of the document get new labels, so they never
+merge with blank nodes already in the store.
+
+- `file:` IRIs (`file:///path`, `file://localhost/path`, `file:/path`;
+  `%XX` escapes are decoded as UTF-8) are read from the local disk.
+- `http:` and `https:` IRIs are fetched with Drakma, asking for Turtle,
+  N-Triples or RDF/XML. A status other than 2xx is an error.
+- RDF/XML is parsed with `import-rdf-xml` when the Content-Type is
+  `application/rdf+xml`, `application/xml` or `text/xml`, or, without a
+  known Content-Type, when the path ends in `.rdf`, `.owl` or `.xml`.
+  Everything else is parsed as Turtle (which covers N-Triples), with the
+  document IRI as base.
+
+The schemes LOAD may use are in the special variable
+`*sparql-update-load-schemes*` (exported, default `("file" "http"
+"https")`). LOAD of any other scheme is an error. Bind it to restrict
+LOAD, for example when the update string comes from someone you don't
+trust:
 
 ```lisp
-(sparql-update g "PREFIX ex: <http://ex.org/>
-INSERT DATA { ex:alice ex:knows ex:bob . ex:bob ex:age \"25\" }")
+(let ((*sparql-update-load-schemes* nil))   ; no LOAD at all
+  (sparql-update g untrusted-request))
+```
+
+The HTTP `/update` endpoint of the web server binds it to NIL, so remote
+clients can't make the server read local files or fetch URLs.
+
+### Examples
+
+#### INSERT DATA and DELETE DATA
+
+```lisp
+(defparameter *g* (make-graph))
+
+(sparql-update *g* "PREFIX ex: <http://ex.org/>
+INSERT DATA { ex:alice ex:knows ex:bob . ex:bob ex:age 25 }")
+;; => 2, NIL
+
+;; Already there: nothing added
+(sparql-update *g* "INSERT DATA { <http://ex.org/alice> <http://ex.org/knows> <http://ex.org/bob> }")
+;; => 0, NIL
+
+(sparql-update *g* "DELETE DATA { <http://ex.org/alice> <http://ex.org/knows> <http://ex.org/bob> }")
+;; => 1, NIL
+```
+
+Data is read as in a query: `;` and `,` lists, `a` for `rdf:type`,
+numbers, `true` / `false` (stored as `T` / NIL, as `import-turtle` stores
+them), language tags and datatypes. A `[]` or `_:x` in `INSERT DATA`
+becomes a new blank node, one per label per request.
+
+#### DELETE WHERE
+
+The pattern is matched as a whole (a join), and the triples of every
+solution are deleted:
+
+```lisp
+(defparameter *g2* (make-graph))
+(sparql-update *g2* "PREFIX ex: <http://ex.org/>
+INSERT DATA { ex:alice ex:knows ex:bob , ex:carol . ex:bob ex:name \"Bob\" }")
+;; => 3, NIL
+
+(sparql-update *g2* "PREFIX ex: <http://ex.org/>
+DELETE WHERE { ?x ex:knows ?y . ?y ex:name ?n }")
+;; => 2, NIL
+;; Deleted: alice knows bob, bob name "Bob".
+;; Kept: alice knows carol (carol has no name, so no solution).
+```
+
+#### Working with named graphs
+
+The examples below share one store. The helper keeps the returned
+named-graph list:
+
+```lisp
+(defparameter *store* (make-graph))
+(defparameter *named* nil)
+
+(defun update (request)
+  (multiple-value-bind (count named) (sparql-update *store* request *named*)
+    (setf *named* named)
+    count))
+
+(update "PREFIX ex: <http://ex.org/>
+INSERT DATA { GRAPH ex:people { ex:carol ex:age 40 . ex:dave ex:age 30 } }")
 ;; => 2
+(mapcar #'car *named*)
+;; => ("http://ex.org/people")
 ```
 
-### DELETE DATA
+#### DELETE / INSERT ... WHERE with WITH
+
+`WITH` sets the graph that the `WHERE` pattern reads and that the
+templates without `GRAPH` write to. `WHERE` is evaluated once, then all
+deletions are made, then all insertions:
 
 ```lisp
-(sparql-update g "DELETE DATA { <http://ex.org/alice> <http://ex.org/knows> <http://ex.org/bob> }")
+(update "PREFIX ex: <http://ex.org/>
+WITH ex:people
+DELETE { ?p ex:age ?a }
+INSERT { ?p ex:age ?b }
+WHERE  { ?p ex:age ?a BIND(?a + 1 AS ?b) }")
+;; => 4   (2 removed, 2 added; carol is 41, dave 31)
+```
+
+A template triple whose terms are unbound in a solution, or not valid in
+their position (a literal subject, a predicate that isn't an IRI), is
+skipped. Blank nodes in an `INSERT` template become a new blank node for
+each solution.
+
+#### USING
+
+`USING` and `USING NAMED` set the dataset of `WHERE`, like `FROM` and
+`FROM NAMED` in a query. The templates still write to the default graph
+(or the `WITH` graph):
+
+```lisp
+(update "PREFIX ex: <http://ex.org/>
+INSERT { ?p a ex:Person }
+USING ex:people
+WHERE { ?p ex:age ?a }")
+;; => 2   (into the default graph)
+```
+
+#### GRAPH in templates
+
+```lisp
+(update "PREFIX ex: <http://ex.org/>
+INSERT { GRAPH ex:seniors { ?p ex:age ?a } }
+WHERE  { GRAPH ex:people { ?p ex:age ?a FILTER(?a >= 35) } }")
+;; => 1   (creates ex:seniors with carol's age)
+```
+
+#### CREATE, CLEAR, DROP
+
+```lisp
+(update "PREFIX ex: <http://ex.org/>
+CREATE GRAPH ex:archive ;
+CLEAR GRAPH ex:seniors ;
+DROP SILENT GRAPH ex:missing")
+;; => 1   (ex:archive exists and is empty, ex:seniors is empty,
+;;         the DROP of a missing graph is ignored)
+
+(update "DROP GRAPH <http://ex.org/missing>")
+;; error: SPARQL Update: DROP: graph <http://ex.org/missing> does not exist
+(update "CREATE GRAPH <http://ex.org/archive>")
+;; error: SPARQL Update: CREATE: graph <http://ex.org/archive> already exists
+```
+
+`CLEAR` empties graphs and keeps their entries; `DROP` removes them.
+Both take `GRAPH <iri>`, `DEFAULT`, `NAMED` (all named graphs) or `ALL`.
+The default graph always exists: `DROP DEFAULT` empties it.
+
+#### ADD, COPY, MOVE
+
+```lisp
+(update "PREFIX ex: <http://ex.org/>
+COPY DEFAULT TO ex:archive ;
+MOVE ex:people TO ex:staff ;
+ADD ex:staff TO DEFAULT")
+;; => 8
+```
+
+`ADD` adds the triples of the source graph to the destination. `COPY`
+empties the destination first. `MOVE` is `COPY` followed by dropping the
+source (for `MOVE DEFAULT TO <g>`, the default graph is emptied). The
+destination is created if missing; a missing source is an error unless
+`SILENT`. When source and destination are the same graph, nothing
+happens. Above, `COPY` added 2 triples, `MOVE` added 2 to ex:staff and
+removed 2 from ex:people (whose entry is gone), and `ADD` added 2.
+
+#### LOAD
+
+```lisp
+;; /tmp/data.ttl contains: <http://ex.org/erin> <http://ex.org/age> 22 .
+(update "LOAD <file:///tmp/data.ttl> INTO GRAPH <http://ex.org/loaded>")
 ;; => 1
+
+(update "LOAD SILENT <ftp://example.org/data.ttl>")
+;; => 0
+(update "LOAD <ftp://example.org/data.ttl>")
+;; error: SPARQL Update: LOAD can't read <ftp://example.org/data.ttl>: scheme not supported
 ```
 
-### DELETE WHERE
-
-Bulk delete by pattern matching with variables:
+#### An error in the middle of a request
 
 ```lisp
-;; Delete all triples about alice
-(sparql-update g "DELETE WHERE { <http://ex.org/alice> ?p ?o }")
+(update "PREFIX ex: <http://ex.org/>
+INSERT DATA { ex:x ex:y ex:z } ;
+DROP GRAPH ex:missing")
+;; error: SPARQL Update: DROP: graph <http://ex.org/missing> does not exist
+(has-triple-p *store* "http://ex.org/x" "http://ex.org/y" "http://ex.org/z")
+;; => T   (the INSERT DATA before the error was applied)
 
-;; Delete everything
-(sparql-update g "DELETE WHERE { ?s ?p ?o }")
+(update "INSERT DATA { ?s <http://ex.org/p> 1 }")
+;; error: SPARQL Update: variable ?S in INSERT DATA   (nothing changed)
 ```
+
+## `parse-sparql-update`
+
+```lisp
+(parse-sparql-update update-string)
+;; => list of operations
+```
+
+Parse a SPARQL 1.1 Update request without running it. Returns the
+operations in request order, or NIL for an empty request. Signals an error
+for a syntax error or one of the restrictions listed under
+[Errors and SILENT](#errors-and-silent). Use it to check a request before
+running it.
+
+```lisp
+(parse-sparql-update "PREFIX ex: <http://ex.org/>
+INSERT DATA { ex:a ex:p 1 } ;
+DROP SILENT GRAPH ex:g ;
+COPY DEFAULT TO ex:g")
+;; => ((:INSERT-DATA (("http://ex.org/a" "http://ex.org/p" #<rdf-literal 1^^...#integer> NIL)))
+;;     (:DROP :SILENT T :TARGET (:GRAPH "http://ex.org/g"))
+;;     (:COPY :SILENT NIL :FROM :DEFAULT :TO "http://ex.org/g"))
+
+(parse-sparql-update "DELETE DATA { _:b <http://ex.org/p> 1 }")
+;; error: SPARQL Update: blank node in DELETE DATA
+```
+
+The operations are:
+
+| Operation | Form |
+|-----------|------|
+| INSERT DATA | `(:insert-data quads)` |
+| DELETE DATA | `(:delete-data quads)` |
+| DELETE WHERE | `(:delete-where quads)` |
+| DELETE / INSERT ... WHERE | `(:modify :with iri :delete quads :insert quads :using iris :using-named iris :where query)` |
+| LOAD | `(:load :silent b :source iri :into iri-or-nil)` |
+| CLEAR, DROP | `(:clear :silent b :target target)`, `(:drop ...)`; target is `(:graph iri)`, `:default`, `:named` or `:all` |
+| CREATE | `(:create :silent b :graph iri)` |
+| ADD, MOVE, COPY | `(:add :silent b :from g :to g)`, `(:move ...)`, `(:copy ...)`; g is `:default` or an IRI |
+
+A quad is `(subject predicate object graph)`, where graph is NIL for the
+default graph, else the IRI or variable of the enclosing `GRAPH` block.
+Terms are as the query parser makes them: IRIs are strings, variables are
+symbols such as `?S`, literals are interned `rdf-literal` objects, `true`
+is `T` and `false` is `ariadne::*sparql-false*`; `_:x` labels stay
+strings, and `[]` and collection cells are variables named `?_ANON...` /
+`?_COLL...`. The `:where` query is what `parse-sparql` gives for
+`SELECT * WHERE { ... }`:
+
+```lisp
+(parse-sparql-update "PREFIX ex: <http://ex.org/>
+WITH ex:g DELETE { ?s ex:p ?o } WHERE { ?s ex:p ?o }")
+;; => ((:MODIFY :WITH "http://ex.org/g" :DELETE ((?S "http://ex.org/p" ?O NIL))
+;;      :INSERT NIL :USING NIL :USING-NAMED NIL
+;;      :WHERE (SELECT ("*") (WHERE (?S "http://ex.org/p" ?O)))))
+```
+
+## HTTP endpoint
+
+The web server's `/update` endpoint runs `sparql-update` on the server's
+graph with the `update` parameter and returns `{"success": true,
+"mutationCount": count}` or `{"error": message}`. It passes no named
+graphs, so a request that writes to a named graph succeeds but the named
+graph is not kept. LOAD is refused there (see [LOAD](#load)).

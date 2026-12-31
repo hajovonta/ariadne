@@ -25,6 +25,16 @@ starts from 2026-12-29; changes before that are only in the git history
 - The W3C SPARQL 1.0 query suite is now run too (`--suite sparql10`):
   470/481. The 11 failures need lexical forms, which Ariadne doesn't keep
   (`"01"^^xsd:integer` is `1`; `"1"^^xsd:boolean` is stored as false).
+- The W3C SPARQL 1.1 Update tests are now run too (`--suite update`;
+  `--suite all` now runs the SPARQL 1.1 query, SPARQL 1.0 query and
+  Update suites): 157/157, of which 94 are evaluation tests and 63 syntax
+  tests. An evaluation test passes when the default graph and the named
+  graphs after the request are isomorphic to the expected ones. The
+  runner counts a missing named graph as empty, and no test expects a
+  request to fail or loads a real document, so graph existence after
+  `CREATE` / `DROP`, errors without `SILENT` and `LOAD` of files are
+  checked only by the fiveam suite `:sparql-update-11`. Details in
+  `docs/conformance.md`.
 - SHACL: the runners check only that `sh:conforms` is correct, which the
   W3C SHACL test suite calls partial compliance. The docs now say so
   instead of "100% conformance". Full validation reports are not
@@ -33,6 +43,61 @@ starts from 2026-12-29; changes before that are only in the git history
 
 ### Changed
 
+- **`sparql-update` runs all of SPARQL 1.1 Update.** It used to match
+  the start of the string against `INSERT DATA`, `DELETE DATA` and
+  `DELETE WHERE` and signal "Unsupported SPARQL UPDATE operation" for
+  anything else. It now parses the request with the SPARQL 1.1 grammar
+  and runs every operation: `INSERT DATA`, `DELETE DATA`, `DELETE WHERE`,
+  `DELETE` / `INSERT` ... `WHERE` (with `WITH`, `USING`, `USING NAMED`
+  and `GRAPH` in templates), `LOAD`, `CLEAR`, `DROP`, `CREATE`, `ADD`,
+  `MOVE` and `COPY`, with `SILENT`. A request may hold several
+  operations separated by `;`, with `BASE` and `PREFIX` before any of
+  them. See `docs/api/sparql-update.md`.
+- **`sparql-update` takes named graphs and returns them.** The new
+  signature is `(sparql-update graph update-string &optional
+  named-graphs)` and it returns `(values count named-graphs)`.
+  NAMED-GRAPHS is an alist `(iri . graph)`, as `sparql-via-algebra`
+  takes it; graphs in it are changed in place, graphs the request creates
+  are added to a copy of the list, and `DROP` / `MOVE` remove entries
+  (and empty the removed graph object). Callers that use named graphs
+  must keep the second value. Calls with two arguments work as before.
+- **The count `sparql-update` returns is the number of triples actually
+  added plus actually removed.** It was the number of triples written in
+  the request, so `INSERT DATA` of a triple that was already there, or
+  `DELETE DATA` of one that wasn't, counted 1 and now counts 0. `CLEAR`,
+  `DROP`, `COPY` and `MOVE` count the triples they remove and add. The
+  HTTP `/update` endpoint reports this count as `mutationCount`.
+- **Update data is read as in a query**, so some requests store
+  different triples than before: `a` is `rdf:type` (it was stored as the
+  predicate IRI `"a"`), numbers are typed literals (they were an error),
+  `true` / `false` are stored as `T` / NIL as `import-turtle` stores them
+  (they were the IRIs `"true"` / `"false"`), `;` and `,` lists work, and
+  `GRAPH <g> { ... }` blocks write to the named graph `<g>`. A `[]` or
+  `_:x` in `INSERT DATA` becomes a new blank node, one per label per
+  request (the label was stored as written). Triples that are not RDF (a
+  literal subject, a literal or blank node predicate) are skipped.
+- **Invalid update requests signal an error before anything is
+  changed.** The old matching accepted, or applied part of, requests with
+  variables in `INSERT DATA` / `DELETE DATA`, blank nodes in
+  `DELETE DATA`, `DELETE WHERE` or `DELETE` templates, a `GRAPH` inside a
+  `GRAPH`, two operations without `;` between them, or an `INSERT DATA`
+  blank node label used again in another operation. The whole request is
+  now parsed first. When a later operation fails at run time (e.g.
+  `DROP` of a graph that doesn't exist, without `SILENT`), the error ends
+  the request and the earlier operations stay applied; there is no
+  rollback.
+- New exported function `parse-sparql-update`: parses an Update request
+  into a list of operations without running it.
+- New exported special variable `*sparql-update-load-schemes*`, the IRI
+  schemes `LOAD` may read, default `("file" "http" "https")`. From Lisp,
+  `LOAD` can therefore read any local file the process can read and fetch
+  URLs; bind the variable (e.g. to NIL) when running update strings from
+  untrusted sources. The HTTP `/update` endpoint binds it to NIL, so it
+  refuses `LOAD` (it failed there before too).
+- The HTTP `/update` endpoint accepts the new operations, so a client can
+  now run e.g. `CLEAR DEFAULT` or `DROP ALL` to empty the server's graph,
+  or `DELETE` / `INSERT` ... `WHERE`. The endpoint passes no named
+  graphs, so writes to a named graph are not kept.
 - **The SPARQL parser rejects invalid queries it used to accept**
   (grammar of SPARQL 1.1 §19): triples not separated by `.`
   (`?s ?p ?o ?s2 ?p2 ?o2`), SELECT or CONSTRUCT without a `{ }` clause,
@@ -100,6 +165,12 @@ starts from 2026-12-29; changes before that are only in the git history
 
 ### Fixed
 
+- **`sparql-update`: `DELETE WHERE` with several triple patterns matched
+  and deleted each pattern on its own**, so it deleted too much. For
+  example `DELETE WHERE { ?x :knows ?y . ?y :name ?n }` also deleted the
+  `:knows` triples of people without a name, and every `:name` triple.
+  The pattern is now matched as a whole (a join, SPARQL 1.1 Update
+  §3.1.3.3), and only the triples of its solutions are deleted.
 - **Turtle import: in `[ :p [ ... ] , [ ... ] , [ ... ] ]`, the blank
   nodes of an object list from the third one on were attached to the
   outer subject and predicate** instead of the enclosing blank node. Data

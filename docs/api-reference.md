@@ -171,7 +171,9 @@ Complete function reference for the Ariadne graph database. Click section header
 
 | Function | Signature | Description |
 |----------|-----------|-------------|
-| [`sparql-update`](api/sparql-update.md#sparql-update) | `(g update-string)` | Execute INSERT DATA, DELETE DATA, DELETE WHERE |
+| [`sparql-update`](api/sparql-update.md#sparql-update) | `(g update-string &optional named-graphs)` | Run a SPARQL 1.1 Update request (all operations); returns the count of triples changed and the updated named-graph alist |
+| [`parse-sparql-update`](api/sparql-update.md#parse-sparql-update) | `(update-string)` | Parse an Update request into a list of operations without running it |
+| [`*sparql-update-load-schemes*`](api/sparql-update.md#load) | variable | IRI schemes LOAD may read (default `("file" "http" "https")`) |
 
 ## [OWL/RDFS Reasoning](api/owl-reasoning.md)
 

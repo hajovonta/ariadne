@@ -71,8 +71,8 @@ Known gaps found outside the test suite: a double written in a query
 (SHACL's `sh:uniqueLang` test needs it kept apart from `"true"`, which
 Ariadne can't do because it stores values, not lexical forms).
 
-Not run: the SPARQL 1.1 Update suite, and the result format, federation,
-entailment, protocol and service description suites.
+Not run: the result format, federation, entailment, protocol and service
+description suites.
 
 ## SPARQL 1.0 Query
 
@@ -85,7 +85,8 @@ comparison:
 sbcl --load ~/quicklisp/setup.lisp --load run-sparql-w3c.lisp --run-all --suite sparql10
 ```
 
-`--suite all` runs both. Only the tests listed in each manifest's
+`--suite all` runs this suite, the SPARQL 1.1 Query categories above and
+the SPARQL 1.1 Update suite below. Only the tests listed in each manifest's
 `mf:entries` are run (a few withdrawn tests are defined in the files but
 left out of the lists). Data files are loaded with blank nodes kept apart
 per file, RDF/XML with `:string-literals t`, and the files named by FROM /
@@ -102,6 +103,76 @@ store, because it keeps literal values instead of lexical forms:
   one: open-eq-01, str-1, str-2, sameTerm-simple / -eq / -not-eq,
   Equality 1-1 / 1-2 (graph), Numbers: Distinct, All: Distinct.
 - `"1"^^xsd:boolean` is stored as false: Equality with bool.
+
+## SPARQL 1.1 Update
+
+The same runner runs the W3C SPARQL 1.1 Update tests
+(`test-data/rdf-tests/sparql/sparql11/manifest-sparql11-update.ttl`, 13
+directories): 94 evaluation tests and 63 syntax tests.
+
+```
+sbcl --load ~/quicklisp/setup.lisp --load run-sparql-w3c.lisp --run-all --suite update
+```
+
+An evaluation test builds the graph store of its `mf:action`: the
+`ut:data` files go into the default graph, and each `ut:graphData` file
+becomes the named graph whose IRI is its `rdfs:label`. Files are loaded
+as for the query tests, with blank nodes kept apart per file. The runner
+then calls `sparql-update` with the `ut:request` and builds the expected
+store from `mf:result` the same way (no `ut:data` means an empty default
+graph). The test passes when:
+
+- the default graph is isomorphic to the expected default graph;
+- each expected named graph is isomorphic to the actual graph with that
+  IRI (a missing actual graph counts as empty);
+- every actual named graph that the expected store doesn't list is empty.
+
+Graphs are compared as CONSTRUCT results are: blank nodes up to renaming,
+literals by datatype, language tag and lexical form, numeric and boolean
+literals by value. A syntax test passes when `parse-sparql-update` parses
+the request (positive tests) or signals an error (negative tests); this
+includes the 8 negative syntax tests in `delete-insert`, whose actions are
+Update requests too.
+
+| Category | Evaluation | Syntax | Pass | Fail |
+|----------|------------|--------|------|------|
+| add | 8 | 0 | 8 | 0 |
+| basic-update | 13 | 0 | 13 | 0 |
+| clear | 4 | 0 | 4 | 0 |
+| copy | 6 | 0 | 6 | 0 |
+| delete | 19 | 0 | 19 | 0 |
+| delete-data | 6 | 0 | 6 | 0 |
+| delete-insert | 9 | 8 | 17 | 0 |
+| delete-where | 6 | 0 | 6 | 0 |
+| drop | 4 | 0 | 4 | 0 |
+| move | 6 | 0 | 6 | 0 |
+| syntax-update-1 | 0 | 54 | 54 | 0 |
+| syntax-update-2 | 0 | 1 | 1 | 0 |
+| update-silent | 13 | 0 | 13 | 0 |
+| **Total** | **94** | **63** | **157** | **0** |
+
+All 157 tests pass. This is not a claim of full SPARQL 1.1 Update
+conformance, because the runner does not check everything an update
+does:
+
+- Graph existence. A missing named graph counts as empty and an extra
+  empty one is accepted, so the runner can't tell whether `CREATE` made a
+  graph or `DROP` removed one rather than emptying it. The fiveam suite
+  `:sparql-update-11` checks this (tests `update-create-drop-clear`,
+  `update-drop-clear-named-all`, `update-add-copy-move`).
+- Errors. Every evaluation test expects success (`ut:result ut:success`);
+  none checks that a request without SILENT fails, e.g. `DROP` of a
+  missing graph. The `update-silent` tests only check that the SILENT
+  forms change nothing. Errors are checked by the fiveam tests.
+- LOAD. The only LOAD tests (`load-silent`, `load-silent-into`) use an
+  unknown scheme with SILENT, so no document is loaded. Loading `file:`
+  documents (Turtle and RDF/XML) is checked by fiveam tests; `http:` /
+  `https:` LOAD is not tested anywhere, since the tests don't use the
+  network.
+- The count `sparql-update` returns is not part of the W3C tests; fiveam
+  tests check it.
+- Literal lexical forms are not kept, as for queries: an update that
+  copies `"01"^^xsd:integer` stores `1`. No update test depends on this.
 
 ## SHACL
 

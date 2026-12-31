@@ -14,7 +14,7 @@ A **graph database** in Common Lisp with SPARQL 1.1 queries, SHACL validation, G
 ### Query & Pattern Matching
 - **W3C SPARQL 1.1** — SELECT, ASK, CONSTRUCT, DESCRIBE, WHERE, FILTER, OPTIONAL, UNION, NOT EXISTS, MINUS, BIND, VALUES, GRAPH, subqueries, FROM. W3C SPARQL 1.1 query test suite, 13 evaluation and syntax categories: 328/328 with full results compared ([what is and isn't covered](docs/conformance.md))
 - **SPARQL String Parser** — Execute standard SPARQL query strings directly, including `DESCRIBE`
-- **SPARQL UPDATE** — `INSERT DATA`, `DELETE DATA`, `DELETE WHERE` via string parser and HTTP endpoint
+- **SPARQL 1.1 Update** — All operations: `INSERT DATA`, `DELETE DATA`, `DELETE WHERE`, `DELETE`/`INSERT ... WHERE` with `WITH`, `USING`, `USING NAMED` and `GRAPH`, `LOAD`, `CLEAR`, `DROP`, `CREATE`, `ADD`, `MOVE`, `COPY`, `SILENT`, on a default graph plus named graphs, via `sparql-update` and the HTTP endpoint (which refuses `LOAD`). W3C SPARQL 1.1 Update tests: 157/157 ([what is and isn't checked](docs/conformance.md#sparql-11-update))
 - **SPARQL SERVICE** — Federated queries to remote SPARQL endpoints via Drakma
 - **Aggregation** — `GROUP BY` with `HAVING`, `COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, `GROUP_CONCAT`, `SAMPLE`
 - **Property Paths** — Transitive (`+`), Kleene star (`*`), zero-or-one (`?`), inverse, alternative, bounded, sequence
@@ -172,6 +172,7 @@ Tested on SBCL and ECL.
 | `:sparql-filter-extended` | FILTER: boolean operators, NOT, BOUND, isLiteral, true/false |
 | `:sparql-evaluation` | Algebra evaluator: EXISTS with inner FILTERs, nested EXISTS, N-ary UNION, property paths in joins and EXISTS, zero-length paths, evaluation cost |
 | `:sparql-update` | SPARQL UPDATE: INSERT DATA, DELETE DATA |
+| `:sparql-update-11` | SPARQL 1.1 Update: request parser, named graphs, DELETE/INSERT WHERE, graph management, LOAD, counts, errors and SILENT |
 | `:sparql-endpoint` | SPARQL HTTP endpoint |
 | `:compact-index` | Compact index correctness |
 | `:thread-safety` | Concurrent reads and writes |
@@ -200,6 +201,7 @@ Tested on SBCL and ECL.
 |----------|------------------|--------|
 | SPARQL 1.1 Query (13 categories) | Full results, including ORDER BY order | 328/328 |
 | SPARQL 1.0 Query | Full results, including ORDER BY order | 470/481 |
+| SPARQL 1.1 Update (13 categories) | Default and named graphs after each request up to isomorphism; syntax tests parse / reject | 157/157 |
 | Turtle | Parse / reject only | 209/209 positive, 82/82 negative |
 | SHACL Core | `sh:conforms` only (partial compliance) | 98/98 |
 | SHACL-SPARQL | `sh:conforms` only (partial compliance) | 23/23 |

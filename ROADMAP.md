@@ -2,8 +2,10 @@
 
 ## Current Status (after v0.1.0, unreleased)
 
-- **Unit tests**: 62 fiveam suites, all passing (`(ariadne/tests:run-all-tests)`)
+- **Unit tests**: 63 fiveam suites, all passing (`(ariadne/tests:run-all-tests)`)
 - **W3C SPARQL 1.1 Query**: 328/328 in 13 categories with full results compared (until 2026-12-31 a runner that compared only row counts reported 328/328 while 262 passed; see [docs/conformance.md](docs/conformance.md))
+- **W3C SPARQL 1.0 Query**: 470/481 (the 11 failures need literal lexical forms, which Ariadne doesn't keep)
+- **W3C SPARQL 1.1 Update**: 157/157 (94 evaluation, 63 syntax); graph existence, errors and LOAD of real documents are checked by fiveam tests, not by the W3C tests (see [docs/conformance.md](docs/conformance.md#sparql-11-update))
 - **W3C SHACL Core**: `sh:conforms` correct on 98/98 (partial compliance; full reports not yet compared)
 - **W3C SHACL-SPARQL**: `sh:conforms` correct on 23/23 (partial compliance)
 - **W3C Turtle**: 209/209 positive and 82/82 negative syntax tests
@@ -28,7 +30,7 @@
 - [ ] Disk-backed B-tree indexes — handle graphs larger than RAM without full materialization
 
 ### Standards & Interoperability
-- [ ] SPARQL 1.1 Update: INSERT/DELETE with WHERE patterns (currently only INSERT DATA/DELETE DATA/DELETE WHERE)
+- [x] SPARQL 1.1 Update: all operations, including INSERT/DELETE with WHERE patterns, LOAD and graph management (W3C Update tests 157/157)
 - [ ] SPARQL 1.1 Graph Store HTTP Protocol
 - [ ] RDF-star / SPARQL-star — quoted triples for statement-level metadata
 - [ ] OWL 2 RL profile — extended reasoning beyond current RDFS/OWL subset
