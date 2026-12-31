@@ -423,10 +423,10 @@ halves to even)."
     (unless (every (lambda (c) (find c "smixq")) flags)
       (sparql-type-error "invalid regex flags ~S" flags))
     (cl-ppcre:create-scanner (if (find #\q flags) (cl-ppcre:quote-meta-chars pattern) pattern)
-                             :case-insensitive-mode (find #\i flags)
-                             :single-line-mode (find #\s flags)
-                             :multi-line-mode (find #\m flags)
-                             :extended-mode (find #\x flags))))
+                             :case-insensitive-mode (and (find #\i flags) t)
+                             :single-line-mode (and (find #\s flags) t)
+                             :multi-line-mode (and (find #\m flags) t)
+                             :extended-mode (and (find #\x flags) t))))
 
 (defun xpath-replacement (replacement)
   "XPath fn:replace replacement string -> cl-ppcre replacement: $N is
@@ -510,10 +510,29 @@ booleans as true / false, numbers without Lisp float markers."
           ((floatp x) (let ((*read-default-float-format* (type-of x))) (princ-to-string x)))
           (t (princ-to-string x)))))
 
+(defparameter +xsd-integer-derived+
+  (mapcar (lambda (n) (concatenate 'string "http://www.w3.org/2001/XMLSchema#" n))
+          '("integer" "nonPositiveInteger" "negativeInteger" "long" "int" "short" "byte"
+            "nonNegativeInteger" "unsignedLong" "unsignedInt" "unsignedShort" "unsignedByte"
+            "positiveInteger"))
+  "xsd:integer and the datatypes derived from it (XSD 1.1 Part 2, 3.4).")
+
+(defun sparql-number-value (x)
+  "The number X stands for in SPARQL, or NIL. The importers keep the
+lexical string for integer-derived datatypes they don't parse (xsd:short,
+xsd:int, ...); such a value is parsed here, so that data is unchanged."
+  (let ((v (lit-val x)))
+    (cond ((realp v) v)
+          ((and (stringp v) (rdf-literal-p x)
+                (member (rdf-literal-datatype x) +xsd-integer-derived+ :test #'equal))
+           (let ((s (string-trim '(#\Space #\Tab #\Newline #\Return) v)))
+             (and (cl-ppcre:scan "^[+-]?[0-9]+$" s) (parse-integer s))))
+          (t nil))))
+
 (defun sparql-numeric-type (x)
   "Numeric type of X for type promotion (17.3, op:numeric-*): :integer
 (xsd:integer and its derived types), :decimal, :float, :double, or NIL."
-  (let ((v (lit-val x))
+  (let ((v (sparql-number-value x))
         (dt (and (rdf-literal-p x) (rdf-literal-datatype x))))
     (cond ((not (realp v)) nil)
           ((null dt) (cond ((integerp v) :integer)
@@ -537,7 +556,7 @@ are held as single floats, as the importers store them."
 (defun sparql-exact (x type)
   "Value of X for arithmetic: exact for integers and decimals (a decimal
 held as a float is read back as the shortest rational it stands for)."
-  (let ((v (lit-val x)))
+  (let ((v (sparql-number-value x)))
     (if (and (member type '(:integer :decimal)) (floatp v)) (rationalize v) v)))
 
 (defun sparql-arithmetic (op args)
@@ -561,19 +580,133 @@ integer is a decimal; division by zero is an error."
             (sparql-type-error "division by zero")))
       (sparql-make-number (apply (symbol-function op) vals) type))))
 
+(defun sparql-raw-string-literal-p (x)
+  "Is X a Lisp string used as a plain literal? Data added with ADD-TRIPLE
+often holds plain literals as Lisp strings, which Ariadne doesn't tell
+apart from IRIs; one that has no IRI scheme (and isn't a blank node) is
+taken as a literal."
+  (and (stringp x) (not (rdf-literal-p x)) (not (blank-node-p x))
+       (not (cl-ppcre:scan "^[A-Za-z][A-Za-z0-9+.-]*:" x))))
+
+(defun sparql-comparison-category (x)
+  "Kind of X for the operator mapping of =, != and < (17.3): :numeric,
+:string (simple literal / xsd:string), :lang, :boolean, :datetime, :date,
+:other (a literal of another datatype), or NIL (IRI, blank node)."
+  (cond ((sparql-numeric-type x) :numeric)
+        ((sparql-boolean-term-p x) :boolean)
+        ((sparql-raw-string-literal-p x) :string)
+        ((rdf-literal-p x)
+         (let ((dt (rdf-literal-datatype x)))
+           (cond ((rdf-literal-language x) :lang)
+                 ((or (null dt) (equal dt +xsd-string+)) (if (stringp (rdf-literal-value x)) :string :other))
+                 ((and (equal dt +xsd-datetime+) (xsd-datetime-instant x)) :datetime)
+                 ((and (equal dt +xsd-date+) (xsd-datetime-instant x)) :date)
+                 (t :other))))
+        (t nil)))
+
+(defun xsd-days-from-civil (y m d)
+  "Days from 1970-01-01 to the proleptic Gregorian date Y-M-D."
+  (let* ((y (if (<= m 2) (1- y) y))
+         (era (floor y 400))
+         (yoe (- y (* era 400)))
+         (doy (+ (floor (+ (* 153 (+ m (if (> m 2) -3 9))) 2) 5) (1- d)))
+         (doe (+ (* yoe 365) (floor yoe 4) (- (floor yoe 100)) doy)))
+    (+ (* era 146097) doe -719468)))
+
+(defun xsd-datetime-instant (x)
+  "(values seconds timezone-p) of an xsd:dateTime or xsd:date literal X
+(seconds since 1970 in UTC, or local time without a timezone), or NIL if
+its lexical form is not valid."
+  (let ((lex (lit-val x)))
+    (when (stringp lex)
+      (multiple-value-bind (m r)
+          (cl-ppcre:scan-to-strings
+           "^(-?\\d{4,})-(\\d\\d)-(\\d\\d)(?:T(\\d\\d):(\\d\\d):(\\d\\d(?:\\.\\d+)?))?(Z|[+-]\\d\\d:\\d\\d)?$"
+           lex)
+        (when m
+          (flet ((n (i) (and (aref r i) (parse-integer (aref r i)))))
+            (let* ((secs (if (aref r 5)
+                             (let* ((str (aref r 5)) (dot (position #\. str)))
+                               (if dot
+                                   (+ (parse-integer str :end dot)
+                                      (/ (parse-integer str :start (1+ dot)) (expt 10 (- (length str) dot 1))))
+                                   (parse-integer str)))
+                             0))
+                   (tz (aref r 6))
+                   (offset (cond ((null tz) 0)
+                                 ((string= tz "Z") 0)
+                                 (t (* (if (char= (char tz 0) #\-) -1 1)
+                                       (+ (* 3600 (parse-integer tz :start 1 :end 3))
+                                          (* 60 (parse-integer tz :start 4 :end 6))))))))
+              (values (- (+ (* 86400 (xsd-days-from-civil (n 0) (n 1) (n 2)))
+                            (* 3600 (or (n 3) 0)) (* 60 (or (n 4) 0)) secs)
+                         offset)
+                      (not (null tz))))))))))
+
+(defun xsd-datetime-compare (a b)
+  "-1, 0 or 1, or :indeterminate (XSD 1.0 3.2.7.4: one value has a
+timezone, the other hasn't, and they are less than 14 hours apart)."
+  (multiple-value-bind (sa tza) (xsd-datetime-instant a)
+    (multiple-value-bind (sb tzb) (xsd-datetime-instant b)
+      (flet ((cmp (x y) (cond ((< x y) -1) ((> x y) 1) (t 0))))
+        (cond ((eq tza tzb) (cmp sa sb))
+              (tza (cond ((< sa (- sb 50400)) -1) ((> sa (+ sb 50400)) 1) (t :indeterminate)))
+              (t (cond ((< (+ sa 50400) sb) -1) ((> (- sa 50400) sb) 1) (t :indeterminate))))))))
+
+(defun sparql-same-term-p (a b)
+  "sameTerm: the same RDF term (literals are interned)."
+  (or (eq a b)
+      (and (stringp a) (stringp b) (not (rdf-literal-p a)) (not (rdf-literal-p b)) (string= a b))
+      (and (eq (sparql-comparison-category a) :string) (eq (sparql-comparison-category b) :string)
+           (string= (lit-val a) (lit-val b)))
+      (and (sparql-boolean-term-p a) (sparql-boolean-term-p b) (eq (not (lit-val a)) (not (lit-val b))))
+      (and (realp a) (realp b) (eql a b))))
+
 (defun sparql-equal (a b)
-  "RDFterm-equal, with numbers and booleans compared by value (17.4.1.7)."
-  (let ((ta (sparql-numeric-type a)) (tb (sparql-numeric-type b)))
-    (cond ((and ta tb) (= (sparql-exact a ta) (sparql-exact b tb)))
-          ((and (sparql-boolean-term-p a) (sparql-boolean-term-p b))
-           (eq (not (lit-val a)) (not (lit-val b))))
-          ((and (rdf-literal-p a) (rdf-literal-p b))
-           (and (equal (rdf-literal-value a) (rdf-literal-value b))
-                (equalp (rdf-literal-language a) (rdf-literal-language b))
-                (or (rdf-literal-language a)
-                    (equal (or (rdf-literal-datatype a) +xsd-string+)
-                           (or (rdf-literal-datatype b) +xsd-string+)))))
-          (t (equal (lit-val a) (lit-val b))))))
+  "= (17.3): numbers, strings, booleans and dates by value; literals of
+other datatypes by RDFterm-equal (17.4.1.7), a type error when they are
+not the same term. Literals of different known kinds are not equal.
+Signals a type error, else returns T or NIL."
+  (let ((ca (sparql-comparison-category a)) (cb (sparql-comparison-category b)))
+    (cond ((and ca (eq ca cb) (not (eq ca :other)))
+           (ecase ca
+             (:numeric (let ((ta (sparql-numeric-type a)) (tb (sparql-numeric-type b)))
+                         (= (sparql-exact a ta) (sparql-exact b tb))))
+             (:string (string= (lit-val a) (lit-val b)))
+             (:lang (and (equal (lit-val a) (lit-val b))
+                         (string-equal (rdf-literal-language a) (rdf-literal-language b))))
+             (:boolean (eq (not (lit-val a)) (not (lit-val b))))
+             ((:datetime :date)
+              (let ((c (xsd-datetime-compare a b)))
+                (when (eq c :indeterminate) (sparql-type-error "indeterminate date comparison"))
+                (= c 0)))))
+          ((sparql-same-term-p a b) t)
+          ;; A language-tagged literal only equals language-tagged ones
+          ;; (rdf:langString is a known datatype), even against a literal
+          ;; of an unknown datatype
+          ((and ca cb (or (eq ca :lang) (eq cb :lang))) nil)
+          ((and ca cb (or (eq ca :other) (eq cb :other)))
+           (sparql-type-error "can't compare ~S and ~S" a b))
+          (t nil))))
+
+(defun sparql-compare (op a b)
+  "< > <= >= (17.3) on numbers, strings, booleans, dateTimes and dates of
+the same kind; anything else is a type error."
+  (let ((ca (sparql-comparison-category a)) (cb (sparql-comparison-category b)))
+    (unless (and ca (eq ca cb) (member ca '(:numeric :string :boolean :datetime :date)))
+      (sparql-type-error "can't compare ~S and ~S with ~A" a b op))
+    (let ((c (ecase ca
+               (:numeric (let ((x (sparql-exact a (sparql-numeric-type a)))
+                               (y (sparql-exact b (sparql-numeric-type b))))
+                           (cond ((< x y) -1) ((> x y) 1) ((= x y) 0) (t :indeterminate))))
+               (:string (let ((x (lit-val a)) (y (lit-val b)))
+                          (cond ((string< x y) -1) ((string> x y) 1) (t 0))))
+               (:boolean (let ((x (if (lit-val a) 1 0)) (y (if (lit-val b) 1 0)))
+                           (cond ((< x y) -1) ((> x y) 1) (t 0))))
+               ((:datetime :date) (xsd-datetime-compare a b)))))
+      (when (eq c :indeterminate) (sparql-type-error "indeterminate comparison of ~S and ~S" a b))
+      (ecase (intern (symbol-name op) :cl)
+        (< (< c 0)) (> (> c 0)) (<= (<= c 0)) (>= (>= c 0))))))
 
 (defun xsd-nan-p (x) (and (floatp x) (/= x x)))
 (defun xsd-inf-p (x) (and (floatp x) (= x x) (> (abs x) most-positive-double-float)))
@@ -769,6 +902,8 @@ solution (17.4.2.9).")
            ((eq op '=) (equal (lit-val (first args)) (lit-val (second args))))
            ((eq op '/=) (not (equal (lit-val (first args)) (lit-val (second args)))))
            ((sym-name-equal op "!=") (not (equal (lit-val (first args)) (lit-val (second args)))))
+           ((and *sparql-semantics* (member (symbol-name op) '("<" ">" "<=" ">=") :test #'string=))
+            (sparql-compare op (first args) (second args)))
            ((eq op '<) (shacl-safe-compare #'< #'string< (first args) (second args)))
            ((eq op '>) (shacl-safe-compare #'> #'string> (first args) (second args)))
            ((eq op '<=) (shacl-safe-compare #'<= #'string<= (first args) (second args)))
@@ -784,7 +919,8 @@ solution (17.4.2.9).")
             (or (rdf-literal-p (first args))
                 (numberp (first args))
                 (member (first args) '(t nil))))
-           ((sym-name-equal op "ISIRI")
+           ((sym-name-equal op "SAMETERM") (sparql-same-term-p (first args) (second args)))
+           ((or (sym-name-equal op "ISIRI") (sym-name-equal op "ISURI"))
             (let ((v (first args)))
               (and (stringp v) (not (rdf-literal-p v))
                    (not (and (> (length v) 1) (string= "_:" v :end2 2))))))
@@ -794,15 +930,17 @@ solution (17.4.2.9).")
                    (>= (length v) 2)
                    (char= #\_ (char v 0)) (char= #\: (char v 1)))))
            ((sym-name-equal op "LANG")
-            (let ((v (first args)))
-              (if (rdf-literal-p v)
-                  (or (rdf-literal-language v) "")
-                  "")))
+            (let* ((v (first args))
+                   (tag (if (rdf-literal-p v) (or (rdf-literal-language v) "") "")))
+              (cond ((not *sparql-semantics*) tag)
+                    ((or (rdf-literal-p v) (realp v) (sparql-boolean-term-p v))
+                     (intern-literal tag +xsd-string+))
+                    (t (sparql-type-error "LANG of a non-literal ~S" v)))))
            ((sym-name-equal op "LANGMATCHES")
             (let ((tag (lit-val (first args)))
                   (range (lit-val (second args))))
               (and (stringp tag) (stringp range)
-                   (or (string= range "*")
+                   (or (and (string= range "*") (plusp (length tag)))
                        (string-equal tag range)
                        (and (> (length tag) (length range))
                             (char= #\- (char tag (length range)))

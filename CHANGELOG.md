@@ -22,6 +22,9 @@ starts from 2026-12-29; changes before that are only in the git history
   says what the runner checks and what it doesn't (e.g. suites that
   aren't run). The runner also checks that ORDER BY results come in the
   expected order (9 tests, where the sort keys are projected variables).
+- The W3C SPARQL 1.0 query suite is now run too (`--suite sparql10`):
+  470/481. The 11 failures need lexical forms, which Ariadne doesn't keep
+  (`"01"^^xsd:integer` is `1`; `"1"^^xsd:boolean` is stored as false).
 - SHACL: the runners check only that `sh:conforms` is correct, which the
   W3C SHACL test suite calls partial compliance. The docs now say so
   instead of "100% conformance". Full validation reports are not
@@ -30,6 +33,25 @@ starts from 2026-12-29; changes before that are only in the git history
 
 ### Changed
 
+- **The SPARQL parser rejects invalid queries it used to accept**
+  (grammar of SPARQL 1.1 §19): triples not separated by `.`
+  (`?s ?p ?o ?s2 ?p2 ?o2`), SELECT or CONSTRUCT without a `{ }` clause,
+  `FILTER ?x` without brackets, OPTIONAL / MINUS / GRAPH without `{`, a
+  blank node as predicate or in an expression, `[] .` alone, and the same
+  blank node label in two basic graph patterns. A query that relied on
+  one of these now signals an error.
+- **SPARQL `=`, `!=`, `<`, `>`, `<=`, `>=` follow the operator mapping of
+  §17.3.** Numbers, strings, booleans, `xsd:dateTime` and `xsd:date` are
+  compared by value; `<` on values of different kinds (e.g. a number and
+  a string) is a type error, so the row is dropped (it was false, so
+  `!(?x < 1)` kept it); `=` / `!=` on two different literals of a
+  datatype Ariadne doesn't know is a type error; a language-tagged
+  literal never equals a literal without a tag. Literals of the
+  integer-derived types (`xsd:short`, `xsd:int`, ...) are numbers (they
+  were compared as strings). The DSL is not affected.
+- `SELECT *` from `sparql` / `sparql-via-algebra` no longer returns the
+  hidden variables the parser makes for `[]`, collections and blank node
+  labels.
 - **SPARQL FROM / FROM NAMED now set the dataset (SPARQL 1.1 §13.2).**
   The default graph is the merge of the FROM graphs, and the named graphs
   are the FROM NAMED ones; IRIs are looked up in the named graphs passed
@@ -78,6 +100,27 @@ starts from 2026-12-29; changes before that are only in the git history
 
 ### Fixed
 
+- **Turtle import: in `[ :p [ ... ] , [ ... ] , [ ... ] ]`, the blank
+  nodes of an object list from the third one on were attached to the
+  outer subject and predicate** instead of the enclosing blank node. Data
+  imported from such Turtle had wrong triples.
+- `import-rdf-xml`: `rdf:parseType="Resource"` nests (only one level
+  worked, and datatypes inside it were lost). New keyword
+  `:string-literals t` stores plain literals as `xsd:string` literals, as
+  `import-turtle` does; by default they stay Lisp strings, as before.
+- SPARQL: `sameTerm` and `isURI` were not implemented ("Disallowed filter
+  operation"); `langMatches(?t, "*")` matched the empty tag; the `x` flag
+  of REGEX signalled an error; the EBV of a literal of an unknown datatype
+  was true (it is a type error); `LANG` returns an `xsd:string` literal;
+  a blank node label in a pattern (`_:b ?p ?o`) matched only the node
+  with that label (it is a variable); `SELECT REDUCED` was a syntax error.
+- SPARQL: a FILTER in a group nested inside OPTIONAL
+  (`OPTIONAL { { P FILTER(F) } }`) was applied as the OPTIONAL's own
+  condition and saw the variables outside it.
+- SPARQL syntax: collections and `[ ]` nest in subject and object
+  position, `( )` is `rdf:nil`, a `[ ... ]` or `( ... )` may stand alone,
+  `; FILTER(...)` after a property list, extension function calls with a
+  prefixed name (`ex:f(?x)`), and `[ ... ]` in CONSTRUCT templates.
 - SPARQL syntax: `$x` is the same variable as `?x` (a `$x` in a pattern
   was a constant that matched nothing); `ASK WHERE { ... }` is accepted;
   a `.` after `OPTIONAL { ... }`, `GRAPH`, `MINUS`, a `{ }` group, FILTER

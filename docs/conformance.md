@@ -71,9 +71,37 @@ Known gaps found outside the test suite: a double written in a query
 (SHACL's `sh:uniqueLang` test needs it kept apart from `"true"`, which
 Ariadne can't do because it stores values, not lexical forms).
 
-Not run: the SPARQL 1.0 test suite (`sparql10/`), the SPARQL 1.1 Update
-suite, and the result format, federation, entailment, protocol and
-service description suites.
+Not run: the SPARQL 1.1 Update suite, and the result format, federation,
+entailment, protocol and service description suites.
+
+## SPARQL 1.0 Query
+
+The same runner runs the W3C SPARQL 1.0 query suite
+(`test-data/rdf-tests/sparql/sparql10/`, the 29 directories of
+`manifest-evaluation.ttl` and `manifest-syntax.ttl`), with the same
+comparison:
+
+```
+sbcl --load ~/quicklisp/setup.lisp --load run-sparql-w3c.lisp --run-all --suite sparql10
+```
+
+`--suite all` runs both. Only the tests listed in each manifest's
+`mf:entries` are run (a few withdrawn tests are defined in the files but
+left out of the lists). Data files are loaded with blank nodes kept apart
+per file, RDF/XML with `:string-literals t`, and the files named by FROM /
+FROM NAMED are passed as named graphs. Tests with
+`mf:resultCardinality mf:LaxCardinality` (REDUCED) compare solutions as
+sets.
+
+Result: **470/481**. All 11 failures depend on things Ariadne doesn't
+store, because it keeps literal values instead of lexical forms:
+
+- Non-canonical lexical forms: `"01"^^xsd:integer` and `"1"^^xsd:integer`
+  are the same term in Ariadne (and so are `"1.0"` and `"1.0e0"` as
+  doubles), so pattern matching, sameTerm, STR and DISTINCT treat them as
+  one: open-eq-01, str-1, str-2, sameTerm-simple / -eq / -not-eq,
+  Equality 1-1 / 1-2 (graph), Numbers: Distinct, All: Distinct.
+- `"1"^^xsd:boolean` is stored as false: Equality with bool.
 
 ## SHACL
 

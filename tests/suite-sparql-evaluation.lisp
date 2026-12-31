@@ -920,3 +920,158 @@ are used"
         (is (null (rows "SELECT ?s FROM NAMED <http://g/2> { ?s ex:p ex:o }"))
             "FROM NAMED alone leaves the default graph empty")
         (is (eq t (sparql-via-algebra g "ASK FROM <http://g/1> { ?s ?p ?o }" named)))))))
+
+(test turtle-object-list-of-blank-nodes-inside-blank-node
+  "[ :q [ ... ] , [ ... ] , [ ... ] ]: every blank node of the object list
+belongs to the enclosing blank node (from the third one on they went to
+the outer subject)"
+  (let ((g (make-graph :name "sev-ttl-bnodes")))
+    (import-turtle g "<http://s> <http://p> [ <http://q> [ <http://r> 1 ] , [ <http://r> 2 ] , [ <http://r> 3 ] ] .
+<http://s> <http://p2> [ <http://q> 4 ] , [ <http://q> 5 ] , [ <http://q> 6 ] .")
+    (is (= 1 (length (get-triples g :subject "http://s" :predicate "http://p"))))
+    (is (= 3 (length (get-triples g :predicate "http://q" :subject
+                                  (triple-object (first (get-triples g :subject "http://s" :predicate "http://p")))))))
+    (is (= 3 (length (get-triples g :subject "http://s" :predicate "http://p2"))))
+    (is (= 13 (length (get-triples g))))))
+
+(defun sev-cmp-graph ()
+  (let ((g (make-graph :name "sev-cmp")))
+    (import-turtle g "@prefix ex: <http://example.org/> . @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+ex:n ex:v 2 . ex:s ex:v \"b\" . ex:t ex:v \"x\"^^ex:unknown . ex:u ex:v \"y\"^^ex:unknown .
+ex:sh ex:v \"3\"^^xsd:short .
+ex:d1 ex:d \"2006-08-23\"^^xsd:date . ex:d2 ex:d \"2006-08-23Z\"^^xsd:date . ex:d3 ex:d \"2001-01-01\"^^xsd:date .
+ex:t1 ex:dt \"2006-08-23T09:00:00+01:00\"^^xsd:dateTime . ex:t2 ex:dt \"2006-08-23T08:00:00Z\"^^xsd:dateTime .")
+    g))
+
+(test sparql-comparison-operator-mapping
+  "< and > compare values of the same kind; other pairs are a type error,
+so the row is dropped whether or not the comparison is negated"
+  (let ((g (sev-cmp-graph)))
+    (is (equal '(("n") ("sh")) (sev-rows g "?s ex:v ?v FILTER(?v > 1)")))
+    (is (equal '(("s")) (sev-rows g "?s ex:v ?v FILTER(?v > \"a\")")))
+    (is (equal '(("n") ("sh")) (sev-rows g "?s ex:v ?v FILTER(!(?v < 1))"))
+        "a string or unknown literal compared with a number is an error, not false")
+    (is (equal '(("sh")) (sev-rows g "?s ex:v ?v FILTER(?v + 1 = 4)")) "xsd:short is a number")))
+
+(test sparql-equality-unknown-datatypes
+  "= and != on literals of an unknown datatype: the same term is equal,
+different terms are a type error (neither = nor != holds)"
+  (let ((g (sev-cmp-graph)))
+    (is (equal '(("t")) (sev-rows g "?s ex:v ?v FILTER(?v = \"x\"^^ex:unknown)")))
+    (is (null (sev-rows g "?s ex:v ?v FILTER(?v != \"x\"^^ex:unknown)"))
+        "t is the same term; every other literal is not known to differ from it")
+    (is (equal '(("n") ("sh")) (sev-rows g "?s ex:v ?v FILTER(?v != \"b\")"))
+        "a number differs from a string; an unknown-datatype literal is an error")
+    (is (equal '(("n") ("s") ("sh") ("t") ("u")) (sev-rows g "?s ex:v ?v FILTER(?v != \"x\"@en)"))
+        "a language-tagged literal differs from any literal without a tag")))
+
+(test sparql-date-comparison
+  "xsd:date and xsd:dateTime compare by time instant; a value without a
+timezone is indeterminate when within 14 hours of one with a timezone"
+  (let ((g (sev-cmp-graph)))
+    (is (equal '(("d1") ("d2")) (sev-rows g "?s ex:d ?v FILTER(?v > \"2006-08-22\"^^<http://www.w3.org/2001/XMLSchema#date>)")))
+    (is (equal '(("d3")) (sev-rows g "?s ex:d ?v FILTER(?v < \"2006-08-22Z\"^^<http://www.w3.org/2001/XMLSchema#date>)")))
+    (is (equal '(("t1") ("t2")) (sev-rows g "?s ex:dt ?v FILTER(?v = \"2006-08-23T08:00:00Z\"^^<http://www.w3.org/2001/XMLSchema#dateTime>)"))
+        "09:00+01:00 is 08:00Z")))
+
+(test sparql-sameterm-isuri-langmatches-regex-x
+  "sameTerm and isURI are implemented; langMatches(lang(?x), \"*\") needs a
+language tag; REGEX accepts the x flag"
+  (let ((g (make-graph :name "sev-builtins")))
+    (import-turtle g "@prefix ex: <http://example.org/> . ex:a ex:p ex:b , \"s\" , \"t\"@en , \"ac\" .")
+    (is (equal '(("b")) (sev-rows g "ex:a ex:p ?o FILTER sameTerm(?o, ex:b)" :select "?o")))
+    (is (equal '(("b")) (sev-rows g "ex:a ex:p ?o FILTER isURI(?o)" :select "?o")))
+    (is (= 1 (length (sev-rows g "ex:a ex:p ?o FILTER langMatches(lang(?o), \"*\")" :select "?o"))))
+    (is (= 1 (length (sev-rows g "ex:a ex:p ?o FILTER regex(?o, \" a c \", \"x\")" :select "?o"))))))
+
+(test sparql-blank-node-in-pattern-is-a-variable
+  "_:b in a WHERE pattern matches any node and is not returned by SELECT *"
+  (let ((g (make-graph :name "sev-bnode-var")))
+    (sev-add g "a" "p" "b")
+    (is (equal '(("b")) (sev-rows g "_:x ex:p ?o" :select "?o")))
+    (is (equal '(("b")) (sev-rows g "_:x ex:p ?o" :select "*")))
+    (is (equal '(("b")) (sev-rows g "_:x ex:p ?o" :select "REDUCED ?o")))))
+
+(test rdf-xml-nested-parse-type-resource
+  "rdf:parseType=\"Resource\" nests; :string-literals stores plain literals
+as xsd:string literals"
+  (let ((g (make-graph :name "sev-rdfxml"))
+        (xml "<?xml version=\"1.0\"?><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" xmlns:x=\"http://x/\">
+<rdf:Description rdf:about=\"http://x/s\"><x:p rdf:parseType=\"Resource\"><x:q rdf:parseType=\"Resource\"><x:r rdf:datatype=\"http://www.w3.org/2001/XMLSchema#integer\">1</x:r></x:q><x:n>Alice</x:n></x:p></rdf:Description></rdf:RDF>"))
+    (import-rdf-xml g xml)
+    (let* ((b1 (triple-object (first (get-triples g :subject "http://x/s" :predicate "http://x/p"))))
+           (b2 (triple-object (first (get-triples g :subject b1 :predicate "http://x/q")))))
+      (is (eql 1 (ariadne::lit-val (triple-object (first (get-triples g :subject b2 :predicate "http://x/r"))))))
+      (is (equal "Alice" (triple-object (first (get-triples g :subject b1 :predicate "http://x/n"))))
+          "plain literals stay Lisp strings by default"))
+    (let ((h (make-graph :name "sev-rdfxml2")))
+      (import-rdf-xml h xml :string-literals t)
+      (is (rdf-literal-p (triple-object (first (get-triples h :predicate "http://x/n"))))))))
+
+(test sparql-collections-and-blank-nodes-anywhere
+  "Collections and [ ] nest in subject and object position; ( ) is rdf:nil;
+a [ ... ] or ( ... ) with content may stand alone"
+  (let ((g (make-graph :name "sev-coll")))
+    (import-turtle g "@prefix ex: <http://example.org/> .
+( ex:a ) ex:p ( [ ex:q 1 ] 57 ) . () ex:r 2 . ex:s ex:t [ ex:u [ ex:v 3 ] ] .")
+    (is (= 1 (length (sev-query g "( ex:a ) ex:p ( [ ex:q 1 ] 57 )" :select "*"))))
+    (is (equal '((2)) (mapcar (lambda (r) (mapcar #'ariadne::lit-val r)) (sev-query g "() ex:r ?n" :select "?n"))))
+    (is (= 1 (length (sev-query g "( ex:a ) ex:p ?o" :select "?o"))))
+    (is (= 1 (length (sev-query g "ex:s ex:t [ ex:u [ ex:v ?n ] ]" :select "?n"))))
+    (is (= 1 (length (sev-query g "[ ex:u [ ex:v 3 ] ]" :select "*"))) "[ ... ] alone")))
+
+(test sparql-syntax-errors-now-rejected
+  "Invalid queries the parser used to accept"
+  (let ((g (make-graph :name "sev-syntax")))
+    (dolist (q '("SELECT *"
+                 "SELECT * { <a> <b> <c> <d> <e> <f> . }"
+                 "SELECT * { ?s ?p ?o FILTER ?o }"
+                 "SELECT * { OPTIONAL FILTER (?x) }"
+                 "SELECT * { <a> _:b <c> }"
+                 "SELECT * { <a> <b> _:x FILTER(_:x) }"
+                 "SELECT * { [] . }"
+                 "SELECT * { _:a ?p ?v . OPTIONAL { _:a ?q 1 } }"
+                 "ASK { _:a <p> ?h { ?s <m> ?h } UNION { ?h <n> ?s } _:a <q> ?x }"
+                 "CONSTRUCT"))
+      (let ((rejected (handler-case (progn (sparql-via-algebra g q) nil) (error () t))))
+        (is-true rejected "accepted: ~A" q)))))
+
+(test sparql-syntax-now-accepted
+  "Valid queries the parser used to reject"
+  (let ((g (sev-basic-graph)))
+    (dolist (q '("PREFIX ex: <http://example.org/> SELECT * { ex:x ex:p ?o ; FILTER(BOUND(?o)) }"
+                 "PREFIX ex: <http://example.org/> SELECT * { ?s ?p ?o FILTER ex:f(?s, ?o) }"
+                 "SELECT * { ( ( ) ) }"
+                 "SELECT * { ( [] [] ) }"))
+      (let ((err (handler-case (progn (sparql-via-algebra g q) nil) (error (e) (princ-to-string e)))))
+        (is (null err) "rejected: ~A (~A)" q err)))))
+
+(test sparql-construct-template-blank-node-lists
+  "[ ... ] in a CONSTRUCT template, as subject (alone) or object, nested"
+  (let ((g (make-graph :name "sev-ct")))
+    (sev-add g "a" "p" "b")
+    (let ((r (sparql-via-algebra g "PREFIX ex: <http://example.org/> CONSTRUCT { [ ex:s ?s ; ex:o ?o ] . ?s ex:q [ ex:v ?o , [ ex:w 1 ] ] } WHERE { ?s ex:p ?o }")))
+      (is (= 6 (length r)))
+      (is (= 1 (count (sev-iri "a") r :key #'third :test #'equal)))
+      (is (= 1 (count (sev-iri "q") r :key #'second :test #'equal))))))
+
+(test sparql-filter-in-nested-group-of-optional
+  "OPTIONAL { { P FILTER(F) } }: F is evaluated inside the inner group, so
+it can't see variables bound outside the OPTIONAL"
+  (let ((g (make-graph :name "sev-opt-scope")))
+    (sev-add g "b1" "title" (intern-literal "T1" ariadne::+xsd-string+))
+    (sev-add g "b1" "price" (intern-literal 10 ariadne::+xsd-integer+))
+    (is (equal '((nil))
+               (sev-rows g "?b ex:title ?t OPTIONAL { { ?b ex:price ?p FILTER(?t = \"T1\") } }" :select "?p")))
+    (is (equal '((10))
+               (mapcar (lambda (r) (mapcar #'ariadne::lit-val r))
+                       (sev-query g "?b ex:title ?t OPTIONAL { ?b ex:price ?p FILTER(?t = \"T1\") }" :select "?p")))
+        "a FILTER of the OPTIONAL's own group sees the outer variables")))
+
+(test sparql-ebv-unknown-datatype-is-error
+  "FILTER(?x) on a literal of an unknown datatype is an error (dropped,
+also under !)"
+  (let ((g (make-graph :name "sev-ebv")))
+    (import-turtle g "@prefix ex: <http://example.org/> . ex:a ex:p \"foo\"^^ex:unknown . ex:b ex:p true .")
+    (is (equal '(("b")) (sev-rows g "?s ex:p ?v FILTER(?v)")))
+    (is (null (sev-rows g "?s ex:p ?v FILTER(!?v)")))))

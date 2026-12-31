@@ -862,6 +862,12 @@ Returns (remaining-toks anon-counter list-head-node)."
                   (multiple-value-bind (new-toks new-ac)
                       (parse-bnode-contents g toks prefixes anon-counter bnode base-uri)
                     (setf toks new-toks anon-counter new-ac))
+                  ;; Consume this blank node's "]" here: left in the stream,
+                  ;; the "]" branch would close the enclosing [ ... ] instead
+                  ;; (a third object of the list then went to the outer subject).
+                  (if (and toks (string= "]" (car toks)))
+                      (pop toks)
+                      (error "Unterminated blank node property list"))
                   (add-triple g subject predicate bnode :graph-name graph-name)
                   (setf expect-punct t)))
                ;; Collection as object

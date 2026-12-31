@@ -343,7 +343,17 @@ e.g. FILTER NOT EXISTS { ?p ... } after a pattern that multiplies the
     ((numberp val) t)
     ((and (stringp val) (zerop (length val))) nil)
     ((stringp val) t)
-    ((rdf-literal-p val) (sparql-ebv (rdf-literal-value val)))
+    ;; Numbers (also integer-derived types held as lexical strings),
+    ;; booleans and strings have an EBV; another datatype is a type error
+    ((and (rdf-literal-p val) (sparql-numeric-type val))
+     (let ((n (sparql-number-value val))) (not (or (zerop n) (and (floatp n) (/= n n))))))
+    ((and (rdf-literal-p val)
+          (let ((dt (rdf-literal-datatype val)))
+            (or (rdf-literal-language val) (null dt)
+                (member dt (list +xsd-string+ +xsd-boolean+ +rdf-langstring+) :test #'equal))))
+     (sparql-ebv (rdf-literal-value val)))
+    ((rdf-literal-p val)
+     (sparql-type-error "no effective boolean value for ~S" val))
     (t t)))
 
 
@@ -1102,9 +1112,15 @@ is applied at the end of the group, as without pushdown."
           ((and (consp e) (symbolp (car e)) (sym-name-equal (car e) "OPTIONAL"))
            (flush-bgp)
            (let* ((inner (translate-group (rest e)))
-                  ;; Check if inner is Filter(F, A) — extract F for LeftJoin
-                  (filter-expr (when (alg-filter-p inner) (alg-filter-expr inner)))
-                  (inner-pattern (if (alg-filter-p inner) (alg-filter-pattern inner) inner)))
+                  ;; If inner is Filter(F, A) — extract F for LeftJoin. Only a
+                  ;; FILTER of the OPTIONAL's own group: one from a nested
+                  ;; { ... FILTER } only looks like that after simplification
+                  ;; and must not see the variables outside its group.
+                  (own-filter-p (some (lambda (x) (and (consp x) (symbolp (car x))
+                                                       (sym-name-equal (car x) "FILTER")))
+                                      (rest e)))
+                  (filter-expr (when (and own-filter-p (alg-filter-p inner)) (alg-filter-expr inner)))
+                  (inner-pattern (if filter-expr (alg-filter-pattern inner) inner)))
              (setf g (make-left-join g inner-pattern (or filter-expr t)))))
           ;; MINUS {P}
           ((and (consp e) (symbolp (car e)) (sym-name-equal (car e) "MINUS"))
@@ -1287,6 +1303,13 @@ is applied at the end of the group, as without pushdown."
 ;;; New entry point: sparql-via-algebra
 ;;; ============================================================
 
+(defun sparql-hidden-variable-p (v)
+  "Is V a variable the parser made up ([] and collections, blank node
+labels in patterns), which SELECT * doesn't return?"
+  (let ((n (symbol-name v)))
+    (some (lambda (p) (and (> (length n) (length p)) (string= p n :end2 (length p))))
+          '("?_ANON" "?_COLL" "?_BN_"))))
+
 (defun sparql-merge-dataset-graphs (iris named-graphs)
   "The RDF merge of the graphs named IRIS in NAMED-GRAPHS (13.2.2): one
 graph alone is used as is; with several, blank nodes are kept apart
@@ -1361,7 +1384,9 @@ parsed query). VARS is the projection, the CONSTRUCT template, or * ."
            ;; Project to result rows
            (if (or (eq vars '*) (equal vars '("*")))
                (mapcar (lambda (mu)
-                         (mapcar #'cdr (remove-if (lambda (b) (null (cdr b))) mu)))
+                         (mapcar #'cdr (remove-if (lambda (b) (or (null (cdr b))
+                                                                  (sparql-hidden-variable-p (car b))))
+                                                  mu)))
                        results)
                (mapcar (lambda (mu)
                          (mapcar (lambda (v) (lookup-binding v mu)) vars))

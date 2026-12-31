@@ -20,9 +20,69 @@ string parser. See CHANGELOG.md."
   "Parse a SPARQL query string into an Ariadne DSL expression."
   (let ((tokens (sparql-tokenize str))
         (prefixes (make-hash-table :test 'equal)))
-    (let ((result (sparql-parse-query tokens prefixes)))
+    (let ((result (sparql-blank-nodes-to-variables (sparql-parse-query tokens prefixes))))
       (validate-sparql result)
       result)))
+
+(defun sparql-check-blank-node-scopes (elements)
+  "Signal a syntax error if a blank node label is used in two different
+basic graph patterns (19.6). A BGP is a run of triple patterns of one
+group; FILTERs don't break it, other group elements do."
+  (let ((owner (make-hash-table :test 'equal))
+        (next-id 0))
+    (labels ((triple-p (e)
+               (and (consp e) (= 3 (length e))
+                    (not (and (symbolp (car e)) (not (variable-p (car e)))))))
+             (tag (e)
+               (and (consp e) (symbolp (car e)) (not (variable-p (car e))) (symbol-name (car e))))
+             (note (label id)
+               (let ((old (gethash label owner)))
+                 (cond ((null old) (setf (gethash label owner) id))
+                       ((/= old id)
+                        (error "SPARQL: blank node ~A is used in two basic graph patterns" label)))))
+             (group (elts)
+               (let ((id (incf next-id)))
+                 (dolist (e elts)
+                   (cond ((triple-p e)
+                          (dolist (x (list (first e) (third e)))
+                            (when (blank-node-p x) (note x id))))
+                         ((member (tag e) '("FILTER" "EXISTS" "NOT-EXISTS") :test #'string-equal)
+                          (when (member (tag e) '("EXISTS" "NOT-EXISTS") :test #'string-equal)
+                            (group (rest e))))
+                         (t
+                          (setf id (incf next-id))
+                          (let ((tg (tag e)))
+                            (cond ((member tg '("OPTIONAL" "MINUS" "GROUP") :test #'string-equal)
+                                   (group (rest e)))
+                                  ((member tg '("GRAPH" "SERVICE") :test #'string-equal)
+                                   (group (third e)))
+                                  ((string-equal tg "UNION")
+                                   (dolist (b (rest e)) (when (consp b) (group (rest b)))))))
+                          (setf id (incf next-id))))))))
+      (group elements))))
+
+(defun sparql-blank-nodes-to-variables (expr)
+  "Blank node labels in the WHERE clause of EXPR (_:b) become variables
+?_BN_b that are not returned by SELECT * (18.2.1: blank nodes in a
+pattern act as variables). CONSTRUCT templates keep their blank nodes."
+  (let ((where (find-if (lambda (c) (and (consp c) (symbolp (car c)) (sym-name-equal (car c) "WHERE")))
+                        (cdr expr))))
+    (when where (sparql-check-blank-node-scopes (rest where))))
+  (labels ((walk (x)
+             (cond ((blank-node-p x)
+                    (intern (concatenate 'string "?_BN_" (string-upcase (subseq x 2))) :ariadne))
+                   ((consp x) (cons (walk (car x)) (walk (cdr x))))
+                   (t x))))
+    ;; The WHERE clause is the second element of ASK, a later one of
+    ;; SELECT and CONSTRUCT (whose second element, the template, is kept)
+    (if (consp expr)
+        (cons (first expr)
+              (mapcar (lambda (c)
+                        (if (and (consp c) (symbolp (car c)) (sym-name-equal (car c) "WHERE"))
+                            (walk c)
+                            c))
+                      (rest expr)))
+        expr)))
 
 (defun validate-sparql (expr)
   "Validate parsed SPARQL expression per spec. Signals error on invalid queries."
@@ -689,10 +749,13 @@ Returns (values remaining-tokens from-iris from-named-iris)."
 
 (defun sparql-parse-select (toks prefixes distinct-p)
   "Parse SELECT query."
-  ;; Check for DISTINCT
-  (when (and toks (string-equal (car toks) "DISTINCT"))
-    (pop toks)
-    (setf distinct-p t))
+  ;; DISTINCT, or REDUCED: duplicates *may* be removed (18.2.5.5); keeping
+  ;; them all is allowed, so REDUCED is evaluated like a plain SELECT.
+  (cond ((and toks (stringp (car toks)) (string-equal (car toks) "DISTINCT"))
+         (pop toks)
+         (setf distinct-p t))
+        ((and toks (stringp (car toks)) (string-equal (car toks) "REDUCED"))
+         (pop toks)))
   ;; Parse variable list (including expressions like (COUNT(?var) AS ?alias))
   (let ((vars nil)
         (projections nil))  ; list of (alias . expr) for computed columns
@@ -726,9 +789,10 @@ Returns (values remaining-tokens from-iris from-named-iris)."
     ;; Expect WHERE
     (when (and toks (string-equal (car toks) "WHERE"))
       (pop toks))
-    ;; Expect {
-    (when (and toks (string= (car toks) "{"))
-      (pop toks))
+    ;; Expect { (the WHERE clause is required)
+    (if (and toks (stringp (car toks)) (string= (car toks) "{"))
+        (pop toks)
+        (error "SPARQL: SELECT without a { WHERE } clause"))
     ;; Parse patterns and filters
     (multiple-value-bind (patterns filters toks-rest optionals unions binds)
         (sparql-parse-body toks prefixes)
@@ -1063,6 +1127,9 @@ tokenizer reads -1 as one token."
   "Parse primary: (expr), function(args), variable, literal, URI, true, false"
   (cond
     ((null toks) (values nil nil))
+    ;; Blank nodes are not allowed in expressions (grammar [119]-[121])
+    ((or (blank-node-p (car toks)) (equal (car toks) "[]"))
+     (error "SPARQL: blank node ~A in an expression" (car toks)))
     ;; Parenthesized expression
     ((and (stringp (car toks)) (string= (car toks) "("))
      (pop toks)
@@ -1083,7 +1150,8 @@ tokenizer reads -1 as one token."
           (cdr toks)
           (stringp (cadr toks))
           (string= (cadr toks) "(")
-          (alpha-char-p (char (car toks) 0)))
+          (or (alpha-char-p (char (car toks) 0))
+              (char= #\: (char (car toks) 0))))
      (let ((fname (let* ((raw (pop toks))
                          (colon (position #\: raw))
                          (ns (cond ((and colon (not (search "://" raw)))
@@ -1170,6 +1238,13 @@ tokenizer reads -1 as one token."
         ;; FILTER
         ((string-equal (car toks) "FILTER")
          (pop toks)
+         ;; Constraint (grammar [69]): BrackettedExpression, BuiltInCall or
+         ;; FunctionCall; FILTER ?x is not allowed
+         (unless (and toks (stringp (car toks))
+                      (or (string= (car toks) "(")
+                          (member (car toks) '("EXISTS" "NOT") :test #'string-equal)
+                          (and (cdr toks) (stringp (cadr toks)) (string= (cadr toks) "("))))
+           (error "SPARQL: FILTER needs a bracketted expression or a function call, got ~S" (car toks)))
          ;; FILTER NOT EXISTS { ... }
          (if (and toks (stringp (car toks)) (string-equal (car toks) "NOT")
                   (cdr toks) (stringp (cadr toks)) (string-equal (cadr toks) "EXISTS"))
@@ -1273,8 +1348,8 @@ tokenizer reads -1 as one token."
         ((string-equal (car toks) "GRAPH")
          (pop toks)
          (let ((graph-uri (sparql-resolve-term (pop toks) prefixes)))
-           (when (and toks (stringp (car toks)) (string= (car toks) "{"))
-             (pop toks))
+           (sparql-expect-open-brace toks "GRAPH")
+           (pop toks)
            ;; Check for subquery inside GRAPH: GRAPH ?g { SELECT ... }
            (if (and toks (stringp (car toks)) (string-equal (car toks) "SELECT"))
                (let ((sub-toks nil) (depth 1))
@@ -1302,8 +1377,8 @@ tokenizer reads -1 as one token."
         ;; OPTIONAL { ... }
         ((string-equal (car toks) "OPTIONAL")
          (pop toks)
-         (when (and toks (string= (car toks) "{"))
-           (pop toks))
+         (sparql-expect-open-brace toks "OPTIONAL")
+         (pop toks)
          (multiple-value-bind (opt-patterns opt-filters opt-rest)
              (sparql-parse-body toks prefixes)
            (setf toks opt-rest)
@@ -1316,8 +1391,8 @@ tokenizer reads -1 as one token."
         ;; MINUS { ... }
         ((string-equal (car toks) "MINUS")
          (pop toks)
-         (when (and toks (string= (car toks) "{"))
-           (pop toks))
+         (sparql-expect-open-brace toks "MINUS")
+         (pop toks)
          (multiple-value-bind (m-pats m-filts m-rest m-opts)
              (sparql-parse-body toks prefixes)
            (setf toks m-rest)
@@ -1413,155 +1488,105 @@ tokenizer reads -1 as one token."
              (push (list 'subquery (sparql-parse-select st prefixes nil)) patterns))))
         ;; Triple pattern: s p o .  (with property path detection)
         (t
-         (let ((s-tok (pop toks)))
-           ;; Handle blank node [ pred obj ; ... ] as subject or object
-           (when (and (stringp s-tok) (string= s-tok "["))
-             (let ((bnode (intern (format nil "?_ANON~A" (incf *sparql-anon-counter*)))))
-               ;; Parse predicate-object pairs inside [ ]
-               (loop while (and toks (not (string= (car toks) "]"))) do
-                 (let* ((bp-result (parse-sparql-path toks prefixes))
-                        (bp (car bp-result))
-                        (bo-toks (cdr bp-result))
-                        (bo-tok (pop bo-toks))
-                        (bo (if (and (stringp bo-tok) (string= bo-tok "["))
-                                ;; Nested blank node
-                                (let ((inner (intern (format nil "?_ANON~A" (incf *sparql-anon-counter*)))))
-                                  (loop while (and bo-toks (not (string= (car bo-toks) "]"))) do
-                                    (pop bo-toks))
-                                  (when bo-toks (pop bo-toks))
-                                  inner)
-                                (let ((v (sparql-resolve-term bo-tok prefixes)))
-                                  (if (numberp v) (intern-literal v (if (integerp v) +xsd-integer+ +xsd-decimal+)) v)))))
-                   (setf toks bo-toks)
-                   (push (list bnode bp bo) patterns)
-                   (when (and toks (stringp (car toks)) (string= (car toks) ";"))
-                     (pop toks))))
-               (when (and toks (string= (car toks) "]"))
-                 (pop toks))
-               (setf s-tok bnode)))
-           ;; After blank node subject: PropertyListPath is optional per grammar
-           ;; If next token is . } or end, skip predicate-object reading
-           (unless (and (symbolp s-tok)
-                        (let ((n (symbol-name s-tok)))
-                          (and (> (length n) 6) (string= "?_ANON" (subseq n 0 6))))
-                        (or (null toks)
-                            (and (stringp (car toks))
-                                 (member (car toks) '("." "}" ";" ")") :test #'string=))))
-           (let* ((s (sparql-resolve-term s-tok prefixes))
-                ;; Parse property path expression
-                (path-result (parse-sparql-path toks prefixes))
-                (p (car path-result))
-                (o-toks (cdr path-result))
-                (o (let ((o-tok (pop o-toks)))
-                     (cond
-                       ((and (stringp o-tok) (string= o-tok "["))
-                         ;; Blank node as object
-                         (let ((bnode (intern (format nil "?_ANON~A" (incf *sparql-anon-counter*)))))
-                           (loop while (and o-toks (not (string= (car o-toks) "]"))) do
-                             (let* ((bp-r (parse-sparql-path o-toks prefixes))
-                                    (bp (car bp-r))
-                                    (bo-toks (cdr bp-r))
-                                    (bo (let ((v (sparql-resolve-term (pop bo-toks) prefixes)))
-                                          (if (numberp v) (intern-literal v (if (integerp v) +xsd-integer+ +xsd-decimal+)) v))))
-                               (setf o-toks bo-toks)
-                               (push (list bnode bp bo) patterns)
-                               (when (and o-toks (stringp (car o-toks)) (string= (car o-toks) ";"))
-                                 (pop o-toks))))
-                           (when (and o-toks (string= (car o-toks) "]"))
-                             (pop o-toks))
-                           bnode))
-                       ((and (stringp o-tok) (string= o-tok "("))
-                         ;; RDF collection as object
-                         (let ((items nil))
-                           (loop while (and o-toks (not (and (stringp (car o-toks)) (string= (car o-toks) ")")))) do
-                             (let ((item-tok (pop o-toks)))
-                               (if (and (stringp item-tok) (string= item-tok "["))
-                                   ;; Blank node in collection
-                                   (let ((bn (intern (format nil "?_ANON~A" (incf *sparql-anon-counter*)))))
-                                     (loop while (and o-toks (not (and (stringp (car o-toks)) (string= (car o-toks) "]")))) do
-                                       (let* ((bp-r (parse-sparql-path o-toks prefixes))
-                                              (bp (car bp-r))
-                                              (bo-toks (cdr bp-r))
-                                              (bo (let ((v (sparql-resolve-term (pop bo-toks) prefixes)))
-                                                    (if (numberp v) (intern-literal v (if (integerp v) +xsd-integer+ +xsd-decimal+)) v))))
-                                         (setf o-toks bo-toks)
-                                         (push (list bn bp bo) patterns)
-                                         (when (and o-toks (stringp (car o-toks)) (string= (car o-toks) ";"))
-                                           (pop o-toks))))
-                                     (when (and o-toks (string= (car o-toks) "]"))
-                                       (pop o-toks))
-                                     (push bn items))
-                                   (push (sparql-resolve-pattern-term item-tok prefixes) items))))
-                           (when (and o-toks (string= (car o-toks) ")"))
-                             (pop o-toks))
-                           ;; Build rdf:first/rdf:rest chain
-                           (setf items (nreverse items))
-                           (let ((rdf-first "http://www.w3.org/1999/02/22-rdf-syntax-ns#first")
-                                 (rdf-rest "http://www.w3.org/1999/02/22-rdf-syntax-ns#rest")
-                                 (rdf-nil "http://www.w3.org/1999/02/22-rdf-syntax-ns#nil"))
-                           (if (null items)
-                               rdf-nil
-                               (let ((head (intern (format nil "?_COLL~A" (incf *sparql-anon-counter*))))
-                                     (cur nil))
-                                 (dolist (item items)
-                                   (let ((node (if cur (intern (format nil "?_COLL~A" (incf *sparql-anon-counter*))) head)))
-                                     (when cur
-                                       (push (list cur rdf-rest node) patterns))
-                                     (push (list node rdf-first item) patterns)
-                                     (setf cur node)))
-                                 (push (list cur rdf-rest rdf-nil) patterns)
-                                 head)))))
-                       (t (let ((v (sparql-resolve-term o-tok prefixes)))
-                            (if (numberp v) (intern-literal v (if (integerp v) +xsd-integer+ +xsd-decimal+)) v)))))))
-           (setf toks o-toks)
-           ;; Validate triple terms are not punctuation (catches malformed patterns)
-           (when (or (and (stringp s) (member s '("." "}" "{" ";" ",") :test #'string=))
-                     (and (stringp p) (member p '("." "}" "{" ";" ",") :test #'string=))
-                     (and (stringp o) (member o '("." "}" "{" ";" ",") :test #'string=)))
-             (error "Malformed triple pattern"))
-           (push (list s p o) patterns)
-           ;; Handle ; (same subject, new predicate-object pairs)
-           (loop while (and toks (stringp (car toks)) (string= (car toks) ";")
-                            (cdr toks) (not (string= (cadr toks) "}"))) do
-             (pop toks)
-             (let* ((pr (parse-sparql-path toks prefixes))
-                    (p2 (car pr))
-                    (o2-toks (cdr pr))
-                    (o2 (let ((o2-tok (pop o2-toks)))
-                          (if (and (stringp o2-tok) (string= o2-tok "["))
-                              (let ((bnode (intern (format nil "?_ANON~A" (incf *sparql-anon-counter*)))))
-                                (loop while (and o2-toks (not (string= (car o2-toks) "]"))) do
-                                  (let* ((bp-r (parse-sparql-path o2-toks prefixes))
-                                         (bp (car bp-r))
-                                         (bo-toks (cdr bp-r))
-                                         (bo (let ((v (sparql-resolve-term (pop bo-toks) prefixes)))
-                                               (if (numberp v) (intern-literal v (if (integerp v) +xsd-integer+ +xsd-decimal+)) v))))
-                                    (setf o2-toks bo-toks)
-                                    (push (list bnode bp bo) patterns)
-                                    (when (and o2-toks (stringp (car o2-toks)) (string= (car o2-toks) ";"))
-                                      (pop o2-toks))))
-                                (when (and o2-toks (string= (car o2-toks) "]"))
-                                  (pop o2-toks))
-                                bnode)
-                              (let ((v (sparql-resolve-term o2-tok prefixes)))
-                                (if (numberp v) (intern-literal v (if (integerp v) +xsd-integer+ +xsd-decimal+)) v))))))
-               (setf toks o2-toks)
-               (push (list s p2 o2) patterns)
-               ;; Handle , (same subject and predicate, new object)
-               (loop while (and toks (stringp (car toks)) (string= (car toks) ",")) do
-                 (pop toks)
-                 (let ((o3 (let ((v (sparql-resolve-term (pop toks) prefixes)))
-                             (if (numberp v) (intern-literal v (if (integerp v) +xsd-integer+ +xsd-decimal+)) v))))
-                   (push (list s p2 o3) patterns)))))
-           ;; Handle , after first triple (same subject and predicate, new object)
-           (loop while (and toks (stringp (car toks)) (string= (car toks) ",")) do
-             (pop toks)
-             (let ((o2 (let ((v (sparql-resolve-term (pop toks) prefixes)))
-                         (if (numberp v) (intern-literal v (if (integerp v) +xsd-integer+ +xsd-decimal+)) v))))
-               (push (list s p o2) patterns))))))
+         (multiple-value-bind (triples rest) (sparql-parse-triples-same-subject toks prefixes)
+           (setf toks rest)
+           (dolist (tr triples) (push tr patterns)))
+         ;; TriplesBlock (grammar [55]): triples are separated by '.'
+         (unless (or (null toks)
+                     (and (stringp (car toks))
+                          (or (member (car toks) '("." "}" "{") :test #'string=)
+                              (and (not (position #\: (car toks)))
+                                   (member (car toks) +sparql-group-keywords+ :test #'string-equal)))))
+           (error "SPARQL: expected '.' after a triple pattern, got ~S" (car toks)))
          (when (and toks (stringp (car toks)) (string= (car toks) "."))
            (pop toks)))))
     (values (nreverse patterns) (nreverse filters) toks (nreverse optionals) (nreverse unions) (nreverse binds))))
+
+(defun sparql-expect-open-brace (toks keyword)
+  "Signal a syntax error unless TOKS starts with {."
+  (unless (and toks (stringp (car toks)) (string= (car toks) "{"))
+    (error "SPARQL: ~A needs a { group }, got ~S" keyword (car toks))))
+
+(defparameter +sparql-group-keywords+
+  '("FILTER" "OPTIONAL" "MINUS" "GRAPH" "SERVICE" "BIND" "VALUES" "UNION")
+  "Keywords that start a group element other than a triple.")
+
+(defun sparql-parse-triples-same-subject (toks prefixes)
+  "Parse TriplesSameSubjectPath (grammar [75], [77]-[81], [98]-[104]): a
+subject (a term, [ ... ] or ( ... ), nested to any depth) with its
+property list, or a [ ... ] / ( ... ) alone. Blank nodes become ?_ANON
+variables and collection cells ?_COLL variables. Returns (values triples
+remaining-tokens)."
+  (let ((triples nil)
+        (rdf-first "http://www.w3.org/1999/02/22-rdf-syntax-ns#first")
+        (rdf-rest "http://www.w3.org/1999/02/22-rdf-syntax-ns#rest")
+        (rdf-nil "http://www.w3.org/1999/02/22-rdf-syntax-ns#nil"))
+    (labels ((punct-p (tok &rest strs)
+               (and (stringp tok) (member tok strs :test #'string=)))
+             (keyword-p (tok)
+               (and (stringp tok) (not (position #\: tok))
+                    (member tok +sparql-group-keywords+ :test #'string-equal)))
+             (end-p ()
+               (or (null toks) (punct-p (car toks) "." "}" "{") (keyword-p (car toks))))
+             (expect (str)
+               (if (punct-p (car toks) str)
+                   (pop toks)
+                   (error "SPARQL: expected ~A in a triple pattern, got ~S" str (car toks))))
+             (new-node (kind)
+               (intern (format nil "?_~A~A" kind (incf *sparql-anon-counter*)) :ariadne))
+             (graph-node ()
+               (let ((tok (car toks)))
+                 (cond ((punct-p tok "[")
+                        (pop toks)
+                        (let ((b (new-node "ANON")))
+                          (unless (punct-p (car toks) "]") (property-list b "]"))
+                          (expect "]")
+                          b))
+                       ((punct-p tok "(")
+                        (pop toks)
+                        (collection))
+                       ((or (null toks) (punct-p tok "." "}" "{" ";" "," ")" "]") (keyword-p tok))
+                        (error "Malformed triple pattern"))
+                       (t (sparql-resolve-pattern-term (pop toks) prefixes)))))
+             (collection ()
+               (let ((items nil))
+                 (loop until (or (null toks) (punct-p (car toks) ")"))
+                       do (push (graph-node) items))
+                 (expect ")")
+                 (if (null items)
+                     rdf-nil
+                     (let ((nodes (loop repeat (length items) collect (new-node "COLL"))))
+                       (loop for (n . more) on nodes
+                             for item in (nreverse items)
+                             do (push (list n rdf-first item) triples)
+                                (push (list n rdf-rest (or (first more) rdf-nil)) triples))
+                       (first nodes)))))
+             (verb ()
+               (when (or (null toks) (punct-p (car toks) "." "}" "{" ";" "," ")" "]" "["))
+                 (error "Malformed triple pattern"))
+               (let ((r (parse-sparql-path toks prefixes)))
+                 (setf toks (cdr r))
+                 (when (or (blank-node-p (car r)) (sparql-string-token-p (car r)) (realp (car r))
+                           (rdf-literal-p (car r)))
+                   (error "SPARQL: ~S can't be a predicate" (car r)))
+                 (car r)))
+             (property-list (subject closer)
+               ;; Verb ObjectList ( ';' ( Verb ObjectList )? )*
+               (loop
+                 (let ((p (verb)))
+                   (loop (push (list subject p (graph-node)) triples)
+                         (if (punct-p (car toks) ",") (pop toks) (return))))
+                 (unless (punct-p (car toks) ";") (return))
+                 (loop while (punct-p (car toks) ";") do (pop toks))
+                 (when (or (end-p) (punct-p (car toks) closer)) (return)))))
+      ;; [ ... ] and ( ... ) with content may stand alone; [] and () are
+      ;; plain terms and need a property list
+      (let* ((node-subject-p (and (punct-p (car toks) "[" "(")
+                                  (not (punct-p (cadr toks) "]" ")"))))
+             (subject (graph-node)))
+        (unless (and node-subject-p (end-p))
+          (property-list subject nil)))
+      (values (nreverse triples) toks))))
 
 (defun parse-sparql-path (toks prefixes)
   "Parse a SPARQL property path expression. Returns (path . remaining-toks)."
@@ -1720,8 +1745,9 @@ xsd:integer or xsd:decimal literal, as in the data."
                   result))))
       ;; Normal CONSTRUCT { template } WHERE { patterns }
       (progn
-        (when (and toks (string= (car toks) "{"))
-          (pop toks))
+        (if (and toks (stringp (car toks)) (string= (car toks) "{"))
+            (pop toks)
+            (error "SPARQL: CONSTRUCT without a template"))
         (let ((template nil)
               (construct-anon 0))
           (loop while (and toks (not (and (stringp (car toks)) (string= (car toks) "}")))) do
@@ -1752,15 +1778,37 @@ xsd:integer or xsd:decimal literal, as in the data."
                               (o (sparql-resolve-term (pop toks) prefixes)))
                           (push (list head p o) template)))))
                   ;; Regular triple, with ; (same subject) and , (same
-                  ;; subject and predicate) and a for rdf:type
-                  (flet ((pred (tok)
-                           (if (equal tok "a")
-                               "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
-                               (sparql-resolve-term tok prefixes))))
-                    (let* ((s (sparql-resolve-term (pop toks) prefixes))
-                           (p (pred (pop toks))))
+                  ;; subject and predicate), a for rdf:type, and [ ... ]
+                  ;; blank nodes as subject or object
+                  (labels ((pred (tok)
+                             (if (equal tok "a")
+                                 "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
+                                 (sparql-resolve-term tok prefixes)))
+                           (term ()
+                             (if (and toks (stringp (car toks)) (string= (car toks) "["))
+                                 (progn (pop toks) (bnode-list))
+                                 (sparql-resolve-pattern-term (pop toks) prefixes)))
+                           (bnode-list ()
+                             ;; After "[": predicate-object list up to "]"
+                             (let ((b (intern (format nil "?_ANON~A" (incf *sparql-anon-counter*)) :ariadne)))
+                               (loop until (or (null toks) (and (stringp (car toks)) (string= (car toks) "]")))
+                                     do (let ((bp (pred (pop toks))))
+                                          (loop (push (list b bp (term)) template)
+                                                (if (and toks (stringp (car toks)) (string= (car toks) ","))
+                                                    (pop toks)
+                                                    (return))))
+                                        (when (and toks (stringp (car toks)) (string= (car toks) ";"))
+                                          (pop toks)))
+                               (when toks (pop toks)) ; ]
+                               b)))
+                    (let* ((s (term))
+                           (p (if (and toks (stringp (car toks))
+                                       (member (car toks) '("." "}") :test #'string=))
+                                  nil ; [ ... ] alone as a triple
+                                  (pred (pop toks)))))
                       (loop
-                        (push (list s p (sparql-resolve-term (pop toks) prefixes)) template)
+                        (unless p (return))
+                        (push (list s p (term)) template)
                         (cond ((and toks (stringp (car toks)) (string= (car toks) ","))
                                (pop toks))
                               ((and toks (stringp (car toks)) (string= (car toks) ";")

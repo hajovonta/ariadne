@@ -262,13 +262,18 @@
                (mapcar #'cdr (sort (mapcar #'cons idx sols) #'< :key #'car)))
         (progn (setf *w3c-expected-ordered* nil) sols))))
 
+(defun w3c-import-rdf-xml (g data base-uri)
+  "IMPORT-RDF-XML with plain literals as xsd:string literals (by default
+the importer keeps them as Lisp strings, which look like IRIs)."
+  (import-rdf-xml g data :base-uri base-uri :string-literals t))
+
 (defun parse-expected-graph (path &key rdf-xml)
   "Expected results in Turtle (or RDF/XML with RDF-XML): a result set
 encoded in RDF (values :solutions rows head) or :boolean, else a graph
 (values :graph graph)."
   (let ((g (make-graph)))
     (if rdf-xml
-        (import-rdf-xml g (slurp path) :base-uri (file-namestring path))
+        (w3c-import-rdf-xml g (slurp path) (file-namestring path))
         (import-turtle g (slurp path)))
     (let ((rs (triple-subject (or (first (get-triples g :predicate "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
                                                         :object (concatenate 'string +rs+ "ResultSet")))
@@ -327,6 +332,10 @@ consistent blank-node mapping? Backtracking search, bounded."
                                    (and ok (rec (rest as) (remove e es :count 1 :test #'eq) new)))))))
       (and (= (length actual) (length expected))
            (rec actual expected nil)))))
+
+(defun w3c-distinct-rows (rows names)
+  "ROWS without duplicates (blank nodes compared by label)."
+  (remove-duplicates rows :test (lambda (a b) (w3c-row-match a b names nil))))
 
 (defun w3c-graph-isomorphic-p (actual expected)
   "ACTUAL, EXPECTED: lists of (s p o) term triples."
@@ -403,12 +412,22 @@ variable."
               (mapcar (lambda (v) (string-left-trim "?" (symbol-name v))) vs)
               (not star)))))
 
+(defvar *w3c-load-count* 0)
+
 (defun w3c-load-graph (g file dir)
-  (let ((path (merge-pathnames file dir)))
+  "Load FILE into G. Blank nodes get labels unique to this load: Ariadne's
+importers keep document labels (and number [] from 1 each time), but
+blank nodes of different documents are different nodes."
+  (let ((path (merge-pathnames file dir))
+        (tmp (make-graph))
+        (tag (incf *w3c-load-count*)))
     (when (probe-file path)
       (if (cl-ppcre:scan "\\.rdf$" file)
-          (import-rdf-xml g (slurp path) :base-uri file)
-          (import-turtle g (slurp path) :base-uri file)))))
+          (w3c-import-rdf-xml tmp (slurp path) file)
+          (import-turtle tmp (slurp path) :base-uri file))
+      (flet ((term (x) (if (blank-node-p x) (format nil "_:f~D_~A" tag (subseq x 2)) x)))
+        (dolist (tr (get-triples tmp))
+          (add-triple g (term (triple-subject tr)) (triple-predicate tr) (term (triple-object tr))))))))
 
 (defun w3c-query-dataset-files (query)
   "IRIs written in the FROM and FROM NAMED clauses of QUERY."
@@ -417,6 +436,10 @@ variable."
         ("(?i)\\bFROM\\s+(?:NAMED\\s+)?<([^>]*)>" query)
       (pushnew iri files :test #'equal))
     (nreverse files)))
+
+(defvar *w3c-lax-cardinality* nil
+  "True for a test with mf:resultCardinality mf:LaxCardinality (REDUCED):
+solutions are compared as sets, duplicates ignored.")
 
 (defun run-one-eval-test (dir qf df rf &optional graph-data-files)
   "Run one evaluation test with a 5 s timeout. DF is a data file or a list
@@ -462,7 +485,9 @@ of them. Returns :pass, :skip, or (values :fail reason)."
                  (let* ((all (remove-duplicates
                               (append names head (loop for r in expected append (mapcar #'car r)))
                               :test #'string-equal))
-                        (r (w3c-match-rows rows expected all)))
+                        (r (if *w3c-lax-cardinality*
+                               (w3c-match-rows (w3c-distinct-rows rows all) (w3c-distinct-rows expected all) all)
+                               (w3c-match-rows rows expected all))))
                    (cond
                      ((and explicit head
                            (set-exclusive-or names head :test #'string-equal))
@@ -499,6 +524,22 @@ of them. Returns :pass, :skip, or (values :fail reason)."
 (defun w3c-report-failure (name reason)
   (format t "  FAIL  ~A~@[~%        ~A~]~%" name (when *w3c-verbose* reason)))
 
+(defun w3c-manifest-entries (mg)
+  "rdf:type triples of the tests listed in the manifest's mf:entries, in
+list order (tests defined in the file but left out of mf:entries, e.g.
+withdrawn ones, are not run). All typed tests if there is no list."
+  (let* ((rdf "http://www.w3.org/1999/02/22-rdf-syntax-ns#")
+         (head (let ((tr (first (get-triples mg :predicate (concatenate 'string +mf+ "entries")))))
+                 (and tr (triple-object tr))))
+         (types (get-triples mg :predicate (concatenate 'string rdf "type"))))
+    (if (null head)
+        types
+        (loop for node = head
+                then (triple-object (first (get-triples mg :subject node :predicate (concatenate 'string rdf "rest"))))
+              until (or (null node) (equal node (concatenate 'string rdf "nil")))
+              for item = (triple-object (first (get-triples mg :subject node :predicate (concatenate 'string rdf "first"))))
+              append (remove-if-not (lambda (tr) (equal (triple-subject tr) item)) types)))))
+
 (defun run-category (cat)
   "Run one category. Returns (values pass fail skip)."
   (let* ((dir (merge-pathnames (format nil "~A/" cat) *sbase*))
@@ -508,7 +549,7 @@ of them. Returns :pass, :skip, or (values :fail reason)."
     (let ((mg (make-graph)))
       (handler-case (import-turtle mg (slurp mf)) (error () (return-from run-category (values 0 0 1))))
       (flet ((obj (s p) (let ((tr (first (get-triples mg :subject s :predicate p)))) (when tr (triple-object tr)))))
-        (dolist (tr (get-triples mg :predicate "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"))
+        (dolist (tr (w3c-manifest-entries mg))
           (let* ((subj (triple-subject tr))
                  (typ (triple-object tr))
                  (name (or (lit-val (obj subj (concatenate 'string +mf+ "name")))
@@ -525,7 +566,11 @@ of them. Returns :pass, :skip, or (values :fail reason)."
                       (rf (obj subj (concatenate 'string +mf+ "result"))))
                  (if (not (and qf rf))
                      (progn (incf skip) (format t "  SKIP  ~A (no query or result)~%" name))
-                     (multiple-value-bind (r reason) (run-one-eval-test dir qf df rf gfs)
+                     (multiple-value-bind (r reason)
+                         (let ((*w3c-lax-cardinality*
+                                 (equal (obj subj (concatenate 'string +mf+ "resultCardinality"))
+                                        (concatenate 'string +mf+ "LaxCardinality"))))
+                           (run-one-eval-test dir qf df rf gfs))
                        (case r
                          (:pass (incf pass))
                          (:skip (incf skip) (format t "  SKIP  ~A (result format)~%" name))
