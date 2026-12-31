@@ -70,6 +70,7 @@
                              (:file "suite-disk-backed")
                              (:file "suite-partitioned-graph")
                              (:file "suite-shacl")
+                             (:file "shacl-report-compare")
                              (:file "suite-shacl-w3c")
                              (:file "suite-shacl-sparql")
                              (:file "suite-sparql-filter-extended")

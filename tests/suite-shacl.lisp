@@ -583,3 +583,111 @@ to satisfy it"
     (let ((report (shacl-validate g)))
       (is-false (getf report :conforms))
       (is (= 1 (length (getf report :results)))))))
+
+;;; ==========================================================================
+;;; Validation report graph (shacl-report-graph)
+;;; ==========================================================================
+
+(defun report-results (rg)
+  "Result nodes of the report graph RG."
+  (let ((root (triple-subject (first (get-triples rg :predicate (rdf "type")
+                                                     :object (sh "ValidationReport"))))))
+    (mapcar #'triple-object (get-triples rg :subject root :predicate (sh "result")))))
+
+(defun report-value (rg node pred)
+  (let ((tr (first (get-triples rg :subject node :predicate pred))))
+    (when tr (triple-object tr))))
+
+(defun same-path-structure-p (g1 n1 g2 n2)
+  "Is the blank-node structure at N1 in G1 the same as at N2 in G2?"
+  (if (or (not (ariadne::blank-node-p n1)) (not (ariadne::blank-node-p n2)))
+      (equal n1 n2)
+      (let ((t1 (get-triples g1 :subject n1)) (t2 (get-triples g2 :subject n2)))
+        (and (= (length t1) (length t2))
+             (every (lambda (a)
+                      (some (lambda (b)
+                              (and (equal (triple-predicate a) (triple-predicate b))
+                                   (same-path-structure-p g1 (triple-object a) g2 (triple-object b))))
+                            t2))
+                    t1)))))
+
+(defun path-blank-nodes (g node)
+  "All blank nodes of the path structure at NODE in G."
+  (when (ariadne::blank-node-p node)
+    (cons node (mapcan (lambda (tr) (path-blank-nodes g (triple-object tr)))
+                       (get-triples g :subject node)))))
+
+(test shacl-report-graph-conforms
+  "A conforming graph gives a report with sh:conforms true and no sh:result"
+  (let ((g (make-graph :name "shacl-rg-ok")))
+    (add-triple g (ex "S1") (rdf "type") (sh "NodeShape"))
+    (add-triple g (ex "S1") (sh "targetNode") (ex "alice"))
+    (add-triple g (ex "S1") (sh "property") (ex "P1"))
+    (add-triple g (ex "P1") (sh "path") (ex "name"))
+    (add-triple g (ex "P1") (sh "minCount") 1)
+    (add-triple g (ex "alice") (ex "name") "Alice")
+    (let* ((report (shacl-validate g))
+           (rg (shacl-report-graph g report))
+           (roots (get-triples rg :predicate (rdf "type") :object (sh "ValidationReport"))))
+      (is (= 1 (length roots)))
+      (is (ariadne::blank-node-p (triple-subject (first roots))))
+      (is (eq t (report-value rg (triple-subject (first roots)) (sh "conforms"))))
+      (is (null (get-triples rg :predicate (sh "result"))))
+      (is (= 2 (triple-count rg))))))
+
+(test shacl-report-graph-min-count
+  "A minCount violation gives one result with focus node, path, severity
+and source shape, and the shacl-validate plist keeps its keys"
+  (let ((g (make-graph :name "shacl-rg-min")))
+    (add-triple g (ex "S1") (rdf "type") (sh "NodeShape"))
+    (add-triple g (ex "S1") (sh "targetNode") (ex "bob"))
+    (add-triple g (ex "S1") (sh "property") (ex "P1"))
+    (add-triple g (ex "P1") (sh "path") (ex "name"))
+    (add-triple g (ex "P1") (sh "minCount") 1)
+    (let* ((report (shacl-validate g))
+           (rg (shacl-report-graph g report))
+           (results (report-results rg))
+           (r (first results))
+           (root (triple-subject (first (get-triples rg :predicate (sh "result"))))))
+      (is (equal '(:focus-node :result-path :source-shape :result-message :value :result-severity)
+                 (loop for k in (first (getf report :results)) by #'cddr collect k)))
+      (is (null (report-value rg root (sh "conforms"))))
+      (is (has-triple-p rg root (sh "conforms") nil))
+      (is (= 1 (length results)))
+      (is (ariadne::blank-node-p r))
+      (is (has-triple-p rg r (rdf "type") (sh "ValidationResult")))
+      (is (equal (ex "bob") (report-value rg r (sh "focusNode"))))
+      (is (equal (ex "name") (report-value rg r (sh "resultPath"))))
+      (is (equal (sh "Violation") (report-value rg r (sh "resultSeverity"))))
+      (is (equal (getf (first (getf report :results)) :source-shape)
+                 (report-value rg r (sh "sourceShape"))))
+      (is (null (get-triples rg :subject r :predicate (sh "value")))))))
+
+(test shacl-report-graph-cloned-paths
+  "Blank-node result paths (sequence with an inverse path) are copied per
+result: no two results share path blank nodes, the structure equals the
+original, and report blank nodes do not occur in the data graph"
+  (let ((g (make-graph :name "shacl-rg-path")))
+    (import-turtle g "@prefix ex: <http://example.org/> .
+@prefix sh: <http://www.w3.org/ns/shacl#> .
+ex:S1 a sh:NodeShape ; sh:targetNode ex:a, ex:b ;
+  sh:property ex:P1 .
+ex:P1 sh:path ( ex:p [ sh:inversePath ex:q ] ) ; sh:minCount 1 .")
+    (let* ((report (shacl-validate g))
+           (rg (shacl-report-graph g report))
+           (results (report-results rg))
+           (original (triple-object (first (get-triples g :subject (ex "P1") :predicate (sh "path")))))
+           (paths (mapcar (lambda (r) (report-value rg r (sh "resultPath"))) results)))
+      (is (= 2 (length results)))
+      (is (every #'ariadne::blank-node-p paths))
+      (is (every (lambda (p) (same-path-structure-p g original rg p)) paths))
+      (let ((b1 (path-blank-nodes rg (first paths)))
+            (b2 (path-blank-nodes rg (second paths))))
+        (is (= 3 (length b1)))
+        (is (null (intersection b1 b2 :test #'equal))))
+      (is (notany (lambda (tr)
+                    (or (and (ariadne::blank-node-p (triple-subject tr))
+                             (get-triples g :subject (triple-subject tr)))
+                        (and (ariadne::blank-node-p (triple-object tr))
+                             (get-triples g :subject (triple-object tr)))))
+                  (get-triples rg))))))

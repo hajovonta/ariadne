@@ -187,4 +187,5 @@
    #:partition-count
    #:graph-partitions
    ;; SHACL validation
-   #:shacl-validate))
+   #:shacl-validate
+   #:shacl-report-graph))

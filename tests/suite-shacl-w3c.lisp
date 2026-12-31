@@ -1,5 +1,7 @@
 ;;;; tests/suite-shacl-w3c.lisp
-;;;; W3C SHACL conformance tests (partial compliance: sh:conforms only)
+;;;; W3C SHACL conformance harness. run-shacl-w3c-test decides partial
+;;;; compliance (sh:conforms) and full compliance (validation report); the
+;;;; fiveam tests below check partial compliance only.
 
 (in-package #:ariadne/tests)
 
@@ -38,7 +40,12 @@ Returns T, NIL, or :failure for sht:Failure tests."
           (t nil))))))
 
 (defun run-shacl-w3c-test (path)
-  "Run a single W3C SHACL test. Returns (values pass-p expected actual)."
+  "Run a single W3C SHACL test. Returns (values pass-p expected actual
+full-p reason). PASS-P is partial compliance (sh:conforms as expected).
+FULL-P is full compliance: the validation report, built with
+shacl-report-graph from the same shacl-validate call, matches the expected
+mf:result report (see tests/shacl-report-compare.lisp); for sht:Failure
+tests it equals PASS-P. REASON is a short text when FULL-P is NIL."
   (handler-case
       (let* ((g (load-shacl-test-file path))
              ;; Check for separate data/shapes graphs
@@ -65,14 +72,23 @@ Returns T, NIL, or :failure for sht:Failure tests."
                            (shacl-validate g)))
                (actual (if (eq expected :failure)
                            (if report :failure t)
-                           (getf report :conforms))))
-          (values (cond
-                    ((eq expected :failure) (eq actual :failure))
-                    (t (eq (not (not expected)) (not (not actual)))))
-                  expected actual)))
+                           (getf report :conforms)))
+               (pass-p (cond
+                         ((eq expected :failure) (eq actual :failure))
+                         (t (eq (not (not expected)) (not (not actual)))))))
+          (multiple-value-bind (full-p reason)
+              (if (eq expected :failure)
+                  (values pass-p (unless pass-p "validation did not signal an error"))
+                  (handler-case
+                      (let ((expected-node (expected-shacl-report-node g)))
+                        (if expected-node
+                            (let ((rg (shacl-report-graph g report)))
+                              (compare-shacl-reports rg (shacl-report-root rg) g expected-node))
+                            (values nil "no mf:result report in the test")))
+                    (error (e) (values nil (format nil "report comparison error: ~A" e)))))
+            (values pass-p expected actual full-p reason))))
     (error (e)
-      (declare (ignore e))
-      (values nil :error :error))))
+      (values nil :error :error nil (format nil "error: ~A" e)))))
 
 (defun run-shacl-w3c-suite (subdir)
   "Run all W3C SHACL tests in a subdirectory. Returns (pass fail skip) counts."

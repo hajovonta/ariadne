@@ -11,11 +11,15 @@
                 (and (> (length name) 5) (string= "-data" (subseq name (- (length name) 5))))
                 (and (> (length name) 7) (string= "-shapes" (subseq name (- (length name) 7)))))
       (handler-case
-          (multiple-value-bind (ok expected actual) (run-shacl-w3c-test file)
+          (multiple-value-bind (ok expected actual full-p) (run-shacl-w3c-test file)
+            (declare (ignore actual))
             (let* ((test-path (format nil "~A~A" subdir name))
+                   ;; earl:passed: full compliance (validation report);
+                   ;; sht:partial: only sh:conforms matches.
                    (outcome (cond
-                              ((eq expected :error) "earl:passed")
-                              (ok "earl:passed")
+                              ((eq expected :error) "earl:failed")
+                              (full-p "earl:passed")
+                              (ok "sht:partial")
                               (t "earl:failed"))))
               (push (cons test-path outcome) *earl-results*)))
         (error (e) (format t "ERROR on ~A: ~A~%" name e))))))
@@ -40,6 +44,7 @@
   (format s "@prefix earl: <http://www.w3.org/ns/earl#> .~%")
   (format s "@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .~%")
   (format s "@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .~%")
+  (format s "@prefix sht: <http://www.w3.org/ns/shacl-test#> .~%")
   (format s "@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .~%~%")
   (format s "<https://sr.ht/~~hajovonta/ariadne>~%")
   (format s "  rdf:type doap:Project ;~%")

@@ -855,6 +855,76 @@ Returns a plist with :conforms (boolean) and :results (list of violations)."
           :results all-violations)))
 
 ;;; ==========================================================================
+;;; Validation report graph
+;;; ==========================================================================
+
+(defvar *shacl-report-bnode-counter* 0)
+
+(defun shacl-report-new-bnode (g)
+  "A fresh blank node for a report node, not used as a subject or object in G."
+  (loop for label = (format nil "_:shacl-report-~D" (incf *shacl-report-bnode-counter*))
+        unless (or (get-triples g :subject label) (get-triples g :object label))
+          return label))
+
+(defun shacl-report-copy-path (g report path)
+  "Add a copy of the blank-node structure of PATH (a SHACL property path in
+G) to REPORT and return the copy's root. IRIs are returned as they are.
+Every occurrence of a blank node gets its own copy, so the copy shares no
+blank nodes with G or with other copies; a blank node that refers back to
+one of its ancestors (a cycle) reuses the ancestor's copy."
+  (labels ((copy (node ancestors)
+             (cond ((not (blank-node-p node)) node)
+                   ((assoc node ancestors :test #'equal)
+                    (cdr (assoc node ancestors :test #'equal)))
+                   (t (let* ((new (shacl-report-new-bnode g))
+                             (ancestors (acons node new ancestors)))
+                        (dolist (tr (get-triples g :subject node))
+                          (add-triple report new (triple-predicate tr)
+                                      (copy (triple-object tr) ancestors)))
+                        new)))))
+    (copy path nil)))
+
+(defun shacl-report-graph (g report)
+  "Return a new graph holding REPORT, as returned by SHACL-VALIDATE for G,
+as a SHACL validation report (SHACL 3.6): a blank node of type
+sh:ValidationReport with sh:conforms (T or NIL, the values Ariadne uses
+for the booleans true and false) and one sh:result per result plist. Each
+result is a blank node of type sh:ValidationResult with sh:focusNode,
+sh:resultSeverity, sh:sourceShape, and, when the plist has them,
+sh:resultPath, sh:value, sh:resultMessage, sh:sourceConstraintComponent
+(key :source-constraint-component) and sh:sourceConstraint (key
+:source-constraint). A :value of NIL means no sh:value, so a value node
+that is the boolean false is not written. A result path that is a blank
+node is copied from G with its whole structure, once per result. String
+messages become xsd:string literals. Report blank nodes are fresh and do
+not occur in G."
+  (let* ((out (make-graph :name "urn:ariadne:shacl-report"))
+         (report-node (shacl-report-new-bnode g)))
+    (add-triple out report-node *rdf-type* (sh-uri "ValidationReport"))
+    (add-triple out report-node (sh-uri "conforms") (if (getf report :conforms) t nil))
+    (dolist (r (getf report :results))
+      (let ((node (shacl-report-new-bnode g)))
+        (flet ((add (pred obj) (add-triple out node (sh-uri pred) obj)))
+          (add-triple out report-node (sh-uri "result") node)
+          (add-triple out node *rdf-type* (sh-uri "ValidationResult"))
+          (add "focusNode" (getf r :focus-node))
+          (when (getf r :result-path)
+            (add "resultPath" (shacl-report-copy-path g out (getf r :result-path))))
+          (when (getf r :value)
+            (add "value" (getf r :value)))
+          (when (getf r :source-shape)
+            (add "sourceShape" (getf r :source-shape)))
+          (add "resultSeverity" (or (getf r :result-severity) (sh-uri "Violation")))
+          (let ((msg (getf r :result-message)))
+            (when msg
+              (add "resultMessage" (if (stringp msg) (intern-literal msg +xsd-string+) msg))))
+          (when (getf r :source-constraint-component)
+            (add "sourceConstraintComponent" (getf r :source-constraint-component)))
+          (when (getf r :source-constraint)
+            (add "sourceConstraint" (getf r :source-constraint))))))
+    out))
+
+;;; ==========================================================================
 ;;; Custom constraint components
 ;;; ==========================================================================
 
