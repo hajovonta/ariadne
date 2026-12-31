@@ -951,21 +951,31 @@ Execute standard SPARQL 1.1 query strings directly. W3C SPARQL 1.1 query test su
 
 ## 13. SHACL Validation
 
-W3C Shapes Constraint Language for validating RDF graphs against shape definitions. `sh:conforms` is correct on 98/98 core and 23/23 SPARQL tests of the W3C suite (partial compliance; see [conformance.md](conformance.md)).
+W3C Shapes Constraint Language for validating RDF graphs against shape definitions. On the W3C SHACL test suite the full validation report matches on 97/98 core and 23/23 SPARQL tests, and `sh:conforms` is correct on 98/98 and 23/23 (see [conformance.md](conformance.md#shacl)).
 
 ```lisp
 ;; Validate a graph containing both data and shapes
 (shacl-validate g)
 ;; => (:CONFORMS T :RESULTS NIL)
 
-;; Non-conforming graph returns violation details
+;; Non-conforming graph returns one plist per validation result
+;; (ex:PersonShape has sh:property ex:PersonShape-age with
+;;  sh:path ex:age and sh:datatype xsd:integer; ex:alice has ex:age "old")
 (shacl-validate g)
-;; => (:CONFORMS NIL :RESULTS ((:TYPE "http://www.w3.org/ns/shacl#Violation"
-;;                               :FOCUS-NODE "http://example.org/alice"
-;;                               :PATH "http://example.org/age"
-;;                               :SOURCE-SHAPE "http://example.org/PersonShape"
-;;                               :MESSAGE "...")))
+;; => (:CONFORMS NIL :RESULTS
+;;     ((:FOCUS-NODE "http://example.org/alice"
+;;       :RESULT-PATH "http://example.org/age"
+;;       :SOURCE-SHAPE "http://example.org/PersonShape-age"
+;;       :RESULT-MESSAGE "expected datatype http://www.w3.org/2001/XMLSchema#integer"
+;;       :VALUE #<rdf-literal "old"^^http://www.w3.org/2001/XMLSchema#string>
+;;       :RESULT-SEVERITY "http://www.w3.org/ns/shacl#Violation"
+;;       :SOURCE-CONSTRAINT-COMPONENT "http://www.w3.org/ns/shacl#DatatypeConstraintComponent")))
+
+;; The same result as an RDF validation report graph (sh:ValidationReport)
+(shacl-report-graph g (shacl-validate g))
 ```
+
+The result keys are described in [docs/api/shacl.md](api/shacl.md#validation-report).
 
 Supported constraint types:
 - **Value type**: `sh:class`, `sh:datatype`, `sh:nodeKind`

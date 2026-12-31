@@ -4,6 +4,7 @@
 @prefix earl: <http://www.w3.org/ns/earl#> .
 @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix sht: <http://www.w3.org/ns/shacl-test#> .
 @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
 
 <https://sr.ht/~hajovonta/ariadne>
@@ -769,7 +770,7 @@
   earl:result [
       rdf:type earl:TestResult ;
       earl:mode earl:automatic ;
-      earl:outcome earl:passed ;
+      earl:outcome sht:partial ;
     ] ;
   earl:subject <https://sr.ht/~hajovonta/ariadne> ;
   earl:test <urn:x-shacl-test:/core/property/or-datatypes-001> ;

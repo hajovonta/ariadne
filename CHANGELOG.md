@@ -35,11 +35,63 @@ starts from 2026-12-29; changes before that are only in the git history
   `CREATE` / `DROP`, errors without `SILENT` and `LOAD` of files are
   checked only by the fiveam suite `:sparql-update-11`. Details in
   `docs/conformance.md`.
-- SHACL: the runners check only that `sh:conforms` is correct, which the
-  W3C SHACL test suite calls partial compliance. The docs now say so
-  instead of "100% conformance". Full validation reports are not
-  compared yet. Turtle: the W3C syntax tests are run (209/209 positive,
-  82/82 negative); evaluation results are not compared yet.
+- SHACL: the runners checked only that `sh:conforms` is correct, which
+  the W3C SHACL test suite calls partial compliance, and the docs claimed
+  "100% conformance". The runners now also check full compliance: the
+  validation report, built with the new `shacl-report-graph`, must match
+  the test's expected report in focus nodes, paths, values, severities,
+  source shapes, source constraint components and source constraints
+  (the triples the test suite names; `docs/conformance.md` describes the
+  comparison). Before the fixes below, full compliance was 4/98 for SHACL
+  Core and 7/23 for SHACL-SPARQL; the tests that passed were those that
+  expect no results and the `sht:Failure` tests. With the fixes it is
+  97/98 and 23/23, and partial compliance stays 98/98 and 23/23. The one
+  failing test, `core/property/or-datatypes-001`, needs an ill-formed
+  literal kept: its data has `"none"^^xsd:boolean`, which the Turtle
+  importer stores as false, so Ariadne sees a well-formed boolean and
+  reports no result (and a result whose value is false couldn't be
+  written as `sh:value`, since a `:value` of NIL means "no value").
+  The runners print both figures per category, a `FULL-FAIL` line with
+  the difference for each test that passes only partially, and a line
+  `=== TOTAL <suite>: partial P/N, full F/N ===`.
+- `ariadne-shacl-earl.ttl` recorded every SHACL test as `earl:passed`,
+  although the test suite reserves `earl:passed` for full compliance.
+  `generate-earl.lisp` now writes `earl:passed` for full compliance (120
+  tests), `sht:partial` when only `sh:conforms` matches (1 test) and
+  `earl:failed` otherwise (0 tests). A test that signalled an unexpected
+  error used to be written as `earl:passed` too; it is now
+  `earl:failed`. The file has been regenerated.
+- Turtle: the W3C syntax tests are run (209/209 positive, 82/82
+  negative); evaluation results are not compared yet.
+
+### Added
+
+- New exported function `shacl-report-graph`, `(shacl-report-graph g
+  report)`: returns a new graph that holds REPORT, the result of
+  `(shacl-validate g)`, as a SHACL validation report (SHACL 3.6), with a
+  `sh:ValidationReport` node, `sh:conforms` and one `sh:ValidationResult`
+  per result plist (`sh:focusNode`, `sh:resultPath`, `sh:value`,
+  `sh:resultSeverity`, `sh:sourceShape`, `sh:resultMessage`,
+  `sh:sourceConstraintComponent`, `sh:sourceConstraint`). A blank-node
+  result path is copied from G with only the triples that form the path.
+  `shacl-validate` still returns a plist. A `:value` that is the boolean
+  false is NIL, so it is not written as `sh:value`.
+- SHACL result plists have new keys after the six existing ones, which
+  keep their order: `:source-constraint-component` on every result (the
+  constraint component IRI, e.g. `sh:MinCountConstraintComponent`,
+  `sh:SPARQLConstraintComponent` for `sh:sparql`, or the IRI of a custom
+  `sh:ConstraintComponent`); `:source-constraint` on results of
+  `sh:sparql` constraints (the `sh:sparql` node); and `:result-messages`
+  when `sh:message` applies (all its literals, with their language tags).
+  Code that reads results with `getf` is not affected; code that compares
+  whole result plists will see the extra keys.
+- The W3C SHACL harness function `run-shacl-w3c-test` (test system,
+  `tests/suite-shacl-w3c.lisp`) returns two more values, full-p and a
+  reason text, after its first three. On an error it now returns
+  `(values nil :error :error nil "error: ...")` instead of hiding the
+  condition. The new fiveam test `shacl-w3c-full-compliance` checks
+  partial compliance on all 121 tests and full compliance on all but the
+  known failure.
 
 ### Changed
 
@@ -185,6 +237,59 @@ starts from 2026-12-29; changes before that are only in the git history
   queries. Returned result shapes (list-of-lists, `rdf-literal` wrapper
   for typed/lang literals) are unchanged. The native s-expression query
   DSL (`(query g '(select ...))`, documented separately) is untouched.
+
+- **SHACL: `:source-shape` of a property-shape result is the property
+  shape.** SHACL 3.6.2 says `sh:sourceShape` is the shape that declares
+  the constraint. Ariadne gave the node shape that refers to the property
+  shape with `sh:property`, so the results of all property shapes of one
+  node shape had the same `:source-shape`. Results now name the property
+  shape (an IRI or a blank node); a `sh:property` nested in a property
+  shape gives the nested shape. Node-level results are unchanged.
+- **SHACL: `sh:severity` and `sh:message` are used.** `:result-severity`
+  was always `sh:Violation`; it is now the shape's `sh:severity` (any
+  IRI, `sh:Violation` when there is none). A result of any severity,
+  `sh:Warning` included, makes `:conforms` NIL, as SHACL 3.6.1 says.
+  Core constraints ignored `sh:message`; now `:result-message` is the
+  text of the shape's first `sh:message`, and `:result-messages` lists
+  all of them. Without `sh:message`, `:result-message` is Ariadne's own
+  text as before. For SPARQL-based constraints the message comes from the
+  `?message` binding, else the `sh:sparql` node's `sh:message`; for
+  custom components from the shape, else the validator. Templates such
+  as `{?value}` are not filled in.
+- **SHACL: `:value` is set for node-level constraints.** SHACL says the
+  value of a node-level result is the focus node; Ariadne gave NIL.
+  Results of node shapes now have the focus node as `:value` (not for
+  `sh:hasValue`, which has none), `sh:closed` results the object of the
+  triple that isn't allowed, and `sh:sparql` results the `?value`
+  binding, or the focus node for a node shape.
+- **SHACL: `sh:uniqueLang` gives one result per shared language tag.**
+  It gave one result per duplicate value, with that value as `:value`.
+  Now each language tag that two or more values share gives one result,
+  without `:value`, as the W3C tests expect.
+- **SHACL: `sh:equals` gives one result per differing value.** It gave a
+  single result without a value. Each value that one side has and the
+  other lacks now gives a result with that `:value`. At node level,
+  values of the `sh:equals` property other than the focus node now give
+  results too.
+- **SHACL: value nodes are a set.** A value reached twice through a path
+  (e.g. a sequence path through two blank nodes that lead to the same
+  node) was counted and checked twice, which affected `sh:minCount`,
+  `sh:maxCount` and gave duplicate results. It is now counted and checked
+  once.
+- **SHACL: `sh:closed` no longer allows `rdf:type` implicitly.** Ariadne
+  allowed `rdf:type` on every closed shape, so data with a type that the
+  shape didn't list conformed. SHACL 4.8.1 allows only the paths of the
+  shape's property shapes and `sh:ignoredProperties`. Data that relied on
+  this now gives a `sh:ClosedConstraintComponent` result per `rdf:type`
+  triple; add `rdf:type` to `sh:ignoredProperties` (`sh:ignoredProperties
+  ( rdf:type )`) to keep the old outcome. This applies to top-level
+  shapes and to shapes used in `sh:node`, `sh:or` and the like.
+- **SHACL: a shape with `sh:path` is a property shape** even without
+  `rdf:type sh:PropertyShape`. When such a shape has its own targets,
+  only its path values are checked: node-level constraints are no longer
+  also applied to the focus node, its `sh:property` shapes apply to the
+  value nodes instead of the focus node, and custom constraint components
+  use the property validator with `$PATH`.
 
 ### Fixed
 
@@ -362,6 +467,58 @@ starts from 2026-12-29; changes before that are only in the git history
   nodes that don't lead back to themselves. Only nodes connected to
   themselves by the path are returned now, with the variable bound
   once. The s-expression DSL (`query`) was already correct.
+
+- **SHACL `sh:class`** looked only at the first `sh:class` value and at
+  direct `rdf:type` triples, so an instance of a subclass violated, and
+  it skipped values that are not strings. It now checks every `sh:class` value with
+  SHACL instances (an `rdf:type` that is the class or a transitive
+  `rdfs:subClassOf` it), and literal values such as numbers and booleans
+  violate. The same applies at node level and in `sh:node`, `sh:or` and
+  the like.
+- **SHACL `sh:datatype` accepted ill-formed literals and IRIs.**
+  `"aldi"^^xsd:integer`, `"300"^^xsd:byte` and `"c"^^xsd:byte` conformed
+  to their datatypes, an IRI or blank node matched `xsd:string` (any Lisp
+  string did), and any value matched a datatype Ariadne doesn't know,
+  such as `rdf:HTML`. Literals are now checked against the lexical space
+  and range of the XSD integer types, `xsd:decimal`, `xsd:float`,
+  `xsd:double`, `xsd:boolean`, `xsd:dateTime` and `xsd:date`, and IRIs
+  and blank nodes never match a datatype.
+- **SHACL range constraints and `sh:lessThan` / `sh:lessThanOrEquals`**
+  compared `xsd:dateTime` values, which the importer keeps as lexical
+  strings, as strings, and compared IRIs as strings against string
+  literals. `sh:minInclusive`, `sh:maxInclusive`, `sh:minExclusive`,
+  `sh:maxExclusive`, `sh:lessThan` and `sh:lessThanOrEquals` now use
+  SPARQL's comparison operators, and a value that can't be compared
+  violates: an IRI or blank node, a string against a number, or a
+  dateTime without timezone that is within 14 hours of one with a
+  timezone.
+- **SHACL `sh:pattern`, `sh:minLength` and `sh:maxLength`** skipped
+  literals that are not strings and matched blank-node labels as strings.
+  They now check the string form of every value (a number in its printed
+  form, since Ariadne doesn't keep lexical forms), and blank nodes always
+  violate.
+- **SHACL `sh:languageIn`** accepted IRIs and blank nodes at property
+  level; they now violate. At node level it looked for an `@` in Lisp
+  strings and so never matched a language-tagged focus node; it now
+  reads the literal's language tag.
+- **SHACL node-level `sh:disjoint`** compared all objects of the focus
+  node with the values of the `sh:disjoint` property and reported
+  results for unrelated values. It now checks only whether the focus
+  node is one of those values (SHACL 4.4.2).
+- **SHACL node-level `sh:node`** checked only the first `sh:node` value;
+  it now checks every one.
+- **SHACL `sh:deactivated`** was ignored on a `sh:property` nested in a
+  property shape and on `sh:sparql` constraints; both are skipped now
+  when deactivated. A `sh:sparql` solution with `?failure` true now
+  signals an error (SHACL 5.3), as it should.
+- **SHACL-SPARQL result rows were read by column, not by variable
+  name.** `sh:sparql` constraints took the second SELECT column as the
+  result path, so `sparql/node/prefixes-001` and
+  `sparql/property/sparql-001` reported a value as `:result-path`, and
+  SELECT validators of custom components took the first column as the
+  value, usually the projected `$this`, which gave NIL. Solutions are now
+  read by name: `?path` (when it is an IRI, else the property shape's
+  `sh:path`), `?value` and `?message`.
 
 ### Performance
 

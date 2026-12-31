@@ -1,6 +1,6 @@
 # SHACL Validation
 
-W3C Shapes Constraint Language validation — `sh:conforms` is correct on 98/98 core and 23/23 SPARQL tests (partial compliance; see [../conformance.md](../conformance.md)).
+W3C Shapes Constraint Language validation. On the W3C SHACL test suite, the full validation report matches the expected report on 97/98 SHACL Core and 23/23 SHACL-SPARQL tests (full compliance), and `sh:conforms` is correct on 98/98 and 23/23 (partial compliance). The failing test and the known gaps are listed in [../conformance.md](../conformance.md#shacl).
 
 ## `shacl-validate`
 
@@ -8,13 +8,19 @@ W3C Shapes Constraint Language validation — `sh:conforms` is correct on 98/98 
 (shacl-validate graph)
 ```
 
-Validate graph G against all SHACL shapes defined within it. Shapes and data can coexist in the same graph. Returns a plist with `:conforms` (boolean) and `:results` (list of violation plists).
+Validate graph G against all SHACL shapes defined within it. Shapes and data can coexist in the same graph. Returns a plist with `:conforms` (boolean) and `:results` (list of result plists, see [Validation Report](#validation-report)). `:conforms` is NIL when there is any result, whatever its severity (SHACL 3.6.1).
 
 ### Supported Features
 
 **Targets:** `sh:targetClass` (with subclass traversal), `sh:targetNode`, `sh:targetSubjectsOf`, `sh:targetObjectsOf`, implicit target class
 
 **Constraints:** `sh:minCount`, `sh:maxCount`, `sh:datatype`, `sh:class`, `sh:nodeKind`, `sh:pattern`, `sh:in`, `sh:hasValue`, `sh:minInclusive`, `sh:maxInclusive`, `sh:minExclusive`, `sh:maxExclusive`, `sh:minLength`, `sh:maxLength`, `sh:equals`, `sh:disjoint`, `sh:lessThan`, `sh:lessThanOrEquals`, `sh:uniqueLang`, `sh:languageIn`, `sh:closed`, `sh:qualifiedValueShape`, `sh:qualifiedValueShapesDisjoint`, `sh:deactivated`
+
+**Shape properties:** `sh:severity` (any IRI; the default is `sh:Violation`) and `sh:message` (one or more literals, language tags kept) apply to every result of the shape's constraints. Message templates such as `{?value}` are not filled in.
+
+**`sh:closed`:** only the paths of the shape's `sh:property` shapes and the `sh:ignoredProperties` are allowed. `rdf:type` is not allowed implicitly; list it in `sh:ignoredProperties` if the shape's focus nodes have types.
+
+**Datatypes and comparisons:** a literal whose lexical form is not valid for its XSD datatype (`"aldi"^^xsd:integer`, `"300"^^xsd:byte`) does not match `sh:datatype`. The range constraints and `sh:lessThan` / `sh:lessThanOrEquals` use SPARQL's comparison operators; values that can't be compared (an IRI, a string against a number) violate. `sh:pattern`, `sh:minLength` and `sh:maxLength` check the string form of each value; a number is checked in its printed form, because Ariadne keeps values, not lexical forms.
 
 **Logical:** `sh:not`, `sh:and`, `sh:or`, `sh:xone`
 
@@ -26,11 +32,11 @@ Validate graph G against all SHACL shapes defined within it. Shapes and data can
 
 ### SPARQL-based Constraints (SHACL-SPARQL)
 
-**`sh:sparql`:** each constraint runs its `sh:select` query once per focus node. Every result row is a violation, with the columns `$this ?path ?value`.
+**`sh:sparql`:** each constraint runs its `sh:select` query once per focus node. Every solution is a result, read by variable name (SHACL 5.3.2): `?path`, when it is bound to an IRI, is the result path, else the `sh:path` of the property shape; `?value` is the value, else the focus node for a node shape; `?message` is the message, else the constraint's `sh:message`. A solution with `?failure` true signals an error. The result's `:source-constraint` is the `sh:sparql` node. A deactivated constraint (`sh:deactivated true`) is skipped.
 
 **Custom constraint components:** `sh:ConstraintComponent` with `sh:parameter`, and `sh:validator`, `sh:nodeValidator` or `sh:propertyValidator` using `sh:select` or `sh:ask`.
 
-**Pre-bound variables:** `$this`, `$PATH`, `$shapesGraph` and `$currentShape` are replaced in the query text before it runs. In component validators, so are `$value` and the parameter variables. A node becomes a SPARQL term according to its type, not its spelling:
+**Pre-bound variables:** `$this`, `$PATH`, `$shapesGraph` and `$currentShape` are replaced in the query text before it runs. In component validators, so are `$value` and the parameter variables. `$PATH` is replaced correctly only when the path is a single IRI. A node becomes a SPARQL term according to its type, not its spelling:
 - A plain string becomes an IRI, `<...>`. For example, `urn:x:y`, `mailto:a@b` and `_:b1` all become IRIs.
 - An `rdf-literal` becomes a literal that keeps its datatype, language tag and escaped characters.
 - Lisp numbers and booleans become bare SPARQL numbers and `true`/`false`.
@@ -67,13 +73,45 @@ Validate graph G against all SHACL shapes defined within it. Shapes and data can
 
 ### Validation Report
 
-Each result in `:results` is a plist with:
+Each result in `:results` is a plist. The first seven keys are always present, in this order (the first six are the keys of earlier versions); `:source-constraint` and `:result-messages` follow when they apply.
 
 | Key | Value |
 |-----|-------|
-| `:focus-node` | The node that failed validation |
-| `:result-path` | The property path (or NIL for node constraints) |
-| `:source-shape` | The shape that produced the violation |
-| `:result-message` | Human-readable description |
-| `:value` | The offending value (if applicable) |
-| `:result-severity` | `sh:Violation` (default) |
+| `:focus-node` | The focus node that failed validation |
+| `:result-path` | The path of the property shape (an IRI, or the blank node of a complex path), or NIL for node-level constraints |
+| `:source-shape` | The shape that declares the constraint. For a property shape this is the property shape itself, not the node shape that refers to it with `sh:property` |
+| `:result-message` | The text of the first `sh:message` that applies, else a description Ariadne generates (e.g. `"minCount 1 but found 0"`) |
+| `:value` | The value that failed (SHACL `sh:value`). For node-level constraints it is the focus node; for `sh:closed` the object of the triple that is not allowed; NIL when there is none (`sh:minCount`, `sh:uniqueLang`, node-level `sh:hasValue`) |
+| `:result-severity` | The `sh:severity` of the shape, `sh:Violation` by default |
+| `:source-constraint-component` | The constraint component, e.g. `sh:MinCountConstraintComponent`; for `sh:sparql` constraints `sh:SPARQLConstraintComponent`, for custom components the component's IRI |
+| `:source-constraint` | Only for `sh:sparql` constraints: the `sh:sparql` node |
+| `:result-messages` | Only when `sh:message` applies: all `sh:message` literals, with their language tags (or the `?message` binding of a SPARQL solution) |
+
+IRIs are full IRI strings, e.g. `"http://www.w3.org/ns/shacl#Violation"`. A value that is the boolean false is NIL, the same as "no value", so it can't be told apart from a result without a value.
+
+## `shacl-report-graph`
+
+```lisp
+(shacl-report-graph graph report)
+```
+
+Return a new graph holding REPORT, the result of `(shacl-validate graph)`, as a SHACL validation report (SHACL 3.6): a blank node of type `sh:ValidationReport` with `sh:conforms` and one `sh:result` per result plist. Each result is a blank node of type `sh:ValidationResult` with `sh:focusNode`, `sh:resultSeverity`, `sh:sourceShape` and, when the plist has them, `sh:resultPath`, `sh:value`, `sh:resultMessage` (every literal of `:result-messages`, else `:result-message` as an `xsd:string` literal), `sh:sourceConstraintComponent` and `sh:sourceConstraint`. A result path that is a blank node is copied from GRAPH with the triples that form the path. The report's blank nodes are new and don't occur in GRAPH. The graph is named `urn:ariadne:shacl-report`; GRAPH is not changed.
+
+```lisp
+;; With G from the example above
+(let ((rg (shacl-report-graph g (shacl-validate g))))
+  (dolist (tr (get-triples rg))
+    (format t "~A ~A ~S~%" (triple-subject tr) (triple-predicate tr) (triple-object tr))))
+;; _:shacl-report-1 http://www.w3.org/1999/02/22-rdf-syntax-ns#type "http://www.w3.org/ns/shacl#ValidationReport"
+;; _:shacl-report-1 http://www.w3.org/ns/shacl#conforms NIL
+;; _:shacl-report-1 http://www.w3.org/ns/shacl#result "_:shacl-report-2"
+;; _:shacl-report-2 http://www.w3.org/1999/02/22-rdf-syntax-ns#type "http://www.w3.org/ns/shacl#ValidationResult"
+;; _:shacl-report-2 http://www.w3.org/ns/shacl#focusNode "ex:bob"
+;; _:shacl-report-2 http://www.w3.org/ns/shacl#resultPath "ex:name"
+;; _:shacl-report-2 http://www.w3.org/ns/shacl#sourceShape "ex:NameProp"
+;; _:shacl-report-2 http://www.w3.org/ns/shacl#resultSeverity "http://www.w3.org/ns/shacl#Violation"
+;; _:shacl-report-2 http://www.w3.org/ns/shacl#resultMessage #<rdf-literal "minCount 1 but found 0"^^http://www.w3.org/2001/XMLSchema#string>
+;; _:shacl-report-2 http://www.w3.org/ns/shacl#sourceConstraintComponent "http://www.w3.org/ns/shacl#MinCountConstraintComponent"
+```
+
+`sh:conforms` is stored as T or NIL, the values Ariadne uses for the booleans true and false. For the same reason, a `:value` that is the boolean false is not written as `sh:value`. The numbers in the blank node labels come from a counter shared by all calls, so they differ from call to call.

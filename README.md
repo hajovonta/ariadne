@@ -28,7 +28,7 @@ A **graph database** in Common Lisp with SPARQL 1.1 queries, SHACL validation, G
 - **Inference Rules** — Forward-chaining rule engine with fixed-point evaluation
 - **OWL/RDFS Reasoning** — subClassOf, subPropertyOf, domain/range, inverseOf, transitiveProperty, symmetricProperty, sameAs
 - **Schema Validation** — Class/property type and cardinality constraints
-- **SHACL Validation** — W3C Shapes Constraint Language: `sh:conforms` correct on 98/98 core and 23/23 SPARQL tests; full validation reports not yet compared ([details](docs/conformance.md))
+- **SHACL Validation** — W3C Shapes Constraint Language, with validation results as plists or as a `sh:ValidationReport` graph: the full validation report matches on 97/98 core and 23/23 SPARQL tests, and `sh:conforms` is correct on 98/98 and 23/23 ([details](docs/conformance.md#shacl))
 - **Duplicate Detection** — Jaccard bigram similarity for near-duplicate entities
 
 ### Import & Export
@@ -203,8 +203,8 @@ Tested on SBCL and ECL.
 | SPARQL 1.0 Query | Full results, including ORDER BY order | 470/481 |
 | SPARQL 1.1 Update (13 categories) | Default and named graphs after each request up to isomorphism; syntax tests parse / reject | 157/157 |
 | Turtle | Parse / reject only | 209/209 positive, 82/82 negative |
-| SHACL Core | `sh:conforms` only (partial compliance) | 98/98 |
-| SHACL-SPARQL | `sh:conforms` only (partial compliance) | 23/23 |
+| SHACL Core | Full validation report (full compliance); `sh:conforms` (partial compliance) | full 97/98; partial 98/98 |
+| SHACL-SPARQL | Full validation report (full compliance); `sh:conforms` (partial compliance) | full 23/23; partial 23/23 |
 
 What each runner checks, what is not run, and the known causes of the
 failures: [docs/conformance.md](docs/conformance.md).
