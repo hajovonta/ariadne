@@ -472,3 +472,22 @@ ex:Q sh:path ex:q ; ex:forbidden ex:bad .")
       (is (equal (ex "bad") (getf (first results) :value)))
       (is (equal (ex "q") (getf (first results) :result-path)))
       (is (equal (ex "Q") (getf (first results) :source-shape))))))
+
+(test shacl-sparql-component-skips-deactivated-nested-property
+  "A custom component on a deactivated sh:property shape gives no result,
+under a targeted property shape and under a targeted node shape"
+  (flet ((results-for (outer)
+           (let ((g (make-graph :name "shsp-component-deactivated")))
+             (add-triple g (ex "a") (ex "p") (ex "b"))
+             (add-triple g (ex "b") (ex "q") (ex "bad"))
+             (shacl-sparql-shapes g (concatenate 'string "
+ex:Comp a sh:ConstraintComponent ;
+  sh:parameter [ sh:path ex:forbidden ] ;
+  sh:propertyValidator [ sh:ask \"ASK { FILTER NOT EXISTS { $this $PATH $forbidden } }\" ] .
+ex:Q sh:path ex:q ; ex:forbidden ex:bad ; sh:deactivated true .
+" outer))
+             (getf (shacl-validate g) :results))))
+    (is (null (results-for
+               "ex:P a sh:PropertyShape ; sh:targetNode ex:a ; sh:path ex:p ; sh:property ex:Q .")))
+    (is (null (results-for
+               "ex:P a sh:NodeShape ; sh:targetNode ex:b ; sh:property ex:Q .")))))

@@ -937,6 +937,39 @@ ex:b ex:same ex:b . ex:c ex:same ex:d .")))
                      #'string<)))
     (is (member (ex "c") results :key (lambda (r) (getf r :value)) :test #'equal))))
 
+(test shacl-nested-shape-deactivated
+  "Every value conforms to a deactivated shape reached through sh:node or
+a logical member (SHACL 2.1.6), and a deactivated sh:property inside such
+a shape is skipped, as it is on a top-level shape"
+  ;; property-level sh:node to a deactivated shape
+  (is (null (shacl-results-of "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:property [ sh:path ex:p ; sh:node ex:N ] .
+ex:N sh:deactivated true ; sh:datatype xsd:integer .
+ex:a ex:p \"x\" .")))
+  ;; node-level sh:node to a deactivated shape
+  (is (null (shacl-results-of "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:node ex:N .
+ex:N sh:deactivated true ; sh:class ex:C .")))
+  ;; deactivated sh:property inside a sh:node shape
+  (is (null (shacl-results-of "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:property [ sh:path ex:p ; sh:node ex:N ] .
+ex:N sh:property [ sh:path ex:q ; sh:minCount 1 ; sh:deactivated true ] .
+ex:a ex:p ex:b .")))
+  ;; deactivated sh:or member with sh:path
+  (is (null (shacl-results-of "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ;
+  sh:or ( [ sh:path ex:q ; sh:minCount 1 ; sh:deactivated true ] ) ."))))
+
+(test shacl-not-deactivated-member
+  "Every value conforms to a deactivated sh:not member, so sh:not gives a
+result for each value"
+  (let ((results (shacl-results-of "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ;
+  sh:property [ sh:path ex:p ; sh:not [ sh:class ex:C ; sh:deactivated true ] ] .
+ex:a ex:p ex:v , ex:w .")))
+    (is (= 2 (length results)))
+    (is (= 2 (length (results-with-component results "Not"))))))
+
 ;;; ==========================================================================
 ;;; sh:datatype and sh:pattern on values added as bare Lisp values
 ;;; ==========================================================================

@@ -303,7 +303,11 @@ starts from 2026-12-29; changes before that are only in the git history
   followed by its `sh:property` shapes. More data can therefore fail a
   `sh:or`, `sh:and`, `sh:xone` or `sh:node` member than before, and fewer
   values give a `sh:not` result. `sh:sparql` constraints and custom
-  constraint components in such a shape are still ignored.
+  constraint components in such a shape are still ignored. Like a
+  top-level shape, a deactivated member shape is skipped: every value
+  conforms to it (SHACL 2.1.6), so a `sh:not` of a deactivated shape now
+  gives a result for each value. A deactivated `sh:property` shape inside
+  a member is skipped as well.
 
 ### Fixed
 
@@ -547,8 +551,14 @@ starts from 2026-12-29; changes before that are only in the git history
   it now checks every one.
 - **SHACL `sh:deactivated`** was ignored on a `sh:property` nested in a
   property shape and on `sh:sparql` constraints; both are skipped now
-  when deactivated. A `sh:sparql` solution with `?failure` true now
-  signals an error (SHACL 5.3), as it should.
+  when deactivated. It was also ignored on shapes reached through
+  `sh:node`, `sh:and`, `sh:or`, `sh:not`, `sh:xone` and
+  `sh:qualifiedValueShape` and on the `sh:property` shapes inside them,
+  which were checked as if active; every value now conforms to such a
+  shape (SHACL 2.1.6). Custom constraint components on a deactivated
+  `sh:property` shape of a shape with targets no longer run. A
+  `sh:sparql` solution with `?failure` true now signals an error
+  (SHACL 5.3), as it should.
 - **SHACL-SPARQL result rows were read by column, not by variable
   name.** `sh:sparql` constraints took the second SELECT column as the
   result path, so `sparql/node/prefixes-001` and

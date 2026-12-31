@@ -642,13 +642,17 @@ shape; VAL conforms to it as a focus node. If SUB-SHAPE has sh:path, it is a
 property shape, so conformance is checked by resolving the path from VAL,
 not by applying its value constraints to VAL directly. Otherwise VAL
 conforms when the node-level checks of a top-level node shape
-(CHECK-NODE-CONSTRAINTS) and its sh:property shapes give no result."
+(CHECK-NODE-CONSTRAINTS) and its non-deactivated sh:property shapes give
+no result. Every value conforms to a deactivated SUB-SHAPE (SHACL 2.1.6)."
+  (when (shape-deactivated-p g sub-shape)
+    (return-from check-value-against-subshape t))
   (when (prop-shape-path g sub-shape)
     (return-from check-value-against-subshape
       (null (check-property-shape g val sub-shape sub-shape))))
   (and (null (check-node-constraints g val sub-shape))
        (every (lambda (ps)
-                (null (check-property-shape g val ps sub-shape)))
+                (or (shape-deactivated-p g ps)
+                    (null (check-property-shape g val ps sub-shape))))
               (shape-property-shapes g sub-shape))))
 
 ;;; ==========================================================================
@@ -877,8 +881,10 @@ Returns a plist with :conforms (boolean) and :results (list of violations)."
                       (setf all-violations (nconc all-violations v))))))
               ;; Custom constraint components on property shapes. The
               ;; sh:property shapes of a property shape apply to its value
-              ;; nodes (SHACL 4.7.2), those of a node shape to the focus node
-              (dolist (ps prop-shapes)
+              ;; nodes (SHACL 4.7.2), those of a node shape to the focus node.
+              ;; A deactivated property shape gives no results (SHACL 2.1.6)
+              (dolist (ps (remove-if (lambda (ps) (shape-deactivated-p g ps))
+                                     prop-shapes))
                 (dolist (comp components)
                   (let ((params (component-parameters g comp))
                         (bindings nil)

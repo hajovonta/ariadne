@@ -247,9 +247,10 @@ gaps that no test of the suite exercises:
 
 - A member of `sh:or`, `sh:and`, `sh:not`, `sh:xone` or `sh:node`, or a
   `sh:qualifiedValueShape`, that has no `sh:path` is checked like a
-  top-level node shape, with its `sh:property` shapes, but `sh:sparql`
-  constraints and custom constraint components in such a shape are
-  ignored.
+  top-level node shape, with its `sh:property` shapes (a deactivated
+  member conforms, and deactivated `sh:property` shapes in it are
+  skipped), but `sh:sparql` constraints and custom constraint
+  components in such a shape are ignored.
 - `sh:sparql` constraints run only on shapes that have targets. A
   `sh:sparql` on a `sh:property` shape of a node shape, or on any shape
   reached through `sh:property`, `sh:node`, `sh:or` and the like, is not
