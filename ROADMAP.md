@@ -1,20 +1,20 @@
 # Ariadne Roadmap
 
-## Current Status (v0.1.0)
+## Current Status (after v0.1.0, unreleased)
 
-- **798 unit tests passing** across 46 test suites
+- **Unit tests**: 62 fiveam suites, all passing (`(ariadne/tests:run-all-tests)`)
 - **W3C SPARQL 1.1 Query**: 262/328 with full results compared (an earlier runner compared only row counts and reported 328/328; see [docs/conformance.md](docs/conformance.md))
 - **W3C SHACL Core**: `sh:conforms` correct on 98/98 (partial compliance; full reports not yet compared)
 - **W3C SHACL-SPARQL**: `sh:conforms` correct on 23/23 (partial compliance)
 - **W3C Turtle**: 209/209 positive and 82/82 negative syntax tests
 - Import throughput: ~500K triples/sec (Turtle), ~100K triples/sec (N-Quads streaming)
 - Scale: 3.6M triples in 34 seconds (drugbank full)
-- Published at [git.sr.ht/~hajovonta/ariadne](https://git.sr.ht/~hajovonta/ariadne)
+- Published at [github.com/hajovonta/ariadne](https://github.com/hajovonta/ariadne) (moved from Sourcehut)
 - SHACL EARL report submitted to W3C: [data-shapes#854](https://github.com/w3c/data-shapes/pull/854)
 
 ## Distribution
 
-- [x] CI pipeline — builds.sr.ht, runs on every push
+- [ ] CI pipeline — the builds.sr.ht pipeline (`.build.yml`) no longer runs since the move to GitHub; a GitHub Actions workflow is needed
 - [x] SHACL EARL report submitted to W3C
 - [ ] Quicklisp submission — [requested](https://github.com/quicklisp/quicklisp-projects/issues/2572), waiting
 - [ ] Documentation site with tutorials

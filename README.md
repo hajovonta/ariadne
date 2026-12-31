@@ -102,7 +102,7 @@ A **graph database** in Common Lisp with SPARQL 1.1 queries, SHACL validation, G
 
 ```bash
 cd ~/quicklisp/local-projects/
-git clone <repository-url> ariadne
+git clone https://github.com/hajovonta/ariadne.git ariadne
 ```
 
 ```lisp
