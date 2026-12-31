@@ -355,6 +355,236 @@ is an error."
                      ((or (eq a :error) (eq b :error)) (error "SPARQL: error in &&"))
                      (t t)))))))))
 
+;;; --------------------------------------------------------------------
+;;; SPARQL 1.1 section 17.4 function helpers. In SPARQL mode
+;;; (*SPARQL-SEMANTICS*) an argument of the wrong type is an error (the
+;;; function then has no value); in the DSL the old lenient behaviour
+;;; (print the argument) is kept.
+;;; --------------------------------------------------------------------
+
+(defun sparql-string-literal-p (x)
+  "A string literal: simple literal / xsd:string, or language-tagged."
+  (and (rdf-literal-p x) (stringp (rdf-literal-value x))
+       (or (rdf-literal-language x)
+           (null (rdf-literal-datatype x))
+           (equal (rdf-literal-datatype x) +xsd-string+))))
+
+(defun sparql-lang-of (x)
+  (and (rdf-literal-p x) (rdf-literal-language x)))
+
+(defun sparql-type-error (fmt &rest args)
+  (apply #'error (concatenate 'string "SPARQL type error: " fmt) args))
+
+(defun sparql-str-arg (x &key simple)
+  "Lexical form of the string literal X. SIMPLE: X must not have a
+language tag."
+  (cond ((and (sparql-string-literal-p x)
+              (not (and simple (rdf-literal-language x))))
+         (rdf-literal-value x))
+        (*sparql-semantics*
+         (sparql-type-error "~:[string~;simple~] literal expected, got ~S" simple x))
+        (t (princ-to-string x))))
+
+(defun sparql-string-like (s x)
+  "String literal S with the language tag of X if it has one, else xsd:string."
+  (let ((lang (sparql-lang-of x)))
+    (if lang (intern-literal s +rdf-langstring+ lang) (intern-literal s +xsd-string+))))
+
+(defun sparql-check-compatible (a b)
+  "Argument compatibility (17.4.3.1.3): B has no language tag, or the
+same one as A."
+  (let ((la (sparql-lang-of a)) (lb (sparql-lang-of b)))
+    (when (and *sparql-semantics* lb (not (and la (string-equal la lb))))
+      (sparql-type-error "incompatible arguments ~S and ~S" a b))))
+
+(defun sparql-numeric-arg (x)
+  (let ((v (lit-val x)))
+    (cond ((realp v) v)
+          (*sparql-semantics* (sparql-type-error "number expected, got ~S" x))
+          (t v))))
+
+(defun sparql-numeric-like (n x)
+  "Number N with the numeric datatype of X (ROUND, FLOOR, CEIL, ABS keep
+the type of their argument)."
+  (let* ((v (lit-val x))
+         (dt (cond ((rdf-literal-p x) (rdf-literal-datatype x))
+                   ((integerp v) +xsd-integer+)
+                   (t +xsd-decimal+))))
+    (intern-literal (if (floatp v) (float n v) n) dt)))
+
+(defun xpath-round (v)
+  "fn:round: halves round towards positive infinity (Lisp ROUND rounds
+halves to even)."
+  (floor (+ v (if (floatp v) (float 1/2 v) 1/2))))
+
+(defun xpath-regex-scanner (pattern flags)
+  "Scanner for an XPath regex PATTERN with FLAGS (s m i x q)."
+  (let ((flags (or flags "")))
+    (unless (every (lambda (c) (find c "smixq")) flags)
+      (sparql-type-error "invalid regex flags ~S" flags))
+    (cl-ppcre:create-scanner (if (find #\q flags) (cl-ppcre:quote-meta-chars pattern) pattern)
+                             :case-insensitive-mode (find #\i flags)
+                             :single-line-mode (find #\s flags)
+                             :multi-line-mode (find #\m flags)
+                             :extended-mode (find #\x flags))))
+
+(defun xpath-replacement (replacement)
+  "XPath fn:replace replacement string -> cl-ppcre replacement: $N is
+group N, \$ and \\ are a literal $ and \."
+  (with-output-to-string (out)
+    (loop with i = 0 while (< i (length replacement))
+          do (let ((c (char replacement i)))
+               (cond ((and (char= c #\\) (< (1+ i) (length replacement))
+                           (find (char replacement (1+ i)) "$\\"))
+                      (when (char= (char replacement (1+ i)) #\\) (write-char #\\ out))
+                      (write-char (char replacement (1+ i)) out)
+                      (incf i 2))
+                     ((char= c #\\)
+                      (sparql-type-error "invalid replacement string ~S" replacement))
+                     ((char= c #\$)
+                      (let ((j (1+ i)))
+                        (loop while (and (< j (length replacement)) (digit-char-p (char replacement j)))
+                              do (incf j))
+                        (when (= j (1+ i)) (sparql-type-error "invalid replacement string ~S" replacement))
+                        (format out "\\~A" (subseq replacement (1+ i) j))
+                        (setf i j)))
+                     (t (write-char c out) (incf i)))))))
+
+(defun resolve-iri-reference (ref base)
+  "RFC 3986 section 5.2: resolve REF against BASE (both strings)."
+  (labels ((scheme-p (s) (cl-ppcre:scan "^[A-Za-z][A-Za-z0-9+.-]*:" s))
+           (parse (s)
+             (multiple-value-bind (m r)
+                 (cl-ppcre:scan-to-strings "^(?:([^:/?#]+):)?(?://([^/?#]*))?([^?#]*)(?:\\?([^#]*))?(?:#(.*))?$" s)
+               (declare (ignore m))
+               (coerce r 'list)))
+           (remove-dots (path)
+             (let ((in path) (out nil))
+               (loop while (plusp (length in))
+                     do (cond ((cl-ppcre:scan "^\\.\\.?/" in) (setf in (subseq in (1+ (position #\/ in)))))
+                              ((cl-ppcre:scan "^/\\.(/|$)" in) (setf in (concatenate 'string "/" (subseq in (min 3 (length in))))))
+                              ((cl-ppcre:scan "^/\\.\\.(/|$)" in)
+                               (setf in (concatenate 'string "/" (subseq in (min 4 (length in)))))
+                               (pop out))
+                              ((member in '("." "..") :test #'string=) (setf in ""))
+                              (t (let ((end (or (position #\/ in :start 1) (length in))))
+                                   (push (subseq in 0 end) out)
+                                   (setf in (subseq in end))))))
+               (apply #'concatenate 'string (reverse out))))
+           (join (scheme auth path query frag)
+             (format nil "~@[~A:~]~@[//~A~]~A~@[?~A~]~@[#~A~]" scheme auth path query frag)))
+    (if (or (null base) (scheme-p ref))
+        ref
+        (destructuring-bind (bs ba bp bq bf) (parse base)
+          (declare (ignore bf))
+          (destructuring-bind (rs ra rp rq rf) (parse ref)
+            (declare (ignore rs))
+            (cond (ra (join bs ra (remove-dots rp) rq rf))
+                  ((string= rp "") (join bs ba bp (or rq bq) rf))
+                  ((char= (char rp 0) #\/) (join bs ba (remove-dots rp) rq rf))
+                  (t (join bs ba (remove-dots (if (and ba (string= bp ""))
+                                                  (concatenate 'string "/" rp)
+                                                  (concatenate 'string (subseq bp 0 (1+ (or (position #\/ bp :from-end t) -1))) rp)))
+                           rq rf))))))))
+
+(defun xsd-datetime-timezone (lexical)
+  "Timezone part of an xsd:dateTime lexical form: \"Z\", \"+hh:mm\",
+\"-hh:mm\", or NIL."
+  (multiple-value-bind (m r) (cl-ppcre:scan-to-strings "(Z|[+-]\\d\\d:\\d\\d)$" lexical)
+    (when m (aref r 0))))
+
+(defun sparql-datetime-arg (x)
+  (cond ((and (rdf-literal-p x) (stringp (rdf-literal-value x))
+              (member (rdf-literal-datatype x) (list +xsd-datetime+ +xsd-date+) :test #'equal))
+         (rdf-literal-value x))
+        ((and (not *sparql-semantics*) (stringp (lit-val x))) (lit-val x))
+        (t (sparql-type-error "xsd:dateTime expected, got ~S" x))))
+
+(defun sparql-lexical-form (v)
+  "Lexical form of a value, for STR: IRIs and strings as they are,
+booleans as true / false, numbers without Lisp float markers."
+  (let ((x (if (rdf-literal-p v) (rdf-literal-value v) v)))
+    (cond ((stringp x) x)
+          ((eq x t) "true")
+          ((null x) "false")
+          ((floatp x) (let ((*read-default-float-format* (type-of x))) (princ-to-string x)))
+          (t (princ-to-string x)))))
+
+(defun sparql-numeric-type (x)
+  "Numeric type of X for type promotion (17.3, op:numeric-*): :integer
+(xsd:integer and its derived types), :decimal, :float, :double, or NIL."
+  (let ((v (lit-val x))
+        (dt (and (rdf-literal-p x) (rdf-literal-datatype x))))
+    (cond ((not (realp v)) nil)
+          ((null dt) (cond ((integerp v) :integer)
+                           ((typep v 'double-float) :double)
+                           (t :decimal)))
+          ((equal dt +xsd-decimal+) :decimal)
+          ((equal dt +xsd-float+) :float)
+          ((equal dt +xsd-double+) :double)
+          ((integerp v) :integer)
+          (t nil))))
+
+(defun sparql-make-number (n type)
+  "A literal of numeric TYPE with value N (a rational or float). Decimals
+are held as single floats, as the importers store them."
+  (ecase type
+    (:integer (intern-literal n +xsd-integer+))
+    (:decimal (intern-literal (if (integerp n) n (float n 1.0f0)) +xsd-decimal+))
+    (:float (intern-literal (float n 1.0f0) +xsd-float+))
+    (:double (intern-literal (float n 1.0d0) +xsd-double+))))
+
+(defun sparql-exact (x type)
+  "Value of X for arithmetic: exact for integers and decimals (a decimal
+held as a float is read back as the shortest rational it stands for)."
+  (let ((v (lit-val x)))
+    (if (and (member type '(:integer :decimal)) (floatp v)) (rationalize v) v)))
+
+(defun sparql-arithmetic (op args)
+  "+ - * / on numeric literals with SPARQL type promotion. integer /
+integer is a decimal; division by zero is an error."
+  (let ((types (mapcar #'sparql-numeric-type args)))
+    (when (member nil types) (sparql-type-error "number expected in ~A, got ~S" op args))
+    (let* ((rank (lambda (ty) (position ty '(:integer :decimal :float :double))))
+           (type (reduce (lambda (a b) (if (> (funcall rank a) (funcall rank b)) a b)) types))
+           (vals (mapcar (lambda (a) (sparql-exact a type)) args)))
+      (when (and (eq op '/) (eq type :integer)) (setf type :decimal))
+      (when (and (eq op '/) (rest vals) (some #'zerop (rest vals)))
+        (if (member type '(:float :double))
+            ;; IEEE 754: x/0 is +-INF, 0/0 is NaN
+            (return-from sparql-arithmetic
+              (sparql-make-number
+               #+sbcl (sb-int:with-float-traps-masked (:divide-by-zero :invalid :inexact)
+                        (apply #'/ (mapcar (lambda (v) (float v 1.0d0)) vals)))
+               #-sbcl (sparql-type-error "float division by zero")
+               type))
+            (sparql-type-error "division by zero")))
+      (sparql-make-number (apply (symbol-function op) vals) type))))
+
+(defun sparql-equal (a b)
+  "RDFterm-equal, with numbers and booleans compared by value (17.4.1.7)."
+  (let ((ta (sparql-numeric-type a)) (tb (sparql-numeric-type b)))
+    (cond ((and ta tb) (= (sparql-exact a ta) (sparql-exact b tb)))
+          ((and (sparql-boolean-term-p a) (sparql-boolean-term-p b))
+           (eq (not (lit-val a)) (not (lit-val b))))
+          ((and (rdf-literal-p a) (rdf-literal-p b))
+           (and (equal (rdf-literal-value a) (rdf-literal-value b))
+                (equalp (rdf-literal-language a) (rdf-literal-language b))
+                (or (rdf-literal-language a)
+                    (equal (or (rdf-literal-datatype a) +xsd-string+)
+                           (or (rdf-literal-datatype b) +xsd-string+)))))
+          (t (equal (lit-val a) (lit-val b))))))
+
+(defvar *sparql-bnode-counter* 0)
+(defvar *sparql-bnodes* nil
+  "While SPARQL expressions of one solution are evaluated: an EQUAL hash
+table from BNODE's string argument to the blank node it returned, so
+BNODE(str) gives the same blank node for the same string within one
+solution (17.4.2.9).")
+
+(defun sparql-new-bnode ()
+  (format nil "_:sparql-bnode-~D" (incf *sparql-bnode-counter*)))
+
 (defun safe-eval (expr)
   "Evaluate EXPR using only whitelisted operations."
   (cond
@@ -399,6 +629,8 @@ is an error."
   (let ((op (first expr))
         (args (mapcar #'safe-eval (rest expr))))
          (cond
+           ((and *sparql-semantics* (member op '(+ - * /)))
+            (sparql-arithmetic op args))
            ((member op '(+ - * /))
             (let ((result (apply (symbol-function op) (mapcar #'lit-val args))))
               (if (numberp result)
@@ -409,6 +641,9 @@ is an error."
                          numberp stringp symbolp integerp floatp
                          concatenate))
             (apply (symbol-function op) (mapcar #'lit-val args)))
+           ((and *sparql-semantics* (eq op '=)) (sparql-equal (first args) (second args)))
+           ((and *sparql-semantics* (or (eq op '/=) (sym-name-equal op "!=")))
+            (not (sparql-equal (first args) (second args))))
            ((eq op '=) (equal (lit-val (first args)) (lit-val (second args))))
            ((eq op '/=) (not (equal (lit-val (first args)) (lit-val (second args)))))
            ((sym-name-equal op "!=") (not (equal (lit-val (first args)) (lit-val (second args)))))
@@ -451,57 +686,85 @@ is an error."
                             (char= #\- (char tag (length range)))
                             (string-equal (subseq tag 0 (length range)) range))))))
            ((sym-name-equal op "CONCAT")
-            (intern-literal (apply #'concatenate 'string
-                                   (mapcar (lambda (a) (princ-to-string (lit-val a))) args))
-                            +xsd-string+))
+            (if *sparql-semantics*
+                ;; 17.4.3.12: all the same language tag -> that tag, else xsd:string
+                (let* ((parts (mapcar #'sparql-str-arg args))
+                       (langs (mapcar #'sparql-lang-of args))
+                       (lang (and langs (first langs)
+                                  (every (lambda (l) (and l (string-equal l (first langs)))) langs)
+                                  (first langs)))
+                       (s (apply #'concatenate 'string parts)))
+                  (if lang (intern-literal s +rdf-langstring+ lang) (intern-literal s +xsd-string+)))
+                (intern-literal (apply #'concatenate 'string
+                                       (mapcar (lambda (a) (princ-to-string (lit-val a))) args))
+                                +xsd-string+)))
            ((sym-name-equal op "CONCATENATE")
             (apply #'concatenate (first args) (rest args)))
            ((sym-name-equal op "STR")
             (let ((v (first args)))
-              (intern-literal (if (rdf-literal-p v)
-                                  (princ-to-string (rdf-literal-value v))
-                                  (princ-to-string v))
-                              +xsd-string+)))
+              (when (and *sparql-semantics* (stringp v) (> (length v) 1) (string= "_:" v :end2 2))
+                (sparql-type-error "STR of a blank node"))
+              (intern-literal (sparql-lexical-form v) +xsd-string+)))
            ((sym-name-equal op "STRLEN")
-            (intern-literal (length (princ-to-string (first args))) +xsd-integer+))
+            (intern-literal (length (sparql-str-arg (first args))) +xsd-integer+))
            ((sym-name-equal op "UCASE")
-            (intern-literal (string-upcase (princ-to-string (first args))) +xsd-string+))
+            (sparql-string-like (string-upcase (sparql-str-arg (first args))) (first args)))
            ((sym-name-equal op "LCASE")
-            (intern-literal (string-downcase (princ-to-string (first args))) +xsd-string+))
+            (sparql-string-like (string-downcase (sparql-str-arg (first args))) (first args)))
            ((sym-name-equal op "SUBSTR")
-            (let ((s (princ-to-string (first args)))
-                  (start (1- (truncate (lit-val (second args)))))
-                  (len (third args)))
-              (intern-literal (if len (subseq s start (min (+ start (truncate (lit-val len))) (length s)))
-                                  (subseq s start))
-                              +xsd-string+)))
+            ;; fn:substring: the characters at 1-based positions p with
+            ;; round(start) <= p < round(start) + round(length)
+            (let* ((s (sparql-str-arg (first args)))
+                   (from (xpath-round (sparql-numeric-arg (second args))))
+                   (to (if (third args)
+                           (+ from (xpath-round (sparql-numeric-arg (third args))))
+                           (+ 1 (length s))))
+                   (a (max 1 from))
+                   (b (min (+ 1 (length s)) to)))
+              (sparql-string-like (if (< a b) (subseq s (1- a) (1- b)) "") (first args))))
            ((sym-name-equal op "CONTAINS")
-            (not (null (search (princ-to-string (lit-val (second args))) (princ-to-string (lit-val (first args))) :test #'char=))))
+            (sparql-check-compatible (first args) (second args))
+            (not (null (search (sparql-str-arg (second args)) (sparql-str-arg (first args)) :test #'char=))))
            ((sym-name-equal op "STRSTARTS")
-            (let ((s (princ-to-string (lit-val (first args)))) (p (princ-to-string (lit-val (second args)))))
+            (sparql-check-compatible (first args) (second args))
+            (let ((s (sparql-str-arg (first args))) (p (sparql-str-arg (second args))))
               (and (>= (length s) (length p)) (string= s p :end1 (length p)))))
            ((sym-name-equal op "STRENDS")
-            (let ((s (princ-to-string (lit-val (first args)))) (p (princ-to-string (lit-val (second args)))))
+            (sparql-check-compatible (first args) (second args))
+            (let ((s (sparql-str-arg (first args))) (p (sparql-str-arg (second args))))
               (and (>= (length s) (length p))
                    (string= s p :start1 (- (length s) (length p))))))
            ((sym-name-equal op "REPLACE")
-            (intern-literal (cl-ppcre:regex-replace-all (lit-val (second args)) (princ-to-string (first args)) (lit-val (third args)))
-                            +xsd-string+))
-           ((sym-name-equal op "STRBEFORE")
-            (let* ((s (princ-to-string (first args))) (p (princ-to-string (second args)))
+            (if *sparql-semantics*
+                (let* ((s (sparql-str-arg (first args)))
+                       (scanner (xpath-regex-scanner (sparql-str-arg (second args) :simple t)
+                                                     (and (fourth args) (sparql-str-arg (fourth args) :simple t))))
+                       (replacement (xpath-replacement (sparql-str-arg (third args) :simple t))))
+                  (when (cl-ppcre:scan scanner "")
+                    (sparql-type-error "REPLACE pattern matches the empty string"))
+                  (sparql-string-like (cl-ppcre:regex-replace-all scanner s replacement) (first args)))
+                (intern-literal (cl-ppcre:regex-replace-all (lit-val (second args)) (princ-to-string (first args)) (lit-val (third args)))
+                                +xsd-string+)))
+           ((or (sym-name-equal op "STRBEFORE") (sym-name-equal op "STRAFTER"))
+            ;; 17.4.3.7-8: a match keeps the type of the first argument, no
+            ;; match gives the simple literal ""
+            (sparql-check-compatible (first args) (second args))
+            (let* ((s (sparql-str-arg (first args)))
+                   (p (sparql-str-arg (second args)))
                    (pos (search p s)))
-              (intern-literal (if pos (subseq s 0 pos) "") +xsd-string+)))
-           ((sym-name-equal op "STRAFTER")
-            (let* ((s (princ-to-string (first args))) (p (princ-to-string (second args)))
-                   (pos (search p s)))
-              (intern-literal (if pos (subseq s (+ pos (length p))) "") +xsd-string+)))
+              (cond ((null pos) (intern-literal "" +xsd-string+))
+                    ((sym-name-equal op "STRBEFORE") (sparql-string-like (subseq s 0 pos) (first args)))
+                    (t (sparql-string-like (subseq s (+ pos (length p))) (first args))))))
            ((sym-name-equal op "ENCODE_FOR_URI")
+            ;; Percent-encode the UTF-8 bytes of everything but unreserved ASCII
             (intern-literal
              (with-output-to-string (out)
-               (loop for c across (lit-val (first args)) do
-                 (if (or (alphanumericp c) (member c '(#\_ #\. #\~ #\-)))
+               (loop for c across (sparql-str-arg (first args)) do
+                 (if (or (char<= #\A c #\Z) (char<= #\a c #\z) (char<= #\0 c #\9)
+                         (member c '(#\- #\_ #\. #\~)))
                      (write-char c out)
-                     (format out "%~2,'0X" (char-code c)))))
+                     (loop for byte across (babel:string-to-octets (string c) :encoding :utf-8)
+                           do (format out "%~2,'0X" byte)))))
              +xsd-string+))
            ((sym-name-equal op "IF")
             (if (first args) (second args) (third args)))
@@ -509,27 +772,42 @@ is an error."
             (find-if #'identity args))
            ((sym-name-equal op "DATATYPE")
             (let ((v (first args)))
-              (cond ((rdf-literal-p v) (rdf-literal-datatype v))
+              (cond ((rdf-literal-p v) (or (rdf-literal-datatype v) +xsd-string+))
                     ((integerp v) +xsd-integer+)
                     ((floatp v) +xsd-double+)
-                    ((stringp v) +xsd-string+)
                     ((member v '(t nil)) +xsd-boolean+)
+                    (*sparql-semantics* (sparql-type-error "DATATYPE of a non-literal ~S" v))
+                    ((stringp v) +xsd-string+)
                     (t ""))))
            ((or (sym-name-equal op "URI") (sym-name-equal op "IRI"))
-            (princ-to-string (first args)))
+            ;; IRI(simple literal) is resolved against the query's BASE
+            ;; (the parser passes it as a second argument); IRI(iri) = iri
+            (let ((v (first args)) (base (second args)))
+              (cond ((sparql-string-literal-p v)
+                     (resolve-iri-reference (sparql-str-arg v :simple t) base))
+                    ((and (stringp v) (not (rdf-literal-p v))) v)
+                    (*sparql-semantics* (sparql-type-error "IRI of ~S" v))
+                    (t (princ-to-string v)))))
            ((sym-name-equal op "STRLANG")
-            (intern-literal (lit-val (first args)) +rdf-langstring+ (lit-val (second args))))
+            (let ((s (sparql-str-arg (first args) :simple t))
+                  (lang (sparql-str-arg (second args) :simple t)))
+              (when (and *sparql-semantics* (string= lang ""))
+                (sparql-type-error "STRLANG with an empty language tag"))
+              (intern-literal s +rdf-langstring+ (string-downcase lang))))
            ((sym-name-equal op "STRDT")
-            (intern-literal (lit-val (first args)) (lit-val (second args))))
+            (let ((s (sparql-str-arg (first args) :simple t))
+                  (dt (second args)))
+              (when (and *sparql-semantics* (not (and (stringp dt) (not (rdf-literal-p dt)))))
+                (sparql-type-error "STRDT datatype must be an IRI, got ~S" dt))
+              (convert-typed-literal s (lit-val dt))))
            ((sym-name-equal op "ABS")
-            (let ((r (abs (lit-val (first args)))))
-              (intern-literal r (if (integerp r) +xsd-integer+ +xsd-decimal+))))
+            (sparql-numeric-like (abs (sparql-numeric-arg (first args))) (first args)))
            ((sym-name-equal op "ROUND")
-            (intern-literal (round (lit-val (first args))) +xsd-integer+))
+            (sparql-numeric-like (xpath-round (sparql-numeric-arg (first args))) (first args)))
            ((sym-name-equal op "CEIL")
-            (intern-literal (ceiling (lit-val (first args))) +xsd-integer+))
+            (sparql-numeric-like (ceiling (sparql-numeric-arg (first args))) (first args)))
            ((sym-name-equal op "FLOOR")
-            (intern-literal (floor (lit-val (first args))) +xsd-integer+))
+            (sparql-numeric-like (floor (sparql-numeric-arg (first args))) (first args)))
            ((sym-name-equal op "YEAR")
             (let ((s (lit-val (first args))))
               (if (stringp s)
@@ -554,26 +832,42 @@ is an error."
                   (parse-integer (subseq s (+ t-pos 4) (+ t-pos 6)) :junk-allowed t))
                 0)))
            ((sym-name-equal op "SECONDS")
-            (let ((s (lit-val (first args))))
-              (if (and (stringp s) (position #\T s))
-                (let ((t-pos (position #\T s)))
-                  (parse-integer (subseq s (+ t-pos 7)) :junk-allowed t))
-                0)))
-           ((sym-name-equal op "MD5")
-            (ironclad:byte-array-to-hex-string
-             (ironclad:digest-sequence :md5 (babel:string-to-octets (princ-to-string (first args)) :encoding :utf-8))))
-           ((sym-name-equal op "SHA1")
-            (ironclad:byte-array-to-hex-string
-             (ironclad:digest-sequence :sha1 (babel:string-to-octets (princ-to-string (first args)) :encoding :utf-8))))
-           ((sym-name-equal op "SHA256")
-            (ironclad:byte-array-to-hex-string
-             (ironclad:digest-sequence :sha256 (babel:string-to-octets (princ-to-string (first args)) :encoding :utf-8))))
-           ((sym-name-equal op "SHA384")
-            (ironclad:byte-array-to-hex-string
-             (ironclad:digest-sequence :sha384 (babel:string-to-octets (princ-to-string (first args)) :encoding :utf-8))))
-           ((sym-name-equal op "SHA512")
-            (ironclad:byte-array-to-hex-string
-             (ironclad:digest-sequence :sha512 (babel:string-to-octets (princ-to-string (first args)) :encoding :utf-8))))
+            ;; xsd:decimal, with the fractional part if any
+            (let* ((s (sparql-datetime-arg (first args)))
+                   (m (nth-value 1 (cl-ppcre:scan-to-strings "T\\d\\d:\\d\\d:(\\d\\d(?:\\.\\d+)?)" s))))
+              (unless m (sparql-type-error "SECONDS of ~S" (first args)))
+              (let* ((txt (aref m 0))
+                     (dot (position #\. txt))
+                     (n (if dot
+                            (+ (parse-integer txt :end dot)
+                               (/ (parse-integer txt :start (1+ dot)) (expt 10 (- (length txt) dot 1))))
+                            (parse-integer txt))))
+                (intern-literal (if (integerp n) n (float n)) +xsd-decimal+))))
+           ((sym-name-equal op "TZ")
+            (intern-literal (or (xsd-datetime-timezone (sparql-datetime-arg (first args))) "")
+                            +xsd-string+))
+           ((sym-name-equal op "TIMEZONE")
+            ;; xsd:dayTimeDuration: Z -> PT0S, -08:00 -> -PT8H, +05:30 -> PT5H30M
+            (let ((tz (xsd-datetime-timezone (sparql-datetime-arg (first args)))))
+              (unless tz (sparql-type-error "TIMEZONE of a dateTime without a timezone"))
+              (intern-literal
+               (if (string= tz "Z")
+                   "PT0S"
+                   (let ((h (parse-integer tz :start 1 :end 3))
+                         (m (parse-integer tz :start 4 :end 6)))
+                     (if (and (zerop h) (zerop m))
+                         "PT0S"
+                         (format nil "~:[~;-~]PT~[~:;~:*~DH~]~[~:;~:*~DM~]"
+                                 (char= (char tz 0) #\-) h m))))
+               "http://www.w3.org/2001/XMLSchema#dayTimeDuration")))
+           ((member (symbol-name op) '("MD5" "SHA1" "SHA256" "SHA384" "SHA512") :test #'string-equal)
+            ;; 17.4.6: of a simple literal or xsd:string, as a hex xsd:string
+            (intern-literal
+             (ironclad:byte-array-to-hex-string
+              (ironclad:digest-sequence (intern (string-upcase (symbol-name op)) :keyword)
+                                        (babel:string-to-octets (sparql-str-arg (first args) :simple t)
+                                                                :encoding :utf-8)))
+             +xsd-string+))
            ((sym-name-equal op "NOW")
             (intern-literal
              (multiple-value-bind (sec min hr day mon yr) (get-decoded-time)
@@ -590,7 +884,14 @@ is an error."
                     (random (expt 2 16)) (random (expt 2 48)))
                             +xsd-string+))
            ((sym-name-equal op "BNODE")
-            (format nil "_:b~A" (random (expt 2 32))))
+            ;; BNODE(str): the same blank node for the same string within
+            ;; one solution (*SPARQL-BNODES*); BNODE(): a new one each call
+            (if (and args *sparql-bnodes*)
+                (let ((key (sparql-str-arg (first args) :simple t)))
+                  (or (gethash key *sparql-bnodes*)
+                      (setf (gethash key *sparql-bnodes*) (sparql-new-bnode))))
+                (progn (when args (sparql-str-arg (first args) :simple t))
+                       (sparql-new-bnode))))
            ;; XSD cast functions
            ((cl-ppcre:scan "^XSD:" (symbol-name op))
             (let ((type (subseq (symbol-name op) 4))
@@ -613,7 +914,11 @@ is an error."
                                  +xsd-boolean+))
                 (t (intern-literal v (concatenate 'string "http://www.w3.org/2001/XMLSchema#" type))))))
            ((sym-name-equal op "REGEX")
-            (apply #'ariadne-regex (mapcar #'lit-val args)))
+            (if *sparql-semantics*
+                (not (null (cl-ppcre:scan (xpath-regex-scanner (sparql-str-arg (second args) :simple t)
+                                                               (and (third args) (sparql-str-arg (third args) :simple t)))
+                                          (sparql-str-arg (first args)))))
+                (apply #'ariadne-regex (mapcar #'lit-val args))))
            ((sym-name-equal op "IF")
             (if (first args) (second args) (third args)))
            ((or (sym-name-equal op "IRI") (sym-name-equal op "URI"))

@@ -1019,6 +1019,11 @@ the suffix after the closing quote (\"\", \"@lang\" or \"^^type\")."
              (when (and toks (stringp (car toks)) (string= (car toks) ")"))
                (pop toks))
              (let ((result (cons (intern fname) (nreverse args))))
+               ;; IRI(str) / URI(str) resolve against the query's BASE
+               (when (and (member fname '("IRI" "URI") :test #'string=)
+                          (= 1 (length (cdr result)))
+                          (gethash "" prefixes))
+                 (setf result (append result (list (gethash "" prefixes)))))
                ;; Validate aggregate arity: built-in aggregates take exactly 1 arg
                (when (member fname '("SUM" "AVG" "MIN" "MAX" "COUNT" "SAMPLE" "GROUP_CONCAT")
                              :test #'string=)
@@ -1540,6 +1545,11 @@ the suffix after the closing quote (\"\", \"@lang\" or \"^^type\")."
                (local (subseq term (1+ colon)))
                (base (gethash prefix prefixes)))
           (if base (concatenate 'string base local) term)))
+       ;; Anything else is an IRI reference from <...> (the tokenizer
+       ;; strips the brackets): resolve it against BASE if one is declared.
+       ;; "a" is the rdf:type keyword, mapped by the callers.
+       ((and (gethash "" prefixes) (not (string= term "a")))
+        (resolve-iri-reference term (gethash "" prefixes)))
        (t term)))
     (t term)))
 

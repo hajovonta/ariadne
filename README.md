@@ -12,7 +12,7 @@ A **graph database** in Common Lisp with SPARQL 1.1 queries, SHACL validation, G
 - **Named Graphs** — Quad store with GRAPH clause for multi-graph queries
 
 ### Query & Pattern Matching
-- **W3C SPARQL 1.1** — SELECT, ASK, CONSTRUCT, DESCRIBE, WHERE, FILTER, OPTIONAL, UNION, NOT EXISTS, MINUS, BIND, VALUES, GRAPH, subqueries, FROM. W3C query test suite: 268/328 ([details](docs/conformance.md))
+- **W3C SPARQL 1.1** — SELECT, ASK, CONSTRUCT, DESCRIBE, WHERE, FILTER, OPTIONAL, UNION, NOT EXISTS, MINUS, BIND, VALUES, GRAPH, subqueries, FROM. W3C query test suite: 307/328 ([details](docs/conformance.md))
 - **SPARQL String Parser** — Execute standard SPARQL query strings directly, including `DESCRIBE`
 - **SPARQL UPDATE** — `INSERT DATA`, `DELETE DATA`, `DELETE WHERE` via string parser and HTTP endpoint
 - **SPARQL SERVICE** — Federated queries to remote SPARQL endpoints via Drakma
@@ -198,7 +198,7 @@ Tested on SBCL and ECL.
 
 | Standard | What is compared | Result |
 |----------|------------------|--------|
-| SPARQL 1.1 Query (13 categories) | Full results | 268/328 |
+| SPARQL 1.1 Query (13 categories) | Full results | 307/328 |
 | Turtle | Parse / reject only | 209/209 positive, 82/82 negative |
 | SHACL Core | `sh:conforms` only (partial compliance) | 98/98 |
 | SHACL-SPARQL | `sh:conforms` only (partial compliance) | 23/23 |

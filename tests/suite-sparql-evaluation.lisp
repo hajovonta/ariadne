@@ -435,6 +435,125 @@ variable unbound, FILTER drops the row, also under !"
     (is (= 2 (length (query g '(select (?p ?a) (where (?p ?x ?y)) (optional (?p "age" ?a)))))))))
 
 ;;; ==========================================================================
+;;; Functions (SPARQL 1.1 section 17.4)
+;;; ==========================================================================
+
+(defun sev-value (expr &optional (where "") (g (make-graph :name "sev-fn")))
+  "The value of SPARQL expression EXPR, or :unbound."
+  (let ((row (first (sev-query g where :select (format nil "(~A AS ?v)" expr)))))
+    (if (and row (first row)) (first row) :unbound)))
+
+(defun sev-lit (expr &optional (where ""))
+  "(lexical datatype lang) of the value of EXPR."
+  (let ((v (sev-value expr where)))
+    (if (rdf-literal-p v)
+        (list (ariadne::sparql-lexical-form v) (rdf-literal-datatype v) (rdf-literal-language v))
+        v)))
+
+(defparameter *sev-xsd* "http://www.w3.org/2001/XMLSchema#")
+(defun sev-xsd (name) (concatenate 'string *sev-xsd* name))
+
+(test sparql-string-functions-keep-language-tag
+  "LCASE, UCASE, SUBSTR, STRBEFORE, STRAFTER, REPLACE and CONCAT keep the
+language tag of their argument"
+  (is (equal '("bar" "http://www.w3.org/1999/02/22-rdf-syntax-ns#langString" "en") (sev-lit "LCASE(\"BAR\"@en)")))
+  (is (equal "en" (third (sev-lit "UCASE(\"bar\"@en)"))))
+  (is (equal '("ar" "en") (let ((l (sev-lit "SUBSTR(\"bar\"@en, 2)"))) (list (first l) (third l)))))
+  (is (equal "en" (third (sev-lit "STRBEFORE(\"abc\"@en, \"b\")"))))
+  (is (equal "en" (third (sev-lit "STRAFTER(\"abc\"@en, \"b\")"))))
+  (is (equal "en" (third (sev-lit "REPLACE(\"abc\"@en, \"b\", \"x\")"))))
+  (is (equal '("abcd" nil "en") (let ((l (sev-lit "CONCAT(\"ab\"@en, \"cd\"@en)"))) (list (first l) nil (third l)))))
+  (is (equal (list "abcd" (sev-xsd "string") nil) (sev-lit "CONCAT(\"ab\"@en, \"cd\"@fr)"))))
+
+(test sparql-strbefore-strafter
+  "No match gives the simple literal \"\"; incompatible arguments are an error"
+  (is (equal (list "" (sev-xsd "string") nil) (sev-lit "STRBEFORE(\"abc\"@en, \"z\")")))
+  (is (equal (list "c" (sev-xsd "string") nil) (sev-lit "STRAFTER(\"abc\", \"b\")")))
+  (is (eq :unbound (sev-value "STRBEFORE(\"abc\", \"b\"@en)")))
+  (is (eq :unbound (sev-value "STRAFTER(1, \"b\")"))))
+
+(test sparql-substr-xpath-positions
+  "SUBSTR uses fn:substring's rounding and position rules"
+  (is (equal "bc" (first (sev-lit "SUBSTR(\"abcd\", 2, 2)"))))
+  (is (equal "a" (first (sev-lit "SUBSTR(\"abcd\", 0, 2)"))))
+  (is (equal "bcd" (first (sev-lit "SUBSTR(\"abcd\", 1.5)")))))
+
+(test sparql-replace-flags-and-groups
+  "REPLACE supports the i flag and $N group references"
+  (is (equal "x-x" (first (sev-lit "REPLACE(\"A-a\", \"a\", \"x\", \"i\")"))))
+  (is (equal "[1=ab][2=]cd" (first (sev-lit "REPLACE(\"abcd\", \"(ab)|(a)\", \"[1=$1][2=$2]\")"))))
+  (is (eq :unbound (sev-value "REPLACE(\"abc\", \".*\", \"x\")")) "a pattern matching \"\" is an error"))
+
+(test sparql-hash-functions-return-strings
+  "MD5 and SHA* return xsd:string literals; a language-tagged argument is an error"
+  (is (equal (list "acbd18db4cc2f85cedef654fccc4a4d8" (sev-xsd "string") nil) (sev-lit "MD5(\"foo\")")))
+  (is (equal "0beec7b5ea3f0fdbc95d0dd47f3c5bc275da8a33" (first (sev-lit "SHA1(\"foo\")"))))
+  (is (eq :unbound (sev-value "MD5(\"foo\"@en)"))))
+
+(test sparql-encode-for-uri-utf8
+  "ENCODE_FOR_URI percent-encodes the UTF-8 bytes of non-unreserved characters"
+  (is (equal "Los%20Angeles" (first (sev-lit "ENCODE_FOR_URI(\"Los Angeles\")"))))
+  (is (equal "%E9%A3%9F" (first (sev-lit "ENCODE_FOR_URI(\"食\")")))))
+
+(test sparql-rounding-keeps-type
+  "ROUND rounds halves up; ROUND, FLOOR, CEIL and ABS keep the numeric type"
+  (flet ((num (expr) (let ((v (sev-value expr))) (list (ariadne::lit-val v) (rdf-literal-datatype v)))))
+    (is (equalp (list 3 (sev-xsd "decimal")) (num "ROUND(2.5)")))
+    (is (equalp (list -2 (sev-xsd "decimal")) (num "ROUND(-2.5)")))
+    (is (equalp (list 2 (sev-xsd "decimal")) (num "FLOOR(2.5)"))))
+  (is (equal (list "3" (sev-xsd "integer") nil) (sev-lit "CEIL(3)")))
+  (is (equal (sev-xsd "integer") (second (sev-lit "ABS(-3)")))))
+
+(test sparql-arithmetic-types
+  "integer / integer is a decimal; division by zero is an error; = compares
+numbers by value"
+  (is (equal (list "2" (sev-xsd "decimal") nil) (sev-lit "4 / 2")))
+  (is (eq :unbound (sev-value "1 / 0")))
+  (is (eq :unbound (sev-value "1 + \"a\"")))
+  (is (eq t (sev-value "1 = 1.0"))))
+
+(test sparql-iri-resolves-against-base
+  "IRI(str) and relative <...> resolve against BASE; IRI(iri) is the IRI"
+  (let ((g (make-graph :name "sev-base")))
+    (is (equal '(("http://example.org/a/iri" "http://example.org/x"))
+               (sparql-via-algebra g "BASE <http://example.org/a/b> SELECT (IRI(\"iri\") AS ?i) (IRI(<../x>) AS ?j) WHERE {}")))))
+
+(test sparql-bnode-str-per-solution
+  "BNODE(str) gives the same blank node for the same string within one
+solution, and different ones across solutions"
+  (let ((g (make-graph :name "sev-bnode")))
+    (sev-add g "s1" "p" "o")
+    (sev-add g "s2" "p" "o")
+    (let ((rows (sev-query g "?s ex:p ?o" :select "?s (BNODE(\"x\") AS ?b1) (BNODE(\"x\") AS ?b2) (BNODE(\"y\") AS ?b3)")))
+      (is (= 2 (length rows)))
+      (is (every (lambda (r) (equal (second r) (third r))) rows))
+      (is (every (lambda (r) (not (equal (second r) (fourth r)))) rows))
+      (is (not (equal (second (first rows)) (second (second rows))))))))
+
+(test sparql-timezone-functions
+  "TZ and TIMEZONE of xsd:dateTime values"
+  (flet ((dt (s) (format nil "\"~A\"^^<http://www.w3.org/2001/XMLSchema#dateTime>" s)))
+    (is (equal "Z" (first (sev-lit (format nil "TZ(~A)" (dt "2010-06-21T11:28:01Z"))))))
+    (is (equal "" (first (sev-lit (format nil "TZ(~A)" (dt "2011-02-01T01:02:03"))))))
+    (is (equal "-PT8H" (first (sev-lit (format nil "TIMEZONE(~A)" (dt "2010-12-21T15:38:02-08:00"))))))
+    (is (equal "PT0S" (first (sev-lit (format nil "TIMEZONE(~A)" (dt "2010-06-21T11:28:01Z"))))))
+    (is (eq :unbound (sev-value (format nil "TIMEZONE(~A)" (dt "2011-02-01T01:02:03")))))
+    (is (equal (list "1" (sev-xsd "decimal") nil) (sev-lit (format nil "SECONDS(~A)" (dt "2010-06-21T11:28:01Z")))))))
+
+(test sparql-strlang-strdt-type-errors
+  "STRLANG and STRDT need a simple literal"
+  (is (equal "en-us" (third (sev-lit "STRLANG(\"foo\", \"en-US\")"))))
+  (is (eq :unbound (sev-value "STRLANG(\"foo\"@en, \"en-US\")")))
+  (is (eq :unbound (sev-value "STRDT(\"foo\"@en, <http://www.w3.org/2001/XMLSchema#string>)")))
+  (is (equal 123 (ariadne::lit-val (sev-value "STRDT(\"123\", <http://www.w3.org/2001/XMLSchema#integer>)")))))
+
+(test dsl-functions-lenient
+  "The DSL keeps its lenient string functions (no type errors)"
+  (let ((g (make-graph :name "sev-dsl-fn")))
+    (add-triple g "a" "n" 5)
+    (is (equal '(("a")) (query g '(select (?s) (where (?s "n" ?n)) (filter (contains ?n "5"))))))))
+
+;;; ==========================================================================
 ;;; Evaluation cost. Each test counts the triple lookups (GET-TRIPLES calls)
 ;;; one query makes, which is deterministic, unlike time. The limits are
 ;;; several times the current count; before the fixes the counts grew with

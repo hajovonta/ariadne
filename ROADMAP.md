@@ -3,7 +3,7 @@
 ## Current Status (after v0.1.0, unreleased)
 
 - **Unit tests**: 62 fiveam suites, all passing (`(ariadne/tests:run-all-tests)`)
-- **W3C SPARQL 1.1 Query**: 268/328 with full results compared (an earlier runner compared only row counts and reported 328/328; see [docs/conformance.md](docs/conformance.md))
+- **W3C SPARQL 1.1 Query**: 307/328 with full results compared (an earlier runner compared only row counts and reported 328/328; see [docs/conformance.md](docs/conformance.md))
 - **W3C SHACL Core**: `sh:conforms` correct on 98/98 (partial compliance; full reports not yet compared)
 - **W3C SHACL-SPARQL**: `sh:conforms` correct on 23/23 (partial compliance)
 - **W3C Turtle**: 209/209 positive and 82/82 negative syntax tests
@@ -84,4 +84,4 @@ SPARQL UPDATE, CONSTRUCT, GROUP BY/HAVING, OPTIONAL/UNION/BIND, property paths, 
 W3C SHACL Core (98/98) and SHACL-SPARQL (23/23) at partial compliance (`sh:conforms`). Custom constraint components, pre-binding per B.3.4.2, ASK/SELECT validators.
 
 ### Phase 13 — Full SPARQL 1.1 Conformance ✓
-Algebra-based evaluator, FROM clause, CONSTRUCT collections, GROUP BY expression scope, RDF collections in WHERE. W3C query tests: 268/328 with full results compared (the 328/328 reported earlier compared only row counts).
+Algebra-based evaluator, FROM clause, CONSTRUCT collections, GROUP BY expression scope, RDF collections in WHERE. W3C query tests: 307/328 with full results compared (the 328/328 reported earlier compared only row counts).

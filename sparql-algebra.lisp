@@ -456,21 +456,41 @@ would leave those alone."
            omega2))
    omega1))
 
+(defvar *sparql-extend-vars* nil
+  "While a query is evaluated: an EQ hash set of the variables Extend
+(BIND, SELECT expressions) has bound so far.")
+(defvar *sparql-bnode-tables* nil
+  "While a query is evaluated: an EQ hash table from a solution (see
+SPARQL-SOLUTION-BNODE-TABLE) to its BNODE(str) table.")
+
+(defun sparql-solution-bnode-table (mu)
+  "The BNODE(str) table of solution MU. Consecutive Extend nodes add their
+bindings at the front of MU, so MU without its leading Extend bindings is
+the same object for all of them: that tail identifies the solution."
+  (when *sparql-bnode-tables*
+    (let ((tail mu))
+      (loop while (and tail (gethash (car (first tail)) *sparql-extend-vars*))
+            do (setf tail (rest tail)))
+      (or (gethash tail *sparql-bnode-tables*)
+          (setf (gethash tail *sparql-bnode-tables*) (make-hash-table :test 'equal))))))
+
 (defun eval-extend-node (omega var expr graph dataset)
   "Extend(Ω, var, expr). When expr raises an error or has no value, μ is
 kept without a binding for var (SPARQL 1.1 section 18.5, Extend), so a
 later pattern can still bind it. EXISTS in expr is evaluated per μ."
   (let ((has-exists (some #'alg-exists-p (flatten-expr expr))))
+    (when *sparql-extend-vars* (setf (gethash var *sparql-extend-vars*) t))
     (mapcar (lambda (mu)
               (if (assoc var mu)
                   mu ; undefined when var in dom(μ)
                   (multiple-value-bind (val ok)
                       (handler-case
+                          (let ((*sparql-bnodes* (sparql-solution-bnode-table mu)))
                           (values (safe-eval (subst-vars (if has-exists
                                                              (resolve-exists-in-expr expr mu graph dataset)
                                                              expr)
                                                          mu))
-                                  t)
+                                  t))
                         (error () (values nil nil)))
                     (if (and ok val) (acons var val mu) mu))))
             omega)))
@@ -1246,7 +1266,10 @@ parsed query). VARS is the projection, the CONSTRUCT template, or * ."
     (multiple-value-bind (algebra form vars) (translate-query parsed)
       (if (eq form :describe)
           (values nil form vars algebra)
-          (values (let ((*sparql-semantics* t)) (eval-algebra algebra active-graph ds))
+          (values (let ((*sparql-semantics* t)
+                        (*sparql-extend-vars* (make-hash-table :test 'eq))
+                        (*sparql-bnode-tables* (make-hash-table :test 'eq)))
+                    (eval-algebra algebra active-graph ds))
                   form vars algebra)))))
 
 (defun sparql-via-algebra (graph query-string &optional named-graphs)

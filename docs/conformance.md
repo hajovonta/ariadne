@@ -41,32 +41,26 @@ ORDER BY queries.
 | cast | 0 | 6 |
 | construct | 7 | 0 |
 | exists | 6 | 0 |
-| functions | 37 | 38 |
+| functions | 75 | 0 |
 | grouping | 6 | 0 |
 | negation | 12 | 0 |
-| project-expression | 5 | 2 |
+| project-expression | 6 | 1 |
 | property-path | 33 | 0 |
 | subquery | 13 | 1 |
 | syntax-query | 94 | 0 |
-| **Total** | **268** | **60** |
+| **Total** | **307** | **21** |
 
 Main causes of the failures, as found so far:
 
-- Type errors in functions produce a value instead of an error, which
-  would leave the variable unbound (STRBEFORE, STRAFTER, STRLANG, STRDT
-  on wrong argument types; casts of values that can't be cast).
-- Numbers: decimals are computed as floats (SUM gives 11.099999 for 11.1);
-  AVG returns a Lisp ratio; aggregates over doubles return decimals;
-  ROUND(2.5) gives 2; FLOOR and CEIL return integers for decimals.
-- Functions: LCASE, UCASE, SUBSTR, CONCAT, STRBEFORE, STRAFTER and REPLACE
-  drop the language tag; MD5 and SHA* return IRIs instead of strings;
-  IRI() doesn't resolve relative IRIs; ENCODE_FOR_URI doesn't encode
-  non-ASCII characters; REPLACE ignores flags and `$1` groups; TZ,
-  TIMEZONE and SECONDS return nothing; BNODE(str) gives different blank
-  nodes for the same string within one solution.
+- Aggregates: SUM, AVG, MIN and MAX don't keep the numeric type of their
+  input (doubles come back as decimals); AVG returns a Lisp ratio; an
+  error in an aggregate's input doesn't make the aggregate an error.
+- Casts (`xsd:integer(...)` etc.) accept values that can't be cast and
+  don't produce the canonical lexical forms.
 - A SELECT expression can't use a variable bound by an earlier SELECT
   expression of the same query.
 - A CONSTRUCT template using `;` or `a` treats them as IRIs.
+- A double written in a query (`2e0`) is read as a decimal.
 
 Not run: the SPARQL 1.0 test suite (`sparql10/`), the SPARQL 1.1 Update
 suite, and the result format, federation, entailment, protocol and

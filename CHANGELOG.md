@@ -68,6 +68,33 @@ starts from 2026-12-29; changes before that are only in the git history
 
 ### Fixed
 
+- SPARQL functions (§17.4), W3C function tests 37/75 -> 75/75:
+  - LCASE, UCASE, SUBSTR, STRBEFORE, STRAFTER, REPLACE and CONCAT keep
+    the language tag of their argument (CONCAT: when all arguments share
+    it); they returned xsd:string.
+  - String functions raise a type error for arguments that aren't string
+    literals, and STRBEFORE / STRAFTER / CONTAINS / STRSTARTS / STRENDS
+    for incompatible language tags; STRBEFORE / STRAFTER with no match
+    return the simple literal `""`.
+  - SUBSTR follows fn:substring (rounded start and length).
+  - REPLACE and REGEX support the flags `s m i x q`; REPLACE supports
+    `$1`... in the replacement and rejects patterns that match `""`.
+  - MD5 and SHA* return xsd:string literals (they returned IRIs).
+  - ENCODE_FOR_URI percent-encodes the UTF-8 bytes of non-ASCII
+    characters (it passed them through).
+  - ROUND rounds halves up (ROUND(2.5) was 2); ROUND, FLOOR, CEIL and ABS
+    keep the numeric type of their argument (they returned integers).
+  - IRI() / URI() and relative `<...>` IRIs resolve against BASE.
+  - BNODE(str) returns the same blank node for the same string within
+    one solution.
+  - TZ, TIMEZONE and SECONDS (which returned nothing or integers) follow
+    the spec; STR gives `true`/`false` for booleans (it gave `T`/`NIL`).
+  - STRLANG / STRDT require a simple literal; STRDT parses the value of
+    the datatype it is given.
+- SPARQL arithmetic: `integer / integer` is a decimal (it was an
+  integer), division by zero is an error (`0/0` returned 0), operands
+  that aren't numbers are an error, and the result has the promoted
+  numeric type. `=` and `!=` compare numbers by value (`1 = 1.0`).
 - `sparql-via-algebra`: `true` and `false` in a triple pattern or VALUES
   were read as the IRIs `<true>` and `<false>`, so `?s ex:flag false`
   never matched. They are booleans now, and a boolean in a pattern matches
