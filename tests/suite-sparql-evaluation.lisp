@@ -631,6 +631,107 @@ CONSTRUCT { ?s a ex:T ; ex:q ?o , ex:z . } WHERE { ?s ex:p ?o }")))
       (is (member (list (sev-iri "s") (sev-iri "q") (sev-iri "z")) triples :test #'equal)))))
 
 ;;; ==========================================================================
+;;; xsd:decimal and xsd:double are computed with from their lexical form:
+;;; decimals exactly, doubles with double precision. The importers store
+;;; both as single floats, which LIT-VAL keeps returning.
+;;; ==========================================================================
+
+(defun sev-precision-graph ()
+  (let ((g (make-graph :name "sev-precision")))
+    (import-turtle g "@prefix ex: <http://example.org/> . @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+ex:a ex:v \"0.1234567891\"^^xsd:decimal . ex:b ex:v \"0.1234567890\"^^xsd:decimal .
+ex:f ex:d \"1.23456789012e0\"^^xsd:double . ex:e ex:d \"1.23456789013e0\"^^xsd:double .
+ex:x ex:n 0.1 . ex:y ex:n 0.2 . ex:z ex:n 0.3 . ex:h ex:h 0.49999999999 . ex:dbl ex:n \"0.1\"^^xsd:double .
+ex:o1 ex:w 0.1234567893 . ex:o2 ex:w 0.1234567891 . ex:o3 ex:w 0.1234567892 .")
+    g))
+
+(defun sev-precision-strs (where select)
+  "STR of the first column of each row of SELECT SELECT WHERE { WHERE } on the precision graph."
+  (mapcar (lambda (row) (ariadne::sparql-lexical-form (first row)))
+          (sev-query (sev-precision-graph) where :select select)))
+
+(test sparql-decimal-comparisons-are-exact
+  "= < > ORDER BY MIN and MAX compare decimals by the exact value of their
+lexical form: 0.1234567891 and 0.1234567890 are the same single float"
+  (let ((g (sev-precision-graph)))
+    (is (null (sev-query g "ex:a ex:v ?x . ex:b ex:v ?y FILTER(?x = ?y)" :select "?x")))
+    (is (= 1 (length (sev-query g "ex:a ex:v ?x . ex:b ex:v ?y FILTER(?x != ?y)" :select "?x"))))
+    (is (= 1 (length (sev-query g "ex:a ex:v ?x . ex:b ex:v ?y FILTER(?x > ?y)" :select "?x"))))
+    (is (null (sev-query g "ex:a ex:v ?x . ex:b ex:v ?y FILTER(?x <= ?y)" :select "?x")))
+    (is (equal '("o2" "o3" "o1")
+               (mapcar (lambda (row) (sev-local (first row)))
+                       (sparql-via-algebra g "PREFIX ex: <http://example.org/> SELECT ?s WHERE { ?s ex:w ?w } ORDER BY ?w"))))
+    (is (equal '("0.1234567891") (sev-precision-strs "?s ex:w ?w" "(MIN(?w) AS ?m)")))
+    (is (equal '("0.1234567893") (sev-precision-strs "?s ex:w ?w" "(MAX(?w) AS ?m)")))))
+
+(test sparql-double-comparisons-use-double-precision
+  "Doubles are compared as double floats read from their lexical form, and a
+decimal compared with a double is promoted to a double (17.3)"
+  (let ((g (sev-precision-graph)))
+    (is (null (sev-query g "ex:f ex:d ?x . ex:e ex:d ?y FILTER(?x = ?y)" :select "?x")))
+    (is (= 1 (length (sev-query g "ex:f ex:d ?x . ex:e ex:d ?y FILTER(?x < ?y)" :select "?x"))))
+    (is (= 1 (length (sev-query g "ex:dbl ex:n ?x . ex:x ex:n ?y FILTER(?x = ?y)" :select "?x")))
+        "0.1e0 = 0.1: the decimal 0.1 promoted to a double is the double 0.1")
+    (is (equal '("1.23456789013") (sev-precision-strs "ex:e ex:d ?v" "((?v * 1) AS ?m)")))
+    (is (equalp (list 0.1234567891d0 (sev-xsd "double"))
+                (sev-num (first (first (sev-query g "ex:a ex:v ?v" :select "(xsd:double(?v) AS ?m)"))))))))
+
+(test sparql-decimal-arithmetic-is-exact
+  "+ - * / SUM AVG ABS ROUND and casts compute decimals exactly; a quotient
+without a finite decimal expansion has 20 significant digits"
+  (is (equal '("0.2469135781") (sev-precision-strs "?s ex:v ?v" "(SUM(?v) AS ?m)")))
+  (is (equal '("0.12345678905") (sev-precision-strs "?s ex:v ?v" "(AVG(?v) AS ?m)")))
+  (is (equal '("1.1234567891") (sev-precision-strs "ex:a ex:v ?v" "((?v + 1) AS ?m)")))
+  (is (equal '("0.0000000001") (sev-precision-strs "ex:a ex:v ?a . ex:b ex:v ?b" "((?a - ?b) AS ?m)")))
+  (is (equal '("0.2469135782") (sev-precision-strs "ex:a ex:v ?v" "((?v * 2.00) AS ?m)"))
+      "an exact product keeps all its digits")
+  (is (equal '("0.1234567891") (sev-precision-strs "ex:a ex:v ?v" "(ABS(0 - ?v) AS ?m)")))
+  (is (equal '("0.1234567891") (sev-precision-strs "ex:a ex:v ?v" "(xsd:string(?v) AS ?m)")))
+  (is (= 0 (ariadne::lit-val (first (first (sev-query (sev-precision-graph) "ex:h ex:h ?v"
+                                                      :select "(ROUND(?v) AS ?m)")))))
+      "ROUND(0.49999999999) is 0 (the single float is 0.5)")
+  (is (= 1 (length (sev-query (sev-precision-graph)
+                              "ex:x ex:n ?a . ex:y ex:n ?b . ex:z ex:n ?c FILTER(?a + ?b = ?c)" :select "?a"))))
+  (is (= 1 (length (sev-query (sev-precision-graph)
+                              "ex:a ex:v ?v FILTER((?v + 1) - 1 = ?v)" :select "?v")))
+      "a computed decimal carries its exact value into the next operation")
+  (is (equal '("0.33333333333333333333") (sev-precision-strs "" "((1 / 3) AS ?m)")))
+  (is (equal '("0.66666666666666666667") (sev-precision-strs "" "((2 / 3) AS ?m)")))
+  (is (equal '("0.0000033333333333333333333") (sev-precision-strs "" "((1 / 300000) AS ?m)")))
+  (is (equal '("3333333.3333333333333") (sev-precision-strs "" "((10000000 / 3) AS ?m)"))))
+
+(test sparql-computed-decimal-is-the-term-of-its-lexical-form
+  "A computed decimal is the literal of its exact lexical form: 0.1 + 0.2
+is the same term as 0.3 in data, and the exporters write the exact digits"
+  (let ((g (sev-precision-graph)))
+    (is (= 1 (length (sev-query g "ex:x ex:n ?a . ex:y ex:n ?b . ?s ex:n ?c FILTER(sameTerm(?a + ?b, ?c))" :select "?s"))))
+    (is (= 1 (length (sev-query g "{ ex:x ex:n ?a . ex:y ex:n ?b BIND (?a + ?b AS ?c) } UNION { ex:z ex:n ?c }"
+                                :select "DISTINCT ?c"))))
+    (let ((out (make-graph :name "sev-precision-out")))
+      (dolist (tr (sparql-via-algebra g "PREFIX ex: <http://example.org/>
+CONSTRUCT { ex:r ex:sum ?c } WHERE { ex:a ex:v ?a . ex:b ex:v ?b BIND (?a + ?b AS ?c) }"))
+        (apply #'add-triple out tr))
+      (is (equal "<http://example.org/r> <http://example.org/sum> \"0.2469135781\"^^<http://www.w3.org/2001/XMLSchema#decimal> ."
+                 (string-trim '(#\Newline) (export-ntriples out)))))))
+
+(test sparql-numeric-lit-val-types-unchanged
+  "LIT-VAL of imported and computed numbers keeps its Lisp type: a decimal
+or double in data is a single float, a computed decimal a single float, a
+computed double a double float"
+  (let ((g (sev-precision-graph)))
+    (flet ((obj (s p) (ariadne::lit-val (triple-object (first (get-triples g :subject (sev-iri s) :predicate (sev-iri p))))))
+           (val (where select) (ariadne::lit-val (first (first (sev-query g where :select select))))))
+      (is (typep (obj "a" "v") 'single-float))
+      (is (typep (obj "f" "d") 'single-float))
+      (is (typep (val "ex:a ex:v ?v" "((?v + 1) AS ?m)") 'single-float))
+      (is (typep (val "?s ex:v ?v" "(SUM(?v) AS ?m)") 'single-float))
+      (is (typep (val "ex:a ex:v ?v" "(ABS(?v) AS ?m)") 'single-float))
+      (is (typep (val "ex:h ex:h ?v" "(ROUND(?v) AS ?m)") 'single-float))
+      (is (typep (val "" "((1 / 3) AS ?m)") 'single-float))
+      (is (typep (val "ex:f ex:d ?v" "((?v + 1) AS ?m)") 'double-float))
+      (is (typep (val "" "((4 / 2) AS ?m)") 'integer) "an integer-valued decimal is an integer, as before"))))
+
+;;; ==========================================================================
 ;;; Evaluation cost. Each test counts the triple lookups (GET-TRIPLES calls)
 ;;; one query makes, which is deterministic, unlike time. The limits are
 ;;; several times the current count; before the fixes the counts grew with

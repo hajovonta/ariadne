@@ -367,7 +367,7 @@ e.g. FILTER NOT EXISTS { ?p ... } after a pattern that multiplies the
     ;; Numbers (also integer-derived types held as lexical strings),
     ;; booleans and strings have an EBV; another datatype is a type error
     ((and (rdf-literal-p val) (sparql-numeric-type val))
-     (let ((n (sparql-number-value val))) (not (or (zerop n) (and (floatp n) (/= n n))))))
+     (let ((n (sparql-exact-number val))) (not (or (zerop n) (and (floatp n) (/= n n))))))
     ((and (rdf-literal-p val)
           (equal (rdf-literal-datatype val) +xsd-boolean+)
           (stringp (rdf-literal-value val)))
@@ -741,7 +741,7 @@ by value, then by lexical form."
     (if (/= ra rb)
         (< ra rb)
         (let ((na (sparql-numeric-type a)) (nb (sparql-numeric-type b)))
-          (cond ((and na nb) (< (sparql-exact a na) (sparql-exact b nb)))
+          (cond ((and na nb) (multiple-value-bind (x y) (sparql-promoted-values a b) (< x y)))
                 (na t)
                 (nb nil)
                 (t (string< (sparql-lexical-form a) (sparql-lexical-form b))))))))

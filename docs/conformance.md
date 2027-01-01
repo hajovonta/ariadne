@@ -76,15 +76,29 @@ SPARQL 1.1 conformance:
   so `?x` and `?X` are the same variable, which SPARQL does not allow).
 - Whole test suites are not run (below).
 
-Known gaps found outside the test suite: `xsd:decimal`, `xsd:float` and
-`xsd:double` literals in data and queries are read as Lisp single floats
-(as double floats when the number is too large for a single float, e.g.
-`1e40`, in Turtle, N-Triples and RDF/XML data and in queries), so a
-decimal or double with more than about seven significant digits loses
-precision in arithmetic and comparisons (its lexical form is kept, so STR
-and exports are exact). A number beyond the double range (`1e400`) is an
-ill-typed literal in data and queries. `INF`, `-INF` and `NaN` in data
-are kept as strings, not as float values.
+Numeric precision: `xsd:decimal`, `xsd:float` and `xsd:double` literals
+in data and queries are stored as Lisp single floats (as double floats
+when the number is too large for a single float, e.g. `1e40`), and
+`rdf-literal-value` keeps returning these values for compatibility. SPARQL expressions (comparisons, arithmetic, aggregates,
+ORDER BY, ABS / ROUND / CEIL / FLOOR, casts) and the SHACL range
+constraints don't compute with the stored float: they read an
+`xsd:decimal` as the exact rational its lexical form writes and an
+`xsd:double` as the double float nearest to its lexical form, so
+`0.1234567891` and `0.1234567890`, the same single float, compare as
+different decimals. An `xsd:float` is a single float, as XSD defines it.
+Numbers of different types are promoted to their common type before they
+are compared (17.3), so the decimal `0.1` equals the double `0.1e0`. A
+computed decimal is held as a single float too (one with an integer
+value as that integer, as before), with its exact lexical form, which
+STR and the exporters write; a quotient without a finite
+decimal expansion (`1 / 3`) is rounded half up to 20 significant digits,
+and later operations use that rounded value. Filter expressions of the
+Query DSL (`query` with an s-expression) still compute with the stored
+values, as before.
+
+Known gaps found outside the test suite: a number beyond the double
+range (`1e400`) is an ill-typed literal in data and queries. `INF`,
+`-INF` and `NaN` in data are kept as strings, not as float values.
 
 Not run: the result format, federation, entailment, protocol and service
 description suites.
@@ -416,10 +430,11 @@ bugs the comparison found are fixed (see the changelog):
   `comment_following_localName`).
 
 What the suite does not check: Ariadne lowercases language tags on import
-(on both sides of the comparison), and it reads `xsd:double` and
+(on both sides of the comparison), and it stores `xsd:double` and
 `xsd:decimal` values as single floats (double floats when too large for a
-single float), so a value loses precision although its lexical form is
-kept. The expected graph is built by Ariadne's own N-Triples importer,
+single float). The lexical form is kept, and SPARQL and SHACL compute
+with the exact value it writes (see Numeric precision in the SPARQL 1.1
+Query section). The expected graph is built by Ariadne's own N-Triples importer,
 which shares code with the Turtle importer: both unescape strings and
 IRIs with the same function (`turtle-unescape`) and convert typed literals with
 `convert-typed-literal`, and a canonical lexical form is printed from the

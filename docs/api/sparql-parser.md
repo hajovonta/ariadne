@@ -42,3 +42,16 @@ Parse a SPARQL query string, translate it to the internal DSL, and execute it. S
 ### String literals
 
 All four SPARQL quoting forms are supported: `"..."`, `'...'`, `"""..."""` and `'''...'''`. The long forms can contain newlines and quotes. Escapes are decoded as the SPARQL grammar defines them (ECHAR and UCHAR): `\t \n \r \b \f \" \' \\` and `\uXXXX` / `\UXXXXXXXX`. Any other backslash escape is a syntax error. To pass a regex class such as `\s` to `REGEX`, double the backslash in the SPARQL text, `"^\\s*"`. In a Lisp string that is `"\"^\\\\s*\""`.
+
+### Numbers
+
+Expressions compute with the value a numeric literal's lexical form writes, not with the Lisp number `rdf-literal-value` returns. The importers store `xsd:decimal` and `xsd:double` values as single floats, which keep about seven significant digits, so this matters for longer numbers: a decimal is computed with as the exact rational (`0.1234567891` is 1234567891/10000000000, and `0.1234567891 = 0.1234567890` is false although both are the same single float), a double as the double float nearest to its lexical form, an `xsd:float` as a single float. This holds for `=`, `!=`, `<`, `>`, `<=`, `>=`, `+`, `-`, `*`, `/`, ORDER BY, SUM, AVG, MIN, MAX, ABS, ROUND, CEIL, FLOOR and the XSD casts. Before numbers of two types are compared they are promoted to the common type (integer, decimal, float, double), so `0.1 = "0.1"^^xsd:double` is true.
+
+A computed decimal keeps the Lisp type it had before (a single float, or an integer when the value is an integer) and carries its exact lexical form: `STR(0.1234567891 + 1)` is `"1.1234567891"`, the exporters write those digits, and a later operation uses the exact value. `0.1 + 0.2` is the same RDF term as `0.3` in data. A quotient with no finite decimal expansion is rounded half up to 20 significant digits (`1 / 3` is `0.33333333333333333333`), and later operations use that rounded value. XSD leaves the precision of decimal division to the implementation.
+
+```lisp
+(sparql g "SELECT (STR(SUM(?v)) AS ?s) WHERE { VALUES ?v { 0.1234567891 0.1234567890 } }")
+;; => ((#<rdf-literal "0.2469135781"^^http://www.w3.org/2001/XMLSchema#string>))
+(sparql g "ASK { FILTER(0.1234567891 = 0.1234567890) }")
+;; => NIL
+```

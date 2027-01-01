@@ -400,19 +400,31 @@ same one as A."
       (sparql-type-error "incompatible arguments ~S and ~S" a b))))
 
 (defun sparql-numeric-arg (x)
+  "Value of the numeric argument X of ABS, ROUND, CEIL, FLOOR, SUBSTR:
+under SPARQL semantics the exact value (SPARQL-EXACT-NUMBER), else
+LIT-VAL as before."
   (let ((v (lit-val x)))
-    (cond ((realp v) v)
+    (cond ((and (realp v) *sparql-semantics*) (sparql-exact-number x))
+          ((realp v) v)
           (*sparql-semantics* (sparql-type-error "number expected, got ~S" x))
           (t v))))
 
 (defun sparql-numeric-like (n x)
   "Number N with the numeric datatype of X (ROUND, FLOOR, CEIL, ABS keep
-the type of their argument)."
+the type of their argument), held as the same Lisp type as X's value. A
+decimal or double held as a single float gets the exact lexical form of
+N when N is not an integer (ABS of 0.1234567891 is 0.1234567891)."
   (let* ((v (lit-val x))
          (dt (cond ((rdf-literal-p x) (rdf-literal-datatype x))
                    ((integerp v) +xsd-integer+)
-                   (t +xsd-decimal+))))
-    (intern-literal (if (floatp v) (float n v) n) dt)))
+                   (t +xsd-decimal+)))
+         (lexical (cond ((or (not (floatp v)) (integerp n)) nil)
+                        ((and (rationalp n) (equal dt +xsd-decimal+)) (sparql-decimal-string n))
+                        ((and (typep n 'double-float) (equal dt +xsd-double+)
+                              (not (typep v 'double-float))
+                              (= n n) (<= (abs n) most-positive-double-float))
+                         (canonical-lexical-form n)))))
+    (intern-literal (if (floatp v) (float n v) n) dt nil lexical)))
 
 (defun xpath-round (v)
   "fn:round: halves round towards positive infinity (Lisp ROUND rounds
@@ -532,6 +544,50 @@ xsd:int, ...); such a value is parsed here, so that data is unchanged."
              (and (cl-ppcre:scan "^[+-]?[0-9]+$" s) (parse-integer s))))
           (t nil))))
 
+(defun sparql-exact-number (x)
+  "The number SPARQL and SHACL compute with for the numeric term X. The
+importers store xsd:decimal and xsd:double values as single floats
+(LIT-VAL keeps that type for compatibility), so for these two datatypes
+the value is read from the literal's lexical form: an xsd:decimal gives
+the exact rational it writes (0.1234567891 is 1234567891/10000000000),
+an xsd:double the double float nearest to it. Any other term gives
+SPARQL-NUMBER-VALUE: integers, xsd:float literals, bare Lisp numbers, and
+a decimal or double whose lexical form can't be read that way."
+  (let ((v (sparql-number-value x)))
+    (if (and (floatp v) (rdf-literal-p x))
+        (let ((dt (rdf-literal-datatype x)))
+          (cond ((equal dt +xsd-decimal+)
+                 (or (xsd-parse-decimal (literal-lexical-form x)) v))
+                ((and (equal dt +xsd-double+) (typep v 'single-float))
+                 (or (xsd-parse-float (literal-lexical-form x) 'double-float) v))
+                (t v)))
+        v)))
+
+(defparameter +sparql-decimal-digits+ 20
+  "Significant digits of a computed xsd:decimal that has no finite decimal
+expansion (1 / 3 is 0.33333333333333333333). XSD leaves this precision to
+the implementation and requires at least 16 (XSD 1.1) or 18 (XSD 1.0)
+digits.")
+
+(defun sparql-decimal-string (r)
+  "Lexical form of the computed xsd:decimal R, a rational that is not an
+integer: its exact decimal expansion when it has a finite one, else R
+rounded half up to +SPARQL-DECIMAL-DIGITS+ significant digits
+(RATIONAL-DECIMAL-STRING)."
+  (let ((den (denominator r)))
+    (loop while (evenp den) do (setf den (/ den 2)))
+    (loop while (zerop (mod den 5)) do (setf den (/ den 5)))
+    (if (= den 1)
+        (rational-decimal-string r)
+        (let* ((a (abs r))
+               ;; E: digits before the point; 10^(E-1) <= |R| < 10^E
+               (e (if (>= a 1)
+                      (loop for e from 1 unless (>= a (expt 10 e)) return e)
+                      (loop for e from 0 downto -100000 when (>= a (expt 10 (1- e))) return e)))
+               (frac (max 0 (- +sparql-decimal-digits+ e)))
+               (scaled (floor (+ (* a (expt 10 frac)) 1/2))))
+          (rational-decimal-string (* (signum r) (/ scaled (expt 10 frac))))))))
+
 (defun sparql-numeric-type (x)
   "Numeric type of X for type promotion (17.3, op:numeric-*): :integer
 (xsd:integer and its derived types), :decimal, :float, :double, or NIL."
@@ -549,18 +605,47 @@ xsd:int, ...); such a value is parsed here, so that data is unchanged."
 
 (defun sparql-make-number (n type)
   "A literal of numeric TYPE with value N (a rational or float). Decimals
-are held as single floats, as the importers store them."
+are held as single floats, as the importers store them, with the exact
+lexical form of N (SPARQL-DECIMAL-STRING) so that STR, the exporters and
+later arithmetic see the exact value; a decimal N that is an integer is
+held as that integer, as before."
   (ecase type
     (:integer (intern-literal n +xsd-integer+))
-    (:decimal (intern-literal (if (integerp n) n (float n 1.0f0)) +xsd-decimal+))
+    (:decimal (let ((r (if (floatp n) (rationalize n) n)))
+                (if (integerp r)
+                    (intern-literal r +xsd-decimal+)
+                    (intern-literal (float r 1.0f0) +xsd-decimal+ nil (sparql-decimal-string r)))))
     (:float (intern-literal (float n 1.0f0) +xsd-float+))
     (:double (intern-literal (float n 1.0d0) +xsd-double+))))
 
 (defun sparql-exact (x type)
-  "Value of X for arithmetic: exact for integers and decimals (a decimal
-held as a float is read back as the shortest rational it stands for)."
-  (let ((v (sparql-number-value x)))
+  "Value of X for arithmetic and comparison (SPARQL-EXACT-NUMBER): exact
+for integers and decimals (a bare float, or a decimal whose lexical form
+can't be read, is taken as the shortest rational it stands for), a double
+float for a double."
+  (let ((v (sparql-exact-number x)))
     (if (and (member type '(:integer :decimal)) (floatp v)) (rationalize v) v)))
+
+(defun sparql-numeric-rank (type)
+  (position type '(:integer :decimal :float :double)))
+
+(defun sparql-promoted-values (a b)
+  "The values of the numeric terms A and B promoted to their common type
+(17.3, XPath numeric type promotion), for = and <: exact rationals for
+integers and decimals, single floats when one is an xsd:float and the
+other is not a double, else double floats. A value too large for the
+float type becomes an infinity, as IEEE 754 rounding gives."
+  (let* ((ta (sparql-numeric-type a)) (tb (sparql-numeric-type b))
+         (x (sparql-exact a ta)) (y (sparql-exact b tb))
+         (type (if (> (sparql-numeric-rank ta) (sparql-numeric-rank tb)) ta tb)))
+    (flet ((promote (v)
+             (let ((proto (ecase type ((:integer :decimal) nil) (:float 1.0f0) (:double 1.0d0))))
+               (if (or (null proto) (typep v (type-of proto)))
+                   v
+                   #+sbcl (sb-int:with-float-traps-masked (:overflow :underflow :inexact :invalid)
+                            (float v proto))
+                   #-sbcl (float v proto)))))
+      (values (promote x) (promote y)))))
 
 (defun sparql-arithmetic (op args)
   "+ - * / on numeric literals with SPARQL type promotion. integer /
@@ -688,8 +773,7 @@ Signals a type error, else returns T or NIL."
   (let ((ca (sparql-comparison-category a)) (cb (sparql-comparison-category b)))
     (cond ((and ca (eq ca cb) (not (eq ca :other)))
            (ecase ca
-             (:numeric (let ((ta (sparql-numeric-type a)) (tb (sparql-numeric-type b)))
-                         (= (sparql-exact a ta) (sparql-exact b tb))))
+             (:numeric (multiple-value-bind (x y) (sparql-promoted-values a b) (= x y)))
              (:string (string= (lit-val a) (lit-val b)))
              (:lang (and (equal (lit-val a) (lit-val b))
                          (string-equal (rdf-literal-language a) (rdf-literal-language b))))
@@ -714,8 +798,7 @@ the same kind; anything else is a type error."
     (unless (and ca (eq ca cb) (member ca '(:numeric :string :boolean :datetime :date)))
       (sparql-type-error "can't compare ~S and ~S with ~A" a b op))
     (let ((c (ecase ca
-               (:numeric (let ((x (sparql-exact a (sparql-numeric-type a)))
-                               (y (sparql-exact b (sparql-numeric-type b))))
+               (:numeric (multiple-value-bind (x y) (sparql-promoted-values a b)
                            (cond ((< x y) -1) ((> x y) 1) ((= x y) 0) (t :indeterminate))))
                (:string (let ((x (lit-val a)) (y (lit-val b)))
                           (cond ((string< x y) -1) ((string> x y) 1) (t 0))))
@@ -795,7 +878,7 @@ allows it; an error if X can't be cast."
          (iri (and (stringp x) (not (rdf-literal-p x)) (not (and (> (length x) 1) (string= "_:" x :end2 2)))))
          (dtp (and (rdf-literal-p x) (equal (rdf-literal-datatype x) +xsd-datetime+)))
          (lex (and strp (rdf-literal-value x)))
-         (num (and ntype (lit-val x))))
+         (num (and ntype (sparql-exact-number x))))
     (flet ((fail () (sparql-type-error "can't cast ~S to xsd:~(~A~)" x target)))
       (cond
         ((string= target "STRING")
@@ -1124,7 +1207,7 @@ solution (17.4.2.9).")
                             (+ (parse-integer txt :end dot)
                                (/ (parse-integer txt :start (1+ dot)) (expt 10 (- (length txt) dot 1))))
                             (parse-integer txt))))
-                (intern-literal (if (integerp n) n (float n)) +xsd-decimal+))))
+                (sparql-make-number n :decimal))))
            ((sym-name-equal op "TZ")
             (intern-literal (or (xsd-datetime-timezone (sparql-datetime-arg (first args))) "")
                             +xsd-string+))

@@ -1428,3 +1428,24 @@ ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:property [ sh:path ex:p ; ex:mustB
 ex:a ex:p false .")))
     (is (= 1 (length results)))
     (is (false-value-p (getf (first results) :value)))))
+
+(test shacl-range-constraints-compare-decimals-exactly
+  "sh:minInclusive, sh:maxInclusive, sh:minExclusive, sh:maxExclusive and
+sh:lessThan compare decimals by the exact value of their lexical form
+(0.1234567891 and 0.1234567890 are the same single float), and doubles
+with double precision"
+  (flet ((n (constraint value)
+           (length (shacl-results-of (format nil "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:property [ sh:path ex:p ; ~A ] .
+ex:a ex:p ~A ; ex:q 0.1234567891 ." constraint value)))))
+    (is (= 1 (n "sh:minInclusive 0.1234567891" "0.1234567890")))
+    (is (= 0 (n "sh:minInclusive 0.1234567891" "0.1234567891")))
+    (is (= 1 (n "sh:maxInclusive 0.1234567890" "0.1234567891")))
+    (is (= 1 (n "sh:minExclusive 0.1234567891" "0.1234567891")))
+    (is (= 0 (n "sh:minExclusive 0.1234567890" "0.1234567891")))
+    (is (= 1 (n "sh:maxExclusive 0.1234567891" "0.1234567891")))
+    (is (= 0 (n "sh:maxExclusive 0.1234567892" "0.1234567891")))
+    (is (= 1 (n "sh:lessThan ex:q" "0.1234567891")))
+    (is (= 0 (n "sh:lessThan ex:q" "0.1234567890")))
+    (is (= 1 (n "sh:minInclusive \"1.23456789013e0\"^^xsd:double" "\"1.23456789012e0\"^^xsd:double")))
+    (is (= 0 (n "sh:maxInclusive \"1.23456789013e0\"^^xsd:double" "\"1.23456789012e0\"^^xsd:double")))))

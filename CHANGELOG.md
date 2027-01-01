@@ -712,6 +712,33 @@ starts from 2026-12-29; changes before that are only in the git history
   SELECT validators was already that literal, because SPARQL results
   give false as a literal. `lit-val` of the new `:value` is NIL, the
   value code that unwraps literals saw before.
+- **SPARQL and SHACL compute with the exact value of decimals and
+  doubles.** The importers store `xsd:decimal` and `xsd:double` values
+  as single floats, which hold about seven significant digits, and
+  SPARQL computed with that float: `0.1234567891 = 0.1234567890` was
+  true, ORDER BY put such values in the wrong order, a sum of decimals
+  lost digits (`STR(0.1234567891 + 1)` was `"1.1234568"`), two doubles
+  that differ in the twelfth digit were equal, and `sh:minInclusive
+  0.1234567891` accepted `0.1234567890`. Comparisons, arithmetic, ORDER
+  BY, SUM, AVG, MIN, MAX, ABS, ROUND, CEIL, FLOOR, the XSD casts and the
+  SHACL range constraints and `sh:lessThan` / `sh:lessThanOrEquals` now
+  read a decimal as the exact rational its lexical form writes and a
+  double as the double float nearest to it (ROUND(0.49999999999) is now
+  0; it was 1). Numbers of two types are promoted to their common type
+  before they are compared (SPARQL 17.3), so the decimal `0.1` now
+  equals the double `0.1e0` (before: not equal). `rdf-literal-value` of
+  imported and computed literals keeps its Lisp type: a decimal is
+  still a single float (an integer when its value is an integer), a
+  double in data still a single float and a computed double a double
+  float. A computed decimal now carries its exact lexical form, which
+  `STR` and the exporters write (`"1.1234567891"`, `"0.2469135781"` for
+  the sum of the two values above; before `"0.24691358"`), and a later
+  operation uses that exact value. `0.1 + 0.2` is still the same term
+  as `0.3` in data. A quotient with no finite decimal expansion is
+  rounded half up to 20 significant digits (`1 / 3` is
+  `0.33333333333333333333`; before `0.33333334`). Filter expressions of
+  the Query DSL (`query` with an s-expression) still compute with the
+  stored values.
 
 - **`import-turtle` no longer merges the blank nodes of `[ ]` and `( )`
   with other blank nodes.** It named these nodes `_:anon1`, `_:list2`, ...
