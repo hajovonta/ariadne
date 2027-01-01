@@ -536,6 +536,8 @@ whole import"
         (nt (format nil "~{_:x <http://e/p~D> \"1\" .~%~}" (loop for i below 50 collect i)))
         (nq (format nil "~{_:x <http://e/p~D> \"1\" <http://e/g> .~%~}"
                     (loop for i below 50 collect i)))
+        (json-ld (format nil "[{\"@id\":\"_:x\"~{,\"http://e/p~D\":\"1\"~}}]"
+                         (loop for i below 50 collect i)))
         ;; A character string: cxml:parse reads a base string as octets
         (rdf-xml (coerce (format nil "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" ~
 xmlns:e=\"http://e/\"><rdf:Description rdf:nodeID=\"x\">~{<e:p~D>1</e:p~:*~D>~}~
@@ -544,7 +546,8 @@ xmlns:e=\"http://e/\"><rdf:Description rdf:nodeID=\"x\">~{<e:p~D>1</e:p~:*~D>~}~
     (loop for (name import doc) in (list (list "import-turtle" #'import-turtle ttl)
                                          (list "import-ntriples" #'import-ntriples nt)
                                          (list "import-nquads" #'import-nquads nq)
-                                         (list "import-rdf-xml" #'import-rdf-xml rdf-xml))
+                                         (list "import-rdf-xml" #'import-rdf-xml rdf-xml)
+                                         (list "import-json-ld" #'import-json-ld json-ld))
           do (let ((shared (concurrent-import-shared-trials import doc)))
                (is (= 0 shared) "~A: documents shared a node in ~D of 80 trials"
                    name shared)))))
@@ -560,6 +563,56 @@ import after it gets the labels of the first import into a new graph"
       (clear-graph g)
       (import-turtle g doc)
       (is (equal first-labels (graph-blank-nodes g))))))
+
+(test import-generated-labels-grow-across-clear-graph
+  "A clear-graph that runs during an import does not make the import hand
+out a generated label twice: each importer keeps numbering after the last
+number it used"
+  ;; N-Triples, N-Quads, JSON-LD: the written-label mapper
+  (let* ((g (make-graph))
+         (term (progn (add-triple g "_:a" "http://e/p" "http://e/o")
+                      (add-triple g "_:b" "http://e/p" "http://e/o")
+                      (ariadne::make-written-bnode-mapper g nil)))
+         (a (funcall term "_:a")))
+    (add-triple g a "http://e/q" "http://e/o")
+    (clear-graph g)
+    ;; Another writer adds _:b again after the clear
+    (add-triple g "_:b" "http://e/p" "http://e/o")
+    (is (equal "_:anon1" a))
+    (is (not (equal a (funcall term "_:b"))) "two written labels got one node"))
+  ;; RDF/XML and Turtle: the graph is cleared after the import's first
+  ;; triple, so the node of the outer element is no longer in the graph
+  ;; when the import makes the node of the inner one
+  (flet ((import-clearing-once (import doc)
+           (let ((g (make-graph)) (cleared nil))
+             (on-graph-event g "clear-once" :event :add
+                             :callback (lambda (evt)
+                                         (declare (ignore evt))
+                                         (unless cleared
+                                           (setf cleared t)
+                                           (clear-graph g))))
+             (funcall import g doc)
+             g)))
+    (loop for (name import doc)
+            in (list (list "import-rdf-xml" #'import-rdf-xml
+                           (coerce "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" xmlns:e=\"http://e/\">
+<rdf:Description><e:p>1</e:p><e:p2 rdf:parseType=\"Resource\"><e:q>2</e:q></e:p2>
+</rdf:Description></rdf:RDF>"
+                                   '(simple-array character (*))))
+                     (list "import-turtle" #'import-turtle
+                           "[ <http://e/p> 1 ; <http://e/p2> [ <http://e/q> 2 ] ] ."))
+          do (let* ((g (import-clearing-once import doc))
+                    (p2 (first (get-triples g :predicate "http://e/p2"))))
+               (is (= 2 (triple-count g)) "~A: ~D triples after the clear" name (triple-count g))
+               (is (and p2 (not (equal (triple-subject p2) (triple-object p2))))
+                   "~A: two blank nodes of the document got one label ~S"
+                   name (and p2 (triple-subject p2)))))))
+
+(test clear-graph-after-method-is-for-graphs
+  "The clear-graph :after method that restarts generated label numbers is
+specialized on graph, so it applies to no other object"
+  (is (null (compute-applicable-methods #'clear-graph (list (make-partitioned-graph)))))
+  (is (null (compute-applicable-methods #'clear-graph (list 42)))))
 
 (test import-ntriples-written-label-per-document
   "A blank node label an N-Triples document writes names one node in that

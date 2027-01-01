@@ -52,7 +52,9 @@ Blank nodes:
 ## `import-json-ld`
 
 ```lisp
-(import-json-ld graph string)
+(import-json-ld graph string &key reuse-bnode-labels)
 ```
 
 Import JSON-LD data from a string. Supports roundtrip with `export-json-ld`.
+
+Blank nodes: `export-json-ld` writes a blank node as a `"_:x"` string, as the `@id` of its object and as a bare string value where it is an object. On import, a `"_:x"` string as an `@id`, an `{"@id": "_:x"}` value, an `@type` or a bare string value names one node throughout the document. When the graph already has a node `_:x` (from an earlier import, say), the document's `_:x` names a fresh `_:anonN` instead, as for [`import-ntriples`](import-export.md#import-ntriples), so importing one `export-json-ld` output twice into a graph gives two copies of its blank nodes. With `:reuse-bnode-labels t` it is always `_:x`, the node the graph may already have. Imports into one graph run one after another, so the documents that concurrent threads import into one graph keep their blank nodes apart.

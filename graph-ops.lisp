@@ -74,22 +74,33 @@
 ;;; JSON-LD Import
 ;;; ==========================================================================
 
-(defun import-json-ld (g data)
-  "Import JSON-LD string into graph G."
+(defun import-json-ld (g data &key reuse-bnode-labels)
+  "Import JSON-LD string into graph G.
+Blank nodes: a label the document writes (\"_:x\" as an @id, an {\"@id\": ...}
+value, an @type or a bare string value, the way EXPORT-JSON-LD writes blank
+nodes) names one node throughout the document. It is kept as written
+unless G already has a node with that label; then it names a fresh
+_:anonN, since the blank nodes of two documents are different nodes. With
+REUSE-BNODE-LABELS true the label is always kept, so it names the node G
+already has (the behaviour of earlier versions). Imports into one graph
+run one after another (WITH-GRAPH-IMPORT-LOCK)."
   (let ((parsed (jzon:parse data))
         (rdf-type "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"))
-    (loop for obj across parsed do
-      (let ((id (gethash "@id" obj)))
-        (when id
-          (maphash (lambda (key val)
-                     (cond
-                       ((equal key "@id") nil)
-                       ((equal key "@type")
-                        (add-triple g id rdf-type val))
-                       ((and (hash-table-p val) (gethash "@id" val))
-                        (add-triple g id key (gethash "@id" val)))
-                       (t (add-triple g id key val))))
-                   obj))))))
+    (with-graph-import-lock (g)
+      (let ((term (make-written-bnode-mapper g reuse-bnode-labels)))
+        (loop for obj across parsed do
+          (let ((id (gethash "@id" obj)))
+            (when id
+              (let ((id (funcall term id)))
+                (maphash (lambda (key val)
+                           (cond
+                             ((equal key "@id") nil)
+                             ((equal key "@type")
+                              (add-triple g id rdf-type (funcall term val)))
+                             ((and (hash-table-p val) (gethash "@id" val))
+                              (add-triple g id key (funcall term (gethash "@id" val))))
+                             (t (add-triple g id key (funcall term val)))))
+                         obj)))))))))
 
 (defun blank-node-p (s)
   "Return T if S is a blank node string."

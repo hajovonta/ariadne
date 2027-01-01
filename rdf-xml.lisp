@@ -62,19 +62,21 @@ since the blank nodes of two documents are different nodes. With
 REUSE-BNODE-LABELS true it is always _:x, the node G may already have (the
 behaviour of earlier versions). A node element or property without
 rdf:about or rdf:nodeID gets a label _:rdfxmlN, with n greater than every
-n generated before for G (RESERVE-BNODE-NUMBER), skipping labels of the
-document's rdf:nodeID values and nodes G has. Imports into one graph run
-one after another (WITH-GRAPH-IMPORT-LOCK), so the blank nodes of
-documents imported by concurrent threads stay apart too."
+n generated before for G (RESERVE-BNODE-NUMBER) and than the document's
+earlier ones (also when CLEAR-GRAPH of G runs during the import), skipping
+labels of the document's rdf:nodeID values and nodes G has. Imports into
+one graph run one after another (WITH-GRAPH-IMPORT-LOCK), so the blank
+nodes of documents imported by concurrent threads stay apart too."
   (let* ((*rdf-xml-string-literals* string-literals)
          (rdf-type "http://www.w3.org/1999/02/22-rdf-syntax-ns#type")
          (doc (cxml:parse data (stp:make-builder)))
          (root (stp:document-element doc))
          (document-labels (rdf-xml-document-node-ids root (make-hash-table :test 'equal)))
          (node-id-nodes (make-hash-table :test 'equal))
+         (last-number 0)
          (*rdf-xml-fresh-bnode*
            (lambda ()
-             (loop for n = (reserve-bnode-number g "rdfxml" 0)
+             (loop for n = (setf last-number (reserve-bnode-number g "rdfxml" last-number))
                    for label = (format nil "_:rdfxml~D" n)
                    unless (or (gethash label document-labels) (graph-has-term-p g label))
                      return label)))

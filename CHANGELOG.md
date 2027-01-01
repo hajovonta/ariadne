@@ -136,17 +136,24 @@ starts from 2026-12-29; changes before that are only in the git history
 
 - **The importers give each document its own blank nodes.** A blank
   node label written in the document (`_:x` in Turtle, N-Triples and
-  N-Quads, `rdf:nodeID="x"` in RDF/XML) was always stored as written, so
+  N-Quads, `rdf:nodeID="x"` in RDF/XML, a `"_:x"` string as an `@id` or
+  a value in JSON-LD) was always stored as written, so
   the same label in two imports into one graph named one node and the
   two documents' triples about it were merged. RDF gives every document
   its own blank nodes. Now a written label is kept as written when the
   graph does not have a node with that label yet, as before; when the
   graph already has one, the label names a fresh node (`_:anonN` in
-  Turtle, N-Triples and N-Quads, `_:rdfxmlN` in RDF/XML) throughout that
-  document. This applies to `import-turtle`, `import-rdf-xml`,
-  `import-ntriples`, `import-ntriples-file`, `import-nquads`,
-  `stream-import-ntriples` and `stream-import-nquads`; the streaming
-  functions keep one label mapping for the whole file. Loading one
+  Turtle, N-Triples, N-Quads and JSON-LD, `_:rdfxmlN` in RDF/XML)
+  throughout that document. This applies to `import-turtle`,
+  `import-rdf-xml`, `import-ntriples`, `import-ntriples-file`,
+  `import-nquads`, `stream-import-ntriples`, `stream-import-nquads` and
+  `import-json-ld`; the streaming functions keep one label mapping for
+  the whole file. `export-json-ld` writes blank nodes as such `_:`
+  strings, so importing one `export-json-ld` output twice into a graph
+  now gives two copies of its blank nodes instead of one. The numbers of
+  the fresh labels one import makes keep growing also when `clear-graph`
+  runs on the graph during the import, so the import never gives two of
+  its nodes the same label. Loading one
   document into a new graph gives the same labels as before. Code that
   imports several documents which are meant to share blank nodes by
   label can pass the new keyword `:reuse-bnode-labels t` to any of these

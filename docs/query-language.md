@@ -1186,7 +1186,7 @@ Interactive browser-based graph viewer at `http://localhost:8080/`.
 
 ## 19. Thread Safety
 
-All graph mutations (`add-triple`, `remove-triple`) are protected by a lock. Multiple threads can safely read and write to the same graph concurrently. The importers (`import-turtle`, `import-ntriples`, `import-nquads`, `import-rdf-xml` and the streaming imports) also hold an import lock of the graph for the whole import, so imports into one graph run one after another and their documents keep their blank nodes apart.
+All graph mutations (`add-triple`, `remove-triple`) are protected by a lock. Multiple threads can safely read and write to the same graph concurrently. The importers (`import-turtle`, `import-ntriples`, `import-nquads`, `import-rdf-xml`, `import-json-ld` and the streaming imports) also hold an import lock of the graph for the whole import, so imports into one graph run one after another and their documents keep their blank nodes apart.
 
 ```lisp
 ;; Safe concurrent writes from multiple threads

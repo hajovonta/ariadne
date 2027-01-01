@@ -26,7 +26,9 @@ for G and KIND, whichever is higher. It is recorded as the last one, so
 later imports into G start after it instead of probing past every label
 earlier imports generated. Each call returns a number no other call
 returned for G and KIND (until CLEAR-GRAPH of G), also across threads;
-this alone does not make the label free in G, which the importer checks,
+an importer passes the last number it got as COUNTER, so the numbers of
+one import keep growing when CLEAR-GRAPH of G runs during it. This alone
+does not make the label free in G, which the importer checks,
 and the importers hold WITH-GRAPH-IMPORT-LOCK so that imports into G do
 not interleave between that check and the triples they add. With G NIL,
 (1+ COUNTER)."
@@ -39,9 +41,12 @@ not interleave between that check and the triples they add. With G NIL,
                (n (1+ (max counter (gethash kind marks 0)))))
           (setf (gethash kind marks) n)))))
 
-(defmethod clear-graph :after (g)
+(defmethod clear-graph :after ((g graph))
   "The first import into G after CLEAR-GRAPH numbers its generated blank
-node labels as the first import into a new graph does."
+node labels as the first import into a new graph does. An import that
+runs while G is cleared keeps numbering after the last number it used,
+since each importer passes that number as COUNTER to
+RESERVE-BNODE-NUMBER."
   (bt:with-lock-held (*bnode-high-water-lock*)
     (remhash g *bnode-high-water*)))
 
@@ -85,21 +90,24 @@ returns it."
        (char= #\_ (char term 0)) (char= #\: (char term 1))))
 
 (defun make-written-bnode-mapper (g reuse-bnode-labels)
-  "A function from a term of one N-Triples or N-Quads document (one call
-of an importer) to the term to add to G. A blank node label the document
-writes names one node throughout the document: it is kept as written
-unless G already has a node with that label when it first occurs, then it
-names a fresh _:anonN (RESERVE-BNODE-NUMBER) that is not a label the
-document wrote before and not a node of G. A label written later that
+  "A function from a term of one N-Triples, N-Quads or JSON-LD document
+(one call of an importer) to the term to add to G. A blank node label the
+document writes names one node throughout the document: it is kept as
+written unless G already has a node with that label when it first occurs,
+then it names a fresh _:anonN (RESERVE-BNODE-NUMBER) that is not a label
+the document wrote before and not a node of G. A label written later that
 equals such a fresh label is in G by then, so it names another fresh
-node. Other terms are returned unchanged. With REUSE-BNODE-LABELS true,
-every term is returned unchanged (labels are shared with G)."
+node. Each fresh n is greater than the one before, also when CLEAR-GRAPH
+of G runs during the import. Other terms are returned unchanged. With
+REUSE-BNODE-LABELS true, every term is returned unchanged (labels are
+shared with G)."
   (if reuse-bnode-labels
       #'identity
       (let ((nodes (make-hash-table :test 'equal))
-            (generated (make-hash-table :test 'equal)))
+            (generated (make-hash-table :test 'equal))
+            (last-number 0))
         (flet ((fresh ()
-                 (loop for n = (reserve-bnode-number g "anon" 0)
+                 (loop for n = (setf last-number (reserve-bnode-number g "anon" last-number))
                        for label = (format nil "_:anon~D" n)
                        unless (or (gethash label nodes) (graph-has-term-p g label))
                          do (setf (gethash label generated) t)
