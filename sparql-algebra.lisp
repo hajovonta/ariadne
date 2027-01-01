@@ -360,14 +360,14 @@ e.g. FILTER NOT EXISTS { ?p ... } after a pattern that multiplies the
   (cond
     ((null val) nil)
     ((eq val t) t)
-    ((and (numberp val) (zerop val)) nil)
+    ((and (numberp val) (or (xsd-nan-p val) (zerop val))) nil)
     ((numberp val) t)
     ((and (stringp val) (zerop (length val))) nil)
     ((stringp val) t)
     ;; Numbers (also integer-derived types held as lexical strings),
     ;; booleans and strings have an EBV; another datatype is a type error
     ((and (rdf-literal-p val) (sparql-numeric-type val))
-     (let ((n (sparql-exact-number val))) (not (or (zerop n) (and (floatp n) (/= n n))))))
+     (let ((n (sparql-exact-number val))) (not (or (xsd-nan-p n) (zerop n)))))
     ((and (rdf-literal-p val)
           (equal (rdf-literal-datatype val) +xsd-boolean+)
           (stringp (rdf-literal-value val)))
@@ -736,12 +736,15 @@ for no values; an error for a non-numeric value."
 
 (defun sparql-term< (a b)
   "Total order of terms for MIN / MAX: by kind (SPARQL-TERM-RANK), numbers
-by value, then by lexical form."
+by value (NaN before every other number), then by lexical form."
   (let ((ra (sparql-term-rank a)) (rb (sparql-term-rank b)))
     (if (/= ra rb)
         (< ra rb)
         (let ((na (sparql-numeric-type a)) (nb (sparql-numeric-type b)))
-          (cond ((and na nb) (multiple-value-bind (x y) (sparql-promoted-values a b) (< x y)))
+          (cond ((and na nb) (multiple-value-bind (x y) (sparql-promoted-values a b)
+                               (cond ((xsd-nan-p x) (not (xsd-nan-p y)))
+                                     ((xsd-nan-p y) nil)
+                                     (t (< x y)))))
                 (na t)
                 (nb nil)
                 (t (string< (sparql-lexical-form a) (sparql-lexical-form b))))))))

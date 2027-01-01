@@ -96,9 +96,19 @@ and later operations use that rounded value. Filter expressions of the
 Query DSL (`query` with an s-expression) still compute with the stored
 values, as before.
 
-Known gaps found outside the test suite: a number beyond the double
-range (`1e400`) is an ill-typed literal in data and queries. `INF`,
-`-INF` and `NaN` in data are kept as strings, not as float values.
+`INF`, `+INF`, `-INF` and `NaN` (the XSD 1.1 lexical space of
+`xsd:double` and `xsd:float`) and a number beyond the float range
+(`1e400`, which XSD 1.1 rounds to `INF`) are well-formed `xsd:double`
+and `xsd:float` literals. In data and queries they keep the string they
+were written with as their value (`rdf-literal-value` of
+`"INF"^^xsd:double` is `"INF"`, as before), and SPARQL and the SHACL
+range constraints compute with them as the IEEE 754 float infinities
+and NaN: `INF` is greater than every finite number, `INF + 1` is `INF`,
+`INF - INF` is `NaN`, a comparison with `NaN` is false (`NaN = NaN`
+included, `NaN != NaN` is true), and ORDER BY, MIN and MAX put `NaN`
+before every other number. A computed infinity or NaN is written `INF`,
+`-INF` or `NaN` by STR and the exporters; it holds the float as its
+value, so it is not `sameTerm` with an `INF` read from data.
 
 Not run: the result format, federation, entailment, protocol and service
 description suites.
@@ -290,20 +300,22 @@ Ariadne saw a well-formed `false` and reported no result. It now keeps
 "1"^^xsd:boolean` has the value true, but only the literal `true` turns
 the constraint on.
 
-The test suite passing does not mean SHACL is fully implemented. Known
-gaps that no test of the suite exercises:
-
-- `sh:flags` is used only for `i` (case-insensitive). The other flags
-  SHACL takes from XPath `fn:matches`, `s`, `m`, `x` and `q`, are
-  ignored, so `sh:pattern "^a.b$" ; sh:flags "s"` does not match
-  `"a\nb"`.
-- `sh:or ()` and `sh:xone ()` with an empty list give no result, where
-  SHACL requires a value node to conform to one of the listed shapes, so
-  every value node should fail them.
-- An ASK validator of a constraint component whose query signals an
-  error counts as passed; SHACL asks for a failure to be reported.
-
 Notes on results the suite does not check:
+
+- `sh:flags` compiles `sh:pattern` as SPARQL `REGEX` compiles its flags
+  (SHACL 4.4.3): `s` lets `.` match a newline, `m` lets `^` and `$`
+  match at line ends, `i` ignores case, `x` ignores whitespace in the
+  pattern, `q` matches the pattern as plain text. A flag character
+  other than these signals an error, as it does in SPARQL `REGEX`.
+- `sh:or ()` and `sh:xone ()` with an empty list give a result for
+  every value node, which conforms to none of the members (SHACL 4.6.3,
+  4.6.4); `sh:and ()` gives none. `sh:in ()` and `sh:languageIn ()`
+  give a result for every value node, the IRI `rdf:nil` included.
+- A failure (SHACL 3.6.1) signals `shacl-failure`, a subclass of
+  `error`: an `sh:sparql` query with a `?failure true` solution, with a
+  feature SHACL forbids, or that signals an error, and a validator query
+  of a constraint component that signals an error. Such a validator
+  query used to count as passed.
 
 - When a shape has two values for a parameter that takes one value (two
   `sh:datatype`, `sh:pattern` or `sh:minCount` values, two `sh:in`

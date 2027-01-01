@@ -436,7 +436,9 @@ is the form Ariadne prints for it, else a literal that keeps TEXT as its
 lexical form (01, +1, 1.50), so it matches the same literal in the data.
 Numbers are read as the importers read them (READ-XSD-NUMBER): a double
 too large for a single float (1e40) is a double float, and a number
-beyond the double range (1e400) is a literal with TEXT as its value."
+beyond the double range (1e400) is a literal with TEXT as its value,
+as in data; SPARQL compares and computes with it as an infinity
+(SPARQL-NUMBER-VALUE)."
   (let* ((exponentp (find-if (lambda (c) (char-equal c #\e)) text))
          (v (handler-case (read-xsd-number (string-left-trim "+" text))
               (reader-error () nil))))

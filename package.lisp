@@ -193,4 +193,10 @@
    #:shacl-ill-formed-shape-warning
    #:shacl-ill-formed-shape-warning-shape
    #:shacl-ill-formed-shape-warning-constraint
-   #:shacl-ill-formed-shape-warning-reason))
+   #:shacl-ill-formed-shape-warning-reason
+   #:shacl-failure
+   #:shacl-failure-shape
+   #:shacl-failure-constraint
+   #:shacl-failure-focus-node
+   #:shacl-failure-reason
+   #:shacl-failure-cause))

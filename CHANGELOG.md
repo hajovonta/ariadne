@@ -145,6 +145,18 @@ starts from 2026-12-29; changes before that are only in the git history
   ill-formed; it gives no results, as before, but used to be ignored
   without a word. Validation goes on after the warning; code that
   treats warnings as errors sees it.
+- New exported condition class `shacl-failure`, a subclass of `error`,
+  with the readers `shacl-failure-shape`, `shacl-failure-constraint`,
+  `shacl-failure-focus-node`, `shacl-failure-reason` and
+  `shacl-failure-cause`. `shacl-validate` signals it for a failure
+  (SHACL 3.6.1): an `sh:sparql` query with a `?failure true` solution,
+  with a feature SHACL forbids (`MINUS`, `VALUES`, an update operation,
+  `BIND` to a pre-bound variable ...) or that signals an error, and a
+  validator query of a custom constraint component that signals an error
+  or binds `$value`, `$this` or `$PATH` with `BIND`. These cases
+  signalled a `simple-error` before (or passed, see Changed); the
+  message texts are kept in the reason, so code that handles `error`
+  still catches them.
 
 ### Changed
 
@@ -331,6 +343,23 @@ starts from 2026-12-29; changes before that are only in the git history
   datatype, add it as a typed literal, for example `(intern-literal 5
   "http://www.w3.org/2001/XMLSchema#positiveInteger")` or
   `(intern-literal 1.5 +xsd-double+)`.
+- **SHACL: a validator query that signals an error is a failure, not a
+  pass.** A SELECT or ASK validator of a custom constraint component
+  whose query signalled an error (a malformed triple pattern such as
+  `?x ex:p{2} ?y`, a SELECT variable that is not in GROUP BY) counted as
+  passed: the SELECT gave no solutions, the ASK was taken as true, and
+  the shape conformed. SHACL 3.6.1 says such an error is a failure that
+  must be reported. `shacl-validate` now signals a `shacl-failure` with
+  the query's error as `shacl-failure-cause`, so validation that
+  returned a conforming report for such shapes now signals. An error of
+  an `sh:sparql` query already signalled; it is now a `shacl-failure`
+  too.
+- **SHACL: `sh:flags` other than `i` are applied, and an unknown flag
+  signals.** Before, a flag character other than `i` was ignored. Now
+  `sh:flags "u"` (any character other than `s`, `m`, `i`, `x`, `q`)
+  signals an error when the pattern is used, as SPARQL `REGEX` does,
+  where the shape used to validate as if the flag were not there. See
+  Fixed for the flags that now work.
 
 - **`sparql-update` runs all of SPARQL 1.1 Update.** It used to match
   the start of the string against `INSERT DATA`, `DELETE DATA` and
@@ -739,6 +768,47 @@ starts from 2026-12-29; changes before that are only in the git history
   `0.33333333333333333333`; before `0.33333334`). Filter expressions of
   the Query DSL (`query` with an s-expression) still compute with the
   stored values.
+- **SHACL `sh:flags` works for `s`, `m`, `x` and `q`.** Only `i`
+  was used; `sh:pattern "^a.b$" ; sh:flags "s"` did not match `"a\nb"`.
+  The pattern is now compiled with its flags as SPARQL `REGEX` compiles
+  them (SHACL 4.4.3): `s` lets `.` match a newline, `m` lets `^` and
+  `$` match at line ends, `x` ignores whitespace in the pattern, `q`
+  matches the pattern as plain text. This changes validation outcomes
+  for shapes with these flags: values that match only with the flag now
+  conform (before: a result), and with `q` a value that matched the
+  pattern as a regular expression but does not contain it as text now
+  gives a result (before: none).
+- **SHACL `sh:or ()` and `sh:xone ()` with an empty list give a result
+  for every value node.** They gave no result; a value node conforms to
+  none of the members of an empty list, so it fails both (SHACL 4.6.3,
+  4.6.4). `sh:and ()` still gives none. `sh:in ()` already gave a
+  result for every value node except the IRI `rdf:nil`, which now gets
+  one too; `sh:languageIn ()` is unchanged.
+- **SPARQL and SHACL compute with `INF`, `-INF`, `NaN` and out-of-range
+  doubles.** `"INF"^^xsd:double`, `"-INF"`, `"NaN"` (and the same for
+  `xsd:float`) in data or in a query were kept as strings and were no
+  numbers: comparisons with them were type errors (FILTER false,
+  `sh:maxInclusive "INF"^^xsd:double` rejected every value), `isNumeric`
+  was false. A double beyond the double range such as `1e400` was
+  treated the same way. XSD 1.1 puts `INF`, `+INF`, `-INF` and `NaN` in
+  the lexical space of both datatypes and rounds a number beyond the
+  range to an infinity, so these are now the IEEE 754 infinities and NaN
+  in comparisons, arithmetic, aggregates, ORDER BY, `isNumeric`, `ABS`,
+  `ROUND`, `CEIL`, `FLOOR`, casts and the SHACL range constraints:
+  `"INF"^^xsd:double > 1.0e308` and `"1e400"^^xsd:double =
+  "INF"^^xsd:double` are true, `INF - INF` is `NaN`, a comparison with
+  `NaN` is false (`NaN = NaN` was true as the same term; it is now
+  false, and `NaN != NaN` true), and ORDER BY, MIN and MAX put `NaN`
+  before every other number. `rdf-literal-value` of these literals is
+  still the string they were written with (`"INF"`, `"1e400"`), and
+  `STR` and `DATATYPE` are unchanged. A computed infinity or NaN
+  (`1.0e0 / 0`) was written by `STR` and the exporters as
+  `#.SB-EXT:DOUBLE-FLOAT-POSITIVE-INFINITY` or `#<DOUBLE-FLOAT quiet
+  NaN>`; it is now `INF`, `-INF` or `NaN`. `xsd:double("+INF")` is now
+  `INF` (it was an error), and a cast of a string beyond the range gives
+  an infinity instead of an error. `(0.0e0 / 0) != (0.0e0 / 0)` is now
+  true; it was false because comparing two NaN signalled a
+  floating-point error inside the FILTER.
 
 - **`import-turtle` no longer merges the blank nodes of `[ ]` and `( )`
   with other blank nodes.** It named these nodes `_:anon1`, `_:list2`, ...

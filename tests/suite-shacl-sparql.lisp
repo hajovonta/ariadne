@@ -776,3 +776,65 @@ ex:C a sh:ConstraintComponent ;
   sh:parameter [ sh:path ex:fail ] ;
   sh:validator [ sh:ask \"ASK { FILTER(false) }\" ] .
 ex:S a sh:NodeShape ; sh:targetNode ex:a ; ex:fail true ."))))
+
+;;; ==========================================================================
+;;; Failures (SHACL 3.6.1): a validator query that signals an error
+;;; ==========================================================================
+
+(defun shsp-failure-of (turtle)
+  "The SHACL-FAILURE that validating TURTLE signals, or NIL."
+  (let ((g (make-graph :name "shsp-failure")))
+    (shacl-sparql-shapes g turtle)
+    (handler-case (progn (shacl-validate g) nil)
+      (shacl-failure (f) f))))
+
+(test shacl-sparql-validator-query-error-is-failure
+  "An ASK or SELECT validator of a custom constraint component whose query
+signals an error makes shacl-validate signal a SHACL-FAILURE naming the
+shape, the component and the focus node, with the error as cause, at
+node and at property level. Before, such a query counted as passed"
+  (dolist (case '(("sh:nodeValidator" "sh:ask" "ASK { $this <http://example.org/p>{2} ?o }" nil)
+                  ("sh:propertyValidator" "sh:ask" "ASK { $value <http://example.org/p>{2} ?o }" t)
+                  ("sh:nodeValidator" "sh:select"
+                   "SELECT $this ?x WHERE { $this <http://example.org/p> ?x } GROUP BY ?y" nil)
+                  ("sh:propertyValidator" "sh:select"
+                   "SELECT $this ?value WHERE { $this $PATH ?value } GROUP BY ?y" t)))
+    (destructuring-bind (validator kind query property-p) case
+      (let ((f (shsp-failure-of (format nil "
+ex:C a sh:ConstraintComponent ; sh:parameter [ sh:path ex:param ] ;
+  ~A [ ~A ~S ] .
+ex:S a sh:NodeShape ; sh:targetNode ex:a ;
+  ~:[ex:param 1~;sh:property ex:PS . ex:PS sh:path ex:p ; ex:param 1~] .
+ex:a ex:p 1 ." validator kind query property-p))))
+        (is (typep f 'shacl-failure) "~A ~A" validator kind)
+        (when f
+          (is (typep f 'error))
+          (is (equal (ex (if property-p "PS" "S")) (shacl-failure-shape f)))
+          (is (equal (ex "C") (shacl-failure-constraint f)))
+          (is (equal (ex "a") (shacl-failure-focus-node f)))
+          (is (typep (shacl-failure-cause f) 'error))
+          (is (search (if (equal kind "sh:ask") "ASK query" "SELECT query") (shacl-failure-reason f)))
+          (is (search (ex "C") (princ-to-string f))))))))
+
+(test shacl-sparql-constraint-failures-are-shacl-failures
+  "An sh:sparql constraint whose solution has ?failure true, whose query
+uses a forbidden feature or signals an error signals a SHACL-FAILURE; the
+?failure message text is kept"
+  (let ((f (shsp-failure-of "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ;
+  sh:sparql ex:c . ex:c sh:select \"SELECT $this ?failure WHERE { BIND(true AS ?failure) }\" .")))
+    (is (typep f 'shacl-failure))
+    (when f
+      (is (equal (ex "c") (shacl-failure-constraint f)))
+      (is (null (shacl-failure-cause f)))
+      (is (search "reported a failure" (princ-to-string f)))))
+  (let ((f (shsp-failure-of "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ;
+  sh:sparql [ sh:select \"SELECT $this WHERE { $this ?p ?o MINUS { $this ?p ?o } }\" ] .")))
+    (is (typep f 'shacl-failure))
+    (when f (is (search "MINUS not allowed" (princ-to-string f)))))
+  (let ((f (shsp-failure-of "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ;
+  sh:sparql [ sh:select \"SELECT $this ?x WHERE { $this ?p ?x } GROUP BY ?y\" ] .")))
+    (is (typep f 'shacl-failure))
+    (when f (is (typep (shacl-failure-cause f) 'error)))))

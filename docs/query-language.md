@@ -986,7 +986,7 @@ Supported constraint types:
 - **Logical**: `sh:not`, `sh:and`, `sh:or`, `sh:xone`
 - **Shape-based**: `sh:node`, `sh:property`, `sh:qualifiedValueShape`
 - **Other**: `sh:in`, `sh:hasValue`, `sh:closed`, `sh:ignoredProperties`, `sh:languageIn`, `sh:uniqueLang`
-- **SPARQL-based**: `sh:sparql` constraints (`sh:select`), custom `sh:ConstraintComponent` with SELECT or ASK validators and parameter binding per spec B.3.4.2. They run on every shape a focus node is validated against, at any depth. An `sh:sparql` node without `sh:select` (only `sh:ask`, say) gives no results and signals `shacl-ill-formed-shape-warning` (see `docs/api/shacl.md`)
+- **SPARQL-based**: `sh:sparql` constraints (`sh:select`), custom `sh:ConstraintComponent` with SELECT or ASK validators and parameter binding per spec B.3.4.2. They run on every shape a focus node is validated against, at any depth. An `sh:sparql` node without `sh:select` (only `sh:ask`, say) gives no results and signals `shacl-ill-formed-shape-warning`; a query that signals an error, or an `sh:sparql` solution with `?failure true`, signals the error `shacl-failure` (see `docs/api/shacl.md`)
 
 ---
 

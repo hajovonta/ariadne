@@ -401,10 +401,12 @@ same one as A."
 
 (defun sparql-numeric-arg (x)
   "Value of the numeric argument X of ABS, ROUND, CEIL, FLOOR, SUBSTR:
-under SPARQL semantics the exact value (SPARQL-EXACT-NUMBER), else
-LIT-VAL as before."
+under SPARQL semantics the exact value (SPARQL-EXACT-NUMBER; an INF or
+NaN double or float in data is the float infinity or NaN), else LIT-VAL
+as before."
   (let ((v (lit-val x)))
-    (cond ((and (realp v) *sparql-semantics*) (sparql-exact-number x))
+    (cond ((and *sparql-semantics* (or (realp v) (floatp (sparql-number-value x))))
+           (sparql-exact-number x))
           ((realp v) v)
           (*sparql-semantics* (sparql-type-error "number expected, got ~S" x))
           (t v))))
@@ -430,6 +432,11 @@ N when N is not an integer (ABS of 0.1234567891 is 0.1234567891)."
   "fn:round: halves round towards positive infinity (Lisp ROUND rounds
 halves to even)."
   (floor (+ v (if (floatp v) (float 1/2 v) 1/2))))
+
+(defun xpath-rounding (fn v)
+  "FN (XPATH-ROUND, CEILING or FLOOR) of the number V; an infinite or NaN
+float is its own result, as fn:round, fn:ceiling and fn:floor define."
+  (if (or (xsd-nan-p v) (xsd-inf-p v)) v (values (funcall fn v))))
 
 (defun xpath-regex-scanner (pattern flags)
   "Scanner for an XPath regex PATTERN with FLAGS (s m i x q)."
@@ -532,16 +539,28 @@ an exponent (100000000000000000000.0 for 1.0e20, 3.5 for 7/2)."
             "positiveInteger"))
   "xsd:integer and the datatypes derived from it (XSD 1.1 Part 2, 3.4).")
 
+(defmacro sparql-with-ieee-floats (&body body)
+  "Run BODY with the floating-point traps masked that IEEE 754 arithmetic
+on infinities and NaN raises in SBCL: a comparison with NaN is false,
+INF - INF is NaN, a result too large for its float type is an infinity."
+  #+sbcl `(sb-int:with-float-traps-masked (:overflow :invalid :inexact) ,@body)
+  #-sbcl `(progn ,@body))
+
 (defun sparql-number-value (x)
   "The number X stands for in SPARQL, or NIL. The importers keep the
 lexical string for integer-derived datatypes they don't parse (xsd:short,
-xsd:int, ...); such a value is parsed here, so that data is unchanged."
+xsd:int, ...), and for the xsd:double and xsd:float literals INF, +INF,
+-INF, NaN and those beyond the float range (1e400); such a value is
+parsed here (XSD-PARSE-FLOAT gives the infinity or NaN), so that data and
+LIT-VAL are unchanged."
   (let ((v (lit-val x)))
     (cond ((realp v) v)
-          ((and (stringp v) (rdf-literal-p x)
-                (member (rdf-literal-datatype x) +xsd-integer-derived+ :test #'equal))
+          ((not (and (stringp v) (rdf-literal-p x))) nil)
+          ((member (rdf-literal-datatype x) +xsd-integer-derived+ :test #'equal)
            (let ((s (string-trim '(#\Space #\Tab #\Newline #\Return) v)))
              (and (cl-ppcre:scan "^[+-]?[0-9]+$" s) (parse-integer s))))
+          ((equal (rdf-literal-datatype x) +xsd-double+) (xsd-parse-float v 'double-float))
+          ((equal (rdf-literal-datatype x) +xsd-float+) (xsd-parse-float v 'single-float))
           (t nil))))
 
 (defun sparql-exact-number (x)
@@ -666,7 +685,7 @@ integer is a decimal; division by zero is an error."
                #-sbcl (sparql-type-error "float division by zero")
                type))
             (sparql-type-error "division by zero")))
-      (sparql-make-number (apply (symbol-function op) vals) type))))
+      (sparql-make-number (sparql-with-ieee-floats (apply (symbol-function op) vals)) type))))
 
 (defun sparql-raw-string-literal-p (x)
   "Is X a Lisp string used as a plain literal? Data added with ADD-TRIPLE
@@ -773,7 +792,9 @@ Signals a type error, else returns T or NIL."
   (let ((ca (sparql-comparison-category a)) (cb (sparql-comparison-category b)))
     (cond ((and ca (eq ca cb) (not (eq ca :other)))
            (ecase ca
-             (:numeric (multiple-value-bind (x y) (sparql-promoted-values a b) (= x y)))
+             (:numeric (multiple-value-bind (x y) (sparql-promoted-values a b)
+                         ;; NaN equals nothing, itself included
+                         (sparql-with-ieee-floats (= x y))))
              (:string (string= (lit-val a) (lit-val b)))
              (:lang (and (equal (lit-val a) (lit-val b))
                          (string-equal (rdf-literal-language a) (rdf-literal-language b))))
@@ -793,12 +814,15 @@ Signals a type error, else returns T or NIL."
 
 (defun sparql-compare (op a b)
   "< > <= >= (17.3) on numbers, strings, booleans, dateTimes and dates of
-the same kind; anything else is a type error."
+the same kind; anything else is a type error. A comparison with NaN is
+false (XPath op:numeric-less-than), INF and -INF compare as infinities."
   (let ((ca (sparql-comparison-category a)) (cb (sparql-comparison-category b)))
     (unless (and ca (eq ca cb) (member ca '(:numeric :string :boolean :datetime :date)))
       (sparql-type-error "can't compare ~S and ~S with ~A" a b op))
     (let ((c (ecase ca
                (:numeric (multiple-value-bind (x y) (sparql-promoted-values a b)
+                           (when (or (xsd-nan-p x) (xsd-nan-p y))
+                             (return-from sparql-compare nil))
                            (cond ((< x y) -1) ((> x y) 1) ((= x y) 0) (t :indeterminate))))
                (:string (let ((x (lit-val a)) (y (lit-val b)))
                           (cond ((string< x y) -1) ((string> x y) 1) (t 0))))
@@ -809,8 +833,9 @@ the same kind; anything else is a type error."
       (ecase (intern (symbol-name op) :cl)
         (< (< c 0)) (> (> c 0)) (<= (<= c 0)) (>= (>= c 0))))))
 
-(defun xsd-nan-p (x) (and (floatp x) (/= x x)))
-(defun xsd-inf-p (x) (and (floatp x) (= x x) (> (abs x) most-positive-double-float)))
+(defun xsd-nan-p (x) (and (floatp x) #+sbcl (sb-ext:float-nan-p x) #-sbcl (/= x x)))
+(defun xsd-inf-p (x)
+  (and (floatp x) (not (xsd-nan-p x)) (> (abs x) most-positive-double-float)))
 
 (defun xpath-decimal-string (r)
   "Canonical decimal lexical form of rational R: no exponent, no trailing
@@ -852,22 +877,48 @@ decimal notation for 1e-6 <= |v| < 1e6, scientific notation otherwise."
         (* (if neg -1 1)
            (/ (parse-integer (concatenate 'string "0" int frac)) (expt 10 (length frac))))))))
 
+(defun xsd-round-to-float (r type)
+  "The rational R rounded to the nearest float of Lisp TYPE (single-float
+or double-float), an infinity of R's sign when R is at or beyond the
+point halfway between the largest float and the next power of two
+(IEEE 754 round to nearest, as XSD 1.1 says for xsd:double and
+xsd:float)."
+  (let ((limit (if (eq type 'double-float)
+                   (- (expt 2 1024) (expt 2 970))
+                   (- (expt 2 128) (expt 2 103)))))
+    (if (>= (abs r) limit)
+        (let ((inf (if (eq type 'double-float)
+                       #+sbcl sb-ext:double-float-positive-infinity #-sbcl most-positive-double-float
+                       #+sbcl sb-ext:single-float-positive-infinity #-sbcl most-positive-single-float)))
+          (if (minusp r) (- inf) inf))
+        (coerce r type))))
+
 (defun xsd-parse-float (s type)
   "Value of an xsd:float / xsd:double lexical form as a float of Lisp
-TYPE, or NIL. The digits are read exactly and rounded once."
+TYPE, or NIL. The digits are read exactly and rounded once; a value
+beyond the float range is an infinity (XSD 1.1), one below the smallest
+float is zero. INF, +INF (XSD 1.1), -INF and NaN are the infinities and
+NaN."
   (let ((s (string-trim '(#\Space #\Tab #\Newline #\Return) s)))
     (cond
-      ((member s '("INF" "-INF" "NaN") :test #'string=)
+      ((member s '("INF" "+INF" "-INF" "NaN") :test #'string=)
        #+sbcl (sb-int:with-float-traps-masked (:invalid :divide-by-zero)
                 (let ((z (coerce 0 type)) (one (coerce 1 type)))
-                  (cond ((string= s "INF") (/ one z)) ((string= s "-INF") (/ (- one) z)) (t (/ z z)))))
+                  (cond ((string= s "NaN") (/ z z)) ((string= s "-INF") (/ (- one) z)) (t (/ one z)))))
        #-sbcl nil)
       (t (multiple-value-bind (m r)
              (cl-ppcre:scan-to-strings "^([+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+))(?:[eE]([+-]?\\d+))?$" s)
            (when m
-             (coerce (* (xsd-parse-decimal (aref r 0))
-                        (expt 10 (if (aref r 1) (parse-integer (aref r 1)) 0)))
-                     type)))))))
+             (let* ((mantissa (xsd-parse-decimal (aref r 0)))
+                    (digits (length (aref r 0)))
+                    (e (if (aref r 1) (parse-integer (aref r 1)) 0)))
+               ;; |MANTISSA| is below 10^DIGITS and, unless 0, at least
+               ;; 10^-DIGITS, so an exponent far outside the float range
+               ;; gives an infinity or zero without computing 10^E
+               (cond ((zerop mantissa) (coerce 0 type))
+                     ((> e (+ 400 digits)) (xsd-round-to-float (* (signum mantissa) (expt 10 400)) type))
+                     ((< e (- -400 digits)) (coerce 0 type))
+                     (t (xsd-round-to-float (* mantissa (expt 10 e)) type))))))))))
 
 (defun sparql-cast (target x)
   "XPath constructor function xsd:TARGET(X) as SPARQL 1.1 section 17.5
@@ -921,7 +972,7 @@ allows it; an error if X can't be cast."
                              ((member s '("false" "0") :test #'string=) *sparql-false*)
                              (t (fail)))))
                (boolp (sparql-bool (lit-val x)))
-               (ntype (sparql-bool (not (or (zerop num) (and (floatp num) (xsd-nan-p num))))))
+               (ntype (sparql-bool (not (or (xsd-nan-p num) (zerop num)))))
                (t (fail))))
         ((string= target "DATETIME")
          (cond (dtp x)
@@ -1015,7 +1066,11 @@ solution (17.4.2.9).")
            ;; An unbound variable reaches here unsubstituted, as its ?symbol.
            ((sym-name-equal op "BOUND")
             (let ((a (first args))) (not (or (null a) (variable-p a)))))
-           ((sym-name-equal op "ISNUMERIC") (numberp (lit-val (first args))))
+           ((sym-name-equal op "ISNUMERIC")
+            (let ((x (first args)))
+              (or (numberp (lit-val x))
+                  ;; INF, -INF, NaN and 1e400 doubles and floats in data
+                  (and *sparql-semantics* (floatp (sparql-number-value x))))))
            ((sym-name-equal op "ISLITERAL")
             (or (rdf-literal-p (first args))
                 (numberp (first args))
@@ -1168,11 +1223,14 @@ solution (17.4.2.9).")
            ((sym-name-equal op "ABS")
             (sparql-numeric-like (abs (sparql-numeric-arg (first args))) (first args)))
            ((sym-name-equal op "ROUND")
-            (sparql-numeric-like (xpath-round (sparql-numeric-arg (first args))) (first args)))
+            (sparql-numeric-like (xpath-rounding #'xpath-round (sparql-numeric-arg (first args)))
+                                 (first args)))
            ((sym-name-equal op "CEIL")
-            (sparql-numeric-like (ceiling (sparql-numeric-arg (first args))) (first args)))
+            (sparql-numeric-like (xpath-rounding #'ceiling (sparql-numeric-arg (first args)))
+                                 (first args)))
            ((sym-name-equal op "FLOOR")
-            (sparql-numeric-like (floor (sparql-numeric-arg (first args))) (first args)))
+            (sparql-numeric-like (xpath-rounding #'floor (sparql-numeric-arg (first args)))
+                                 (first args)))
            ((sym-name-equal op "YEAR")
             (let ((s (lit-val (first args))))
               (if (stringp s)

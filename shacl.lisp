@@ -261,14 +261,17 @@ properties)."
 (defun prop-shape-list-values (g ps pred)
   "The values of PRED on PS (parameters such as sh:in, sh:or or
 sh:languageIn that take an RDF list) as a list of lists: the members of
-each value that is an RDF list, and the values that are no RDF list
-taken together as one more list, as PROP-SHAPE-LIST-VALUE takes them.
-With one value, the only list is what PROP-SHAPE-LIST-VALUE gives."
+each value that is an RDF list (NIL for the empty list rdf:nil, so
+sh:or () is one empty list), and the values that are no RDF list taken
+together as one more list, as PROP-SHAPE-LIST-VALUE takes them. With one
+non-empty value, the only list is what PROP-SHAPE-LIST-VALUE gives."
   (let ((lists nil) (others nil))
     (dolist (obj (prop-shape-values g ps pred))
-      (if (get-triples g :subject obj :predicate "http://www.w3.org/1999/02/22-rdf-syntax-ns#first")
-          (push (rdf-list-to-list g obj) lists)
-          (push obj others)))
+      (cond ((equal obj "http://www.w3.org/1999/02/22-rdf-syntax-ns#nil")
+             (push nil lists))
+            ((get-triples g :subject obj :predicate "http://www.w3.org/1999/02/22-rdf-syntax-ns#first")
+             (push (rdf-list-to-list g obj) lists))
+            (t (push obj others))))
     (nreverse (if others (cons (nreverse others) lists) lists))))
 
 (defun shacl-parameter-integer (x)
@@ -280,13 +283,17 @@ NIL."
 
 (defun shacl-pattern-scanners (g shape)
   "A (pattern . scanner) pair for each sh:pattern value of SHAPE, the
-scanner compiled with the first sh:flags value of SHAPE (flag i: case
-insensitive)."
+scanner compiled with the first sh:flags value of SHAPE as SPARQL REGEX
+compiles its flags (XPATH-REGEX-SCANNER, SHACL 4.4.3): s (dot matches a
+newline), m (^ and $ match at line ends), i (case insensitive), x
+(whitespace in the pattern ignored), q (the pattern is matched as plain
+text). A flag character other than these signals an error, as it does in
+SPARQL REGEX."
   (let* ((flags (lit-val (prop-shape-value g shape "flags")))
-         (case-insensitive (and (stringp flags) (search "i" flags) t)))
+         (flags (if (stringp flags) flags "")))
     (mapcar (lambda (p)
               (let ((pat (lit-val p)))
-                (cons pat (cl-ppcre:create-scanner pat :case-insensitive-mode case-insensitive))))
+                (cons pat (xpath-regex-scanner pat flags))))
             (prop-shape-values g shape "pattern"))))
 
 (defun shacl-result-value (val)
@@ -392,7 +399,7 @@ each."
                 violations)))
       ;; sh:in
       (dolist (allowed in-lists)
-        (when (and allowed (not (member val allowed :test #'equal)))
+        (unless (member val allowed :test #'equal)
           (push (viol "In" (format nil "value not in allowed set") :value val)
                 violations)))
       ;; sh:minInclusive
@@ -449,21 +456,20 @@ each."
           (unless (every (lambda (ss) (check-value-against-subshape g val ss)) and-shapes)
             (push (viol "And" "value does not satisfy all sh:and constraints" :value val)
                   violations))))
-      ;; sh:or — value must satisfy AT LEAST ONE sub-shape
+      ;; sh:or: value must satisfy AT LEAST ONE sub-shape (none of an
+      ;; empty list, SHACL 4.6.3)
       (dolist (or-shapes or-lists)
-        (when or-shapes
-          (unless (some (lambda (ss) (check-value-against-subshape g val ss)) or-shapes)
-            (push (viol "Or" "value does not satisfy any sh:or constraint" :value val)
-                  violations))))
+        (unless (some (lambda (ss) (check-value-against-subshape g val ss)) or-shapes)
+          (push (viol "Or" "value does not satisfy any sh:or constraint" :value val)
+                violations)))
       ;; sh:xone — value must satisfy EXACTLY ONE sub-shape
       (dolist (xone-shapes xone-lists)
-        (when xone-shapes
-          (let ((pass-count (count-if (lambda (ss) (check-value-against-subshape g val ss))
-                                      xone-shapes)))
-            (unless (= 1 pass-count)
-              (push (viol "Xone" (format nil "sh:xone expects exactly 1 match, got ~A" pass-count)
-                          :value val)
-                    violations)))))))
+        (let ((pass-count (count-if (lambda (ss) (check-value-against-subshape g val ss))
+                                    xone-shapes)))
+          (unless (= 1 pass-count)
+            (push (viol "Xone" (format nil "sh:xone expects exactly 1 match, got ~A" pass-count)
+                        :value val)
+                  violations))))))
     ;; sh:equals (SHACL 4.5.1): a result for each value node that is not a
     ;; value of $equals, and for each value of $equals that is not a value node
     (dolist (eq-path (params "equals"))
@@ -557,16 +563,15 @@ each."
     ;; sh:languageIn (SHACL 4.4.4): a value node that is not a literal or has
     ;; no matching language tag violates
     (dolist (lang-list (list-params "languageIn"))
-      (when lang-list
-        (dolist (val values)
-          (let ((lang (when (rdf-literal-p val) (rdf-literal-language val))))
-            (unless (and lang (shacl-language-matches-p lang lang-list))
-              (push (viol "LanguageIn"
-                          (if lang
-                              (format nil "language ~A not in ~S" lang (mapcar #'lit-val lang-list))
-                              "value has no language tag")
-                          :value val)
-                    violations))))))
+      (dolist (val values)
+        (let ((lang (when (rdf-literal-p val) (rdf-literal-language val))))
+          (unless (and lang (shacl-language-matches-p lang lang-list))
+            (push (viol "LanguageIn"
+                        (if lang
+                            (format nil "language ~A not in ~S" lang (mapcar #'lit-val lang-list))
+                            "value has no language tag")
+                        :value val)
+                  violations)))))
     ;; sh:node
     (dolist (node-shape (params "node"))
       (dolist (val values)
@@ -840,7 +845,7 @@ with one parameter is checked once for each value of its parameter."
               violations)))
     ;; sh:in
     (dolist (allowed (prop-shape-list-values g shape "in"))
-      (when (and allowed (not (member val allowed :test #'equal)))
+      (unless (member val allowed :test #'equal)
         (push (viol "In" "value not in allowed set")
               violations)))
     ;; sh:hasValue (SHACL 4.8.2): the focus node must be the value; the
@@ -895,29 +900,26 @@ with one parameter is checked once for each value of its parameter."
                 violations))))
     ;; sh:or
     (dolist (or-shapes (prop-shape-list-values g shape "or"))
-      (when or-shapes
-        (unless (some (lambda (ss) (check-value-against-subshape g val ss)) or-shapes)
-          (push (viol "Or" "does not satisfy any sh:or")
-                violations))))
+      (unless (some (lambda (ss) (check-value-against-subshape g val ss)) or-shapes)
+        (push (viol "Or" "does not satisfy any sh:or")
+              violations)))
     ;; sh:xone
     (dolist (xone-shapes (prop-shape-list-values g shape "xone"))
-      (when xone-shapes
-        (let ((pass-count (count-if (lambda (ss) (check-value-against-subshape g val ss))
-                                    xone-shapes)))
-          (unless (= 1 pass-count)
-            (push (viol "Xone" (format nil "sh:xone expects 1 match, got ~A" pass-count))
-                  violations)))))
+      (let ((pass-count (count-if (lambda (ss) (check-value-against-subshape g val ss))
+                                  xone-shapes)))
+        (unless (= 1 pass-count)
+          (push (viol "Xone" (format nil "sh:xone expects 1 match, got ~A" pass-count))
+                violations))))
     ;; sh:languageIn (node level): the focus node must be a literal with a
     ;; matching language tag
     (dolist (lang-list (prop-shape-list-values g shape "languageIn"))
-      (when lang-list
-        (let ((lang (when (rdf-literal-p val) (rdf-literal-language val))))
-          (unless (and lang (shacl-language-matches-p lang lang-list))
-            (push (viol "LanguageIn"
-                        (if lang
-                            (format nil "language ~A not in ~S" lang (mapcar #'lit-val lang-list))
-                            "no language tag"))
-                  violations)))))
+      (let ((lang (when (rdf-literal-p val) (rdf-literal-language val))))
+        (unless (and lang (shacl-language-matches-p lang lang-list))
+          (push (viol "LanguageIn"
+                      (if lang
+                          (format nil "language ~A not in ~S" lang (mapcar #'lit-val lang-list))
+                          "no language tag"))
+                violations))))
     ;; sh:closed (SHACL 4.8.1): a result for each triple of the focus node
     ;; whose predicate is not a sh:path of a property shape of SHAPE or in
     ;; sh:ignoredProperties; sh:resultPath is the predicate, sh:value the
@@ -1139,6 +1141,44 @@ of COMPONENT (SHACL 6.2)."
                 ((not optional-p) (setf all-present nil))))))
     (values bindings all-present)))
 
+(define-condition shacl-failure (error)
+  ((shape :initarg :shape :initform nil :reader shacl-failure-shape)
+   (constraint :initarg :constraint :initform nil :reader shacl-failure-constraint)
+   (focus-node :initarg :focus-node :initform nil :reader shacl-failure-focus-node)
+   (reason :initarg :reason :initform "validation failed" :reader shacl-failure-reason)
+   (cause :initarg :cause :initform nil :reader shacl-failure-cause))
+  (:report (lambda (c stream)
+             (format stream "~A (shape ~A, constraint ~A, focus node ~A)"
+                     (shacl-failure-reason c) (shacl-failure-shape c)
+                     (shacl-failure-constraint c) (shacl-failure-focus-node c))))
+  (:documentation "Signalled by SHACL-VALIDATE when validation fails
+(SHACL 3.6.1: a failure is reported instead of a validation result): an
+sh:sparql constraint whose query has a solution with ?failure true, or
+uses a feature SHACL forbids, or signals an error, and a SPARQL-based
+validator of a custom constraint component whose query signals an error
+or reassigns a pre-bound variable. SHAPE is the shape being validated,
+CONSTRAINT the sh:sparql node or the constraint component, FOCUS-NODE
+the focus node, REASON a text saying what went wrong, CAUSE the error
+the query signalled, or NIL."))
+
+(defun call-with-shacl-failure (thunk shape constraint focus-node what)
+  "Call THUNK. An error it signals, other than a SHACL-FAILURE, is
+signalled as a SHACL-FAILURE for SHAPE, CONSTRAINT and FOCUS-NODE with
+the error as cause; its reason says that WHAT (a text such as \"the ASK
+query of validator ...\") signalled the error, or is the error's text
+when WHAT is NIL. The SHACL-FAILURE is signalled inside the handler, so
+a backtrace still shows where the error happened."
+  (handler-bind ((error (lambda (e)
+                          (unless (typep e 'shacl-failure)
+                            (error 'shacl-failure
+                                   :shape shape :constraint constraint :focus-node focus-node
+                                   :cause e
+                                   :reason (if what
+                                               (format nil "SHACL-SPARQL: ~A signalled an error: ~A"
+                                                       what e)
+                                               (princ-to-string e)))))))
+    (funcall thunk)))
+
 (defun prop-shape-value-any (g shape predicate)
   "The first value of the full predicate IRI PREDICATE on SHAPE, or NIL."
   (let ((tr (first (get-triples g :subject shape :predicate predicate))))
@@ -1162,7 +1202,9 @@ node of PATH. Result messages (SHACL 5.3.2, 6.3): ?message, else the
 sh:message values of SHAPE (SHACL 2.1.5, as written), else those of the
 validator, else those of COMPONENT, with {?name} and {$name} filled in
 from $this, the ASK validator's $value, the parameter values
-PARAM-BINDINGS and the SELECT solution."
+PARAM-BINDINGS and the SELECT solution. A query that signals an error,
+or reassigns a pre-bound variable with BIND, signals a SHACL-FAILURE
+(SHACL 3.6.1)."
   (let* ((kind (if path :property :node))
          (validator (component-validator g component kind))
          (violations nil))
@@ -1190,7 +1232,9 @@ PARAM-BINDINGS and the SELECT solution."
         ;; Check for BIND reassigning pre-bound variables (spec 6.3.3)
         (let ((raw-q (or select-q ask-q "")))
           (when (cl-ppcre:scan "(?i)\\bBIND\\b[^)]*\\bAS\\b\\s*[?$](value|this|PATH)\\b" raw-q)
-            (error "SHACL-SPARQL: BIND reassigns pre-bound variable in validator")))
+            (error 'shacl-failure
+                   :shape shape :constraint component :focus-node focus-node
+                   :reason "SHACL-SPARQL: BIND reassigns pre-bound variable in validator")))
         (let ((prefix-str (collect-shacl-prefixes g validator))
               (path-text (when path (shacl-path-sparql g path))))
           (flet ((substitute-params (q)
@@ -1216,9 +1260,13 @@ PARAM-BINDINGS and the SELECT solution."
             (when select-q
               (let* ((q (substitute-params select-q)))
                 (multiple-value-bind (solutions form vars)
-                    (handler-case (let ((*package* (find-package :ariadne)))
-                                    (sparql-solutions g q))
-                      (error () nil))
+                    ;; An error is a failure (SHACL 3.6.1), not a pass
+                    (call-with-shacl-failure
+                     (lambda () (let ((*package* (find-package :ariadne)))
+                                  (sparql-solutions g q)))
+                     shape component focus-node
+                     (format nil "the SELECT query of validator ~A of component ~A"
+                             validator component))
                   (when (eq form :select)
                     ;; One result per solution, mapped as for SPARQL-based
                     ;; constraints (SHACL 5.3.2, 6.3): ?value, else the
@@ -1259,7 +1307,11 @@ PARAM-BINDINGS and the SELECT solution."
                 (dolist (val values-to-check)
                   (let* ((q (shacl-replace-var
                              "[?$]value\\b" q-template (shacl-sparql-term val)))
-                         (result (handler-case (sparql-via-algebra g q) (error () t))))
+                         (result (call-with-shacl-failure
+                                  (lambda () (sparql-via-algebra g q))
+                                  shape component focus-node
+                                  (format nil "the ASK query of validator ~A of component ~A"
+                                          validator component))))
                     (unless result
                       (flet ((lookup (name) (prebound name val)))
                         (push (make-violation focus-node
@@ -1510,7 +1562,9 @@ else PATH; sh:value is ?value, else the
 focus node for a node shape; sh:resultMessage is ?message, else the
 constraint's sh:message values with {?name} and {$name} filled in from
 the solution and from $this, $currentShape and $shapesGraph. A solution
-with ?failure true signals an error. A deactivated constraint gives no
+with ?failure true, a query with a feature SHACL forbids (MINUS, VALUES,
+an update operation ...) and a query that signals an error signal a
+SHACL-FAILURE. A deactivated constraint gives no
 results. A constraint without sh:select is ill-formed (SHACL 5.1; sh:ask
 is for validators of constraint components, SHACL 6.2.3.2): it gives no
 results and signals a SHACL-ILL-FORMED-SHAPE-WARNING."
@@ -1536,7 +1590,8 @@ results and signals a SHACL-ILL-FORMED-SHAPE-WARNING."
                (prop-shape-value g constraint "ask")))
       (return-from check-sparql-constraint nil))
     (let ((clean-query (remove #\Return select-query)))
-      (check-shacl-sparql-allowed clean-query)
+      (call-with-shacl-failure (lambda () (check-shacl-sparql-allowed clean-query))
+                               shape constraint focus-node nil)
       ;; Pre-binding per SHACL B.3.4.2: substitute variables with values
       (let ((fixed-query (shacl-replace-var
                           "\\$this\\b" clean-query (shacl-sparql-term focus-node))))
@@ -1552,12 +1607,18 @@ results and signals a SHACL-ILL-FORMED-SHAPE-WARNING."
         (let* ((patched (shacl-project-focus-term fixed-query (shacl-sparql-term focus-node)))
                (full-query (concatenate 'string prefix-str patched)))
           (multiple-value-bind (solutions form vars)
-              (let ((*package* (find-package :ariadne)))
-                (sparql-solutions g full-query (list (cons shapes-graph-uri g))))
+              (call-with-shacl-failure
+               (lambda () (let ((*package* (find-package :ariadne)))
+                            (sparql-solutions g full-query (list (cons shapes-graph-uri g)))))
+               shape constraint focus-node
+               (format nil "the sh:select query of constraint ~A" constraint))
             (when (eq form :select)
               (dolist (mu solutions)
                 (when (eq t (lit-val (shacl-solution-binding mu vars "failure")))
-                  (error "SHACL-SPARQL: constraint ~A reported a failure" constraint))
+                  (error 'shacl-failure
+                         :shape shape :constraint constraint :focus-node focus-node
+                         :reason (format nil "SHACL-SPARQL: constraint ~A reported a failure"
+                                         constraint)))
                 (let* ((path-binding (shacl-solution-binding mu vars "path"))
                        (message-binding (shacl-solution-binding mu vars "message"))
                        (result-path (if (and (stringp path-binding)

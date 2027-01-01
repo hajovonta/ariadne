@@ -45,11 +45,17 @@ rarely needed; GC reclaims dead entries on its own."
 (defun canonical-lexical-form (value)
   "The lexical form Ariadne writes for the literal value VALUE: a string
 as it is, T and NIL as true and false, a float without a Lisp exponent
-marker, another number as PRINC prints it."
+marker (INF, -INF and NaN for infinities and NaN, the XSD forms), another
+number as PRINC prints it."
   (let ((*print-base* 10) (*print-radix* nil))
     (cond ((stringp value) value)
           ((eq value t) "true")
           ((null value) "false")
+          ((and (floatp value) #+sbcl (sb-ext:float-nan-p value) #-sbcl (/= value value))
+           "NaN")
+          ((and (floatp value) #+sbcl (sb-ext:float-infinity-p value)
+                #-sbcl (> (abs value) most-positive-double-float))
+           (if (plusp value) "INF" "-INF"))
           ((floatp value)
            (let ((*read-default-float-format* (type-of value))) (princ-to-string value)))
           (t (princ-to-string value)))))

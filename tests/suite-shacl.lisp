@@ -1449,3 +1449,84 @@ ex:a ex:p ~A ; ex:q 0.1234567891 ." constraint value)))))
     (is (= 0 (n "sh:lessThan ex:q" "0.1234567890")))
     (is (= 1 (n "sh:minInclusive \"1.23456789013e0\"^^xsd:double" "\"1.23456789012e0\"^^xsd:double")))
     (is (= 0 (n "sh:maxInclusive \"1.23456789013e0\"^^xsd:double" "\"1.23456789012e0\"^^xsd:double")))))
+
+(test shacl-pattern-flags-as-in-sparql-regex
+  "sh:flags compiles sh:pattern as SPARQL REGEX compiles its flags (SHACL
+4.4.3): s lets . match a newline, m lets ^ and $ match at line ends, x
+ignores whitespace in the pattern, q matches the pattern as plain text,
+i ignores case; the same pattern without the flag gives the other
+outcome. A flag character other than s, m, i, x, q signals an error, as
+in SPARQL REGEX"
+  (flet ((n (pattern flags value)
+           ;; VALUE is written into Turtle as it is, so \\n is a newline
+           (length (shacl-results-of (format nil "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ;
+  sh:property [ sh:path ex:p ; sh:pattern ~S ~@[; sh:flags ~S~] ] .
+ex:a ex:p \"~A\" ." pattern flags value)))))
+    (dolist (case '(("^a.b$" "s" "a\\nb" 0 1)
+                    ("^b$" "m" "a\\nb" 0 1)
+                    ("^a b$" "x" "ab" 0 1)
+                    ("a.b" "q" "axb" 1 0)
+                    ("a.b" "q" "xa.by" 0 0)
+                    ("^AB$" "i" "ab" 0 1)
+                    ("A.B" "iq" "xa.by" 0 1)
+                    ("A.B" "iq" "xaxby" 1 1)
+                    ("^a.B$" "si" "A\\nb" 0 1)))
+      (destructuring-bind (pattern flags value with without) case
+        (is (= with (n pattern flags value)) "~S with flags ~S on ~S" pattern flags value)
+        (is (= without (n pattern nil value)) "~S without flags on ~S" pattern value))))
+  (is (null (shacl-results-of "
+ex:S a sh:NodeShape ; sh:targetNode \"a\\nb\" ; sh:pattern \"^a.b$\" ; sh:flags \"s\" ."))
+      "node shape with sh:flags s")
+  (signals error (shacl-results-of "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ;
+  sh:property [ sh:path ex:p ; sh:pattern \"a\" ; sh:flags \"u\" ] .
+ex:a ex:p \"a\" .")))
+
+(test shacl-empty-list-logical-constraints
+  "sh:or () and sh:xone () give a result for every value node: it conforms
+to none of the members of an empty list, and sh:xone needs exactly one
+(SHACL 4.6.3, 4.6.4); sh:and () gives none (SHACL 4.6.2); sh:in () and
+sh:languageIn () give a result for every value node, the IRI rdf:nil
+included. At node level and at property level"
+  (flet ((count-of (constraint component)
+           (list (length (results-with-component (shacl-results-of (format nil "
+ex:S a sh:NodeShape ; sh:targetNode ex:a , ex:b , rdf:nil ; ~A () ." constraint))
+                                                 component))
+                 (length (results-with-component (shacl-results-of (format nil "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:property [ sh:path ex:p ; ~A () ] .
+ex:a ex:p 1 , \"x\"@en , rdf:nil ." constraint))
+                                                 component)))))
+    (is (equal '(3 3) (count-of "sh:or" "Or")))
+    (is (equal '(3 3) (count-of "sh:xone" "Xone")))
+    (is (equal '(0 0) (count-of "sh:and" "And")))
+    (is (equal '(3 3) (count-of "sh:in" "In")))
+    (is (equal '(3 3) (count-of "sh:languageIn" "LanguageIn"))))
+  (is (null (shacl-results-of "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:property [ sh:path ex:p ; sh:or ( [ sh:datatype xsd:integer ] ) ] .
+ex:a ex:p 1 ."))
+      "a non-empty sh:or is unchanged"))
+
+(test shacl-range-constraints-with-infinities
+  "INF, -INF, NaN and out-of-range xsd:double values compare as the float
+infinities and NaN in sh:minInclusive ... sh:maxExclusive (SPARQL
+comparison); NaN compares false, so it violates every range constraint;
+they are well-formed xsd:double literals for sh:datatype"
+  (flet ((n (constraint value)
+           (length (shacl-results-of (format nil "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:property [ sh:path ex:p ; ~A ] .
+ex:a ex:p ~A ." constraint value)))))
+    (is (= 0 (n "sh:maxInclusive \"INF\"^^xsd:double" "\"1.0e308\"^^xsd:double")))
+    (is (= 0 (n "sh:maxInclusive \"INF\"^^xsd:double" "\"INF\"^^xsd:double")))
+    (is (= 1 (n "sh:maxExclusive \"INF\"^^xsd:double" "\"INF\"^^xsd:double")))
+    (is (= 0 (n "sh:maxExclusive \"INF\"^^xsd:double" "12")))
+    (is (= 0 (n "sh:minInclusive \"-INF\"^^xsd:double" "-5")))
+    (is (= 1 (n "sh:minInclusive 0" "\"-INF\"^^xsd:double")))
+    (is (= 0 (n "sh:minInclusive 1.0e308" "\"1e400\"^^xsd:double")))
+    (is (= 1 (n "sh:maxInclusive 1.0e308" "\"1e400\"^^xsd:double")))
+    (is (= 0 (n "sh:minInclusive \"INF\"^^xsd:double" "\"1e400\"^^xsd:double")))
+    (is (= 1 (n "sh:minInclusive 0" "\"NaN\"^^xsd:double")))
+    (is (= 1 (n "sh:maxInclusive \"INF\"^^xsd:double" "\"NaN\"^^xsd:double")))
+    (dolist (v '("\"INF\"" "\"+INF\"" "\"-INF\"" "\"NaN\"" "\"1e400\"" "\"-1e400\""))
+      (is (= 0 (n "sh:datatype xsd:double" (concatenate 'string v "^^xsd:double")))
+          "~A^^xsd:double is well-formed" v))))

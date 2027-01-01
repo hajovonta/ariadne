@@ -49,9 +49,15 @@ Expressions compute with the value a numeric literal's lexical form writes, not 
 
 A computed decimal keeps the Lisp type it had before (a single float, or an integer when the value is an integer) and carries its exact lexical form: `STR(0.1234567891 + 1)` is `"1.1234567891"`, the exporters write those digits, and a later operation uses the exact value. `0.1 + 0.2` is the same RDF term as `0.3` in data. A quotient with no finite decimal expansion is rounded half up to 20 significant digits (`1 / 3` is `0.33333333333333333333`), and later operations use that rounded value. XSD leaves the precision of decimal division to the implementation.
 
+`INF`, `+INF`, `-INF` and `NaN` are in the lexical space of `xsd:double` and `xsd:float` (XSD 1.1), and a number beyond the float range, such as `"1e400"^^xsd:double` (also `1e400` written in a query), rounds to `INF`. Their `rdf-literal-value` is still the string they were written with (`"INF"`, `"1e400"`), and expressions compute with them as the float infinities and NaN (IEEE 754): `INF` is greater than every finite number and equal to `+INF` and `1e400`, `INF + 1` is `INF`, `INF - INF` is `NaN`, `isNumeric` is true, and `ROUND`, `CEIL` and `FLOOR` return them unchanged. `NaN` equals nothing, itself included (`NaN = NaN` is false, `NaN != NaN` true), and every `<`, `>`, `<=`, `>=` with `NaN` is false. ORDER BY, MIN and MAX put `NaN` before every other number. Casting `INF` or `NaN` to `xsd:integer` or `xsd:decimal` is an error. A computed infinity or NaN (`1.0e0 / 0`) is written `INF`, `-INF` or `NaN` by `STR` and the exporters; its value is the float, so it is not `sameTerm` with `"INF"^^xsd:double` from data.
+
 ```lisp
 (sparql g "SELECT (STR(SUM(?v)) AS ?s) WHERE { VALUES ?v { 0.1234567891 0.1234567890 } }")
 ;; => ((#<rdf-literal "0.2469135781"^^http://www.w3.org/2001/XMLSchema#string>))
 (sparql g "ASK { FILTER(0.1234567891 = 0.1234567890) }")
+;; => NIL
+(sparql g "ASK { FILTER(\"INF\"^^<http://www.w3.org/2001/XMLSchema#double> > 1.0e308) }")
+;; => T
+(sparql g "ASK { FILTER(\"NaN\"^^<http://www.w3.org/2001/XMLSchema#double> = \"NaN\"^^<http://www.w3.org/2001/XMLSchema#double>) }")
 ;; => NIL
 ```

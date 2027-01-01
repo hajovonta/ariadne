@@ -731,6 +731,106 @@ computed double a double float"
       (is (typep (val "ex:f ex:d ?v" "((?v + 1) AS ?m)") 'double-float))
       (is (typep (val "" "((4 / 2) AS ?m)") 'integer) "an integer-valued decimal is an integer, as before"))))
 
+(defun sev-special-graph ()
+  "Doubles and floats written INF, +INF, -INF, NaN and beyond the float range."
+  (let ((g (make-graph :name "sev-special")))
+    (import-turtle g "@prefix ex: <http://example.org/> . @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+ex:inf ex:d \"INF\"^^xsd:double . ex:pinf ex:d \"+INF\"^^xsd:double . ex:ninf ex:d \"-INF\"^^xsd:double .
+ex:nan ex:d \"NaN\"^^xsd:double . ex:big ex:d \"1e400\"^^xsd:double . ex:nbig ex:d \"-1e400\"^^xsd:double .
+ex:one ex:d \"1.0e0\"^^xsd:double . ex:max ex:d \"1.7976931348623157e308\"^^xsd:double .
+ex:finf ex:f \"INF\"^^xsd:float . ex:fbig ex:f \"1e39\"^^xsd:float . ex:fnan ex:f \"NaN\"^^xsd:float .")
+    g))
+
+(defun sev-special-ask (where)
+  "ASK { WHERE } on the INF / NaN graph, with ex: and xsd: predeclared."
+  (sparql-via-algebra (sev-special-graph)
+                      (format nil "PREFIX ex: <~A> PREFIX xsd: <~A> ASK { ~A }" *sev-ns* *sev-xsd* where)))
+
+(test sparql-double-infinities-and-nan-compare
+  "INF, +INF, -INF and NaN doubles and floats in data are the float
+infinities and NaN (XSD 1.1 lexical space), a double beyond the double
+range is an infinity of its sign; NaN equals nothing, itself included,
+and every < > <= >= with NaN is false"
+  (dolist (case '(("ex:inf ex:d ?x FILTER(?x > 1.0e308)" t)
+                  ("ex:inf ex:d ?x . ex:max ex:d ?y FILTER(?x > ?y)" t)
+                  ("ex:inf ex:d ?x . ex:pinf ex:d ?y FILTER(?x = ?y)" t)
+                  ("ex:ninf ex:d ?x FILTER(?x < -1.0e308)" t)
+                  ("ex:ninf ex:d ?x . ex:inf ex:d ?y FILTER(?x < ?y)" t)
+                  ("ex:inf ex:d ?x FILTER(?x = ?x)" t)
+                  ("ex:inf ex:d ?x FILTER(?x != 1)" t)
+                  ("ex:nan ex:d ?x FILTER(?x = ?x)" nil)
+                  ("ex:nan ex:d ?x FILTER(?x != ?x)" t)
+                  ("ex:nan ex:d ?x . ex:fnan ex:f ?y FILTER(?x != ?y)" t)
+                  ("ex:nan ex:d ?x FILTER(?x < 1)" nil)
+                  ("ex:nan ex:d ?x FILTER(?x >= 1)" nil)
+                  ("ex:nan ex:d ?x FILTER(!(?x < 1))" t)
+                  ("ex:nan ex:d ?x FILTER(!(?x >= 1))" t)
+                  ("ex:big ex:d ?x . ex:max ex:d ?y FILTER(?x > ?y)" t)
+                  ("ex:big ex:d ?x . ex:inf ex:d ?y FILTER(?x = ?y)" t)
+                  ("ex:nbig ex:d ?x . ex:ninf ex:d ?y FILTER(?x = ?y)" t)
+                  ("ex:finf ex:f ?x . ex:inf ex:d ?y FILTER(?x = ?y)" t)
+                  ("ex:fbig ex:f ?x . ex:finf ex:f ?y FILTER(?x = ?y)" t)
+                  ("ex:inf ex:d ?x FILTER(isNumeric(?x))" t)
+                  ("ex:nan ex:d ?x FILTER(isNumeric(?x))" t)
+                  ("ex:inf ex:d ?x FILTER(?x)" t)
+                  ("ex:nan ex:d ?x FILTER(!?x)" t)))
+    (is (eq (second case) (sev-special-ask (first case))) "ASK { ~A }" (first case))))
+
+(test sparql-double-infinities-and-nan-compute
+  "Arithmetic, functions, casts, ORDER BY and MIN / MAX compute with INF,
+-INF and NaN as IEEE 754 floats; a computed infinity or NaN has the
+lexical form INF, -INF or NaN"
+  (let ((g (sev-special-graph)))
+    (flet ((strs (where select)
+             (mapcar (lambda (row) (ariadne::sparql-lexical-form (first row)))
+                     (sev-query g where :select select))))
+      (is (equal '("INF") (strs "ex:inf ex:d ?x" "(STR(?x + 1) AS ?m)")))
+      (is (equal '("NaN") (strs "ex:inf ex:d ?x" "(STR(?x - ?x) AS ?m)")))
+      (is (equal '("NaN") (strs "ex:nan ex:d ?x" "(STR(?x * 0) AS ?m)")))
+      (is (equal '("-INF") (strs "ex:big ex:d ?x" "(STR(-?x) AS ?m)")))
+      (is (equal '("INF") (strs "ex:max ex:d ?x" "(STR(?x * 2) AS ?m)")))
+      (is (equal '("INF") (strs "ex:ninf ex:d ?x" "(STR(ABS(?x)) AS ?m)")))
+      (dolist (case '(("inf" "INF") ("ninf" "-INF") ("nan" "NaN")))
+        (is (equal (list (second case))
+                   (strs (format nil "ex:~A ex:d ?x" (first case)) "(STR(ROUND(?x)) AS ?m)"))
+            "ROUND of ~A" (first case)))
+      (is (equal '("INF") (strs "" "(STR(1.0e0 / 0) AS ?m)")))
+      (is (equal '("INF") (strs "ex:big ex:d ?x" "(STR(xsd:double(STR(?x))) AS ?m)")))
+      (is (equal '("INF") (strs "ex:big ex:d ?x" "(xsd:string(?x + 0) AS ?m)")))
+      (is (equal '((nil)) (sev-query g "ex:inf ex:d ?x" :select "(xsd:integer(?x) AS ?m)"))
+          "INF can't be cast to an integer")
+      (is (equal '("INF")
+                 (strs "?s ex:d ?x FILTER(?s IN (ex:inf, ex:pinf, ex:big, ex:one))" "(STR(SUM(?x)) AS ?m)")))
+      (is (equal '("NaN") (strs "?s ex:d ?x FILTER(?s IN (ex:inf, ex:ninf))" "(STR(SUM(?x)) AS ?m)"))
+          "INF + -INF is NaN")
+      (is (equal '("-INF") (strs "?s ex:d ?x FILTER(?s IN (ex:inf, ex:one, ex:ninf))" "(STR(MIN(?x)) AS ?m)")))
+      (is (equal '("INF") (strs "?s ex:d ?x FILTER(?s IN (ex:inf, ex:one, ex:ninf))" "(STR(MAX(?x)) AS ?m)")))
+      (let ((order (mapcar (lambda (row) (sev-local (first row)))
+                           (sparql-via-algebra
+                            g (format nil "PREFIX ex: <~A> SELECT ?s WHERE { ?s ex:d ?x } ORDER BY ?x"
+                                      *sev-ns*)))))
+        ;; -INF and -1e400 are equal, as are INF, +INF and 1e400
+        (is (equal "nan" (first order)) "ORDER BY: NaN first, got ~S" order)
+        (is (null (set-exclusive-or '("ninf" "nbig") (subseq order 1 3) :test #'equal)) "got ~S" order)
+        (is (equal '("one" "max") (subseq order 3 5)) "got ~S" order)
+        (is (null (set-exclusive-or '("inf" "pinf" "big") (subseq order 5) :test #'equal))
+            "got ~S" order)))))
+
+(test sparql-double-special-values-lit-val-unchanged
+  "LIT-VAL of INF, NaN and 1e400 doubles in data is still the string it
+was written with; STR and DATATYPE are unchanged"
+  (let ((g (sev-special-graph)))
+    (flet ((obj (s p) (ariadne::lit-val (triple-object (first (get-triples g :subject (sev-iri s) :predicate (sev-iri p)))))))
+      (is (equal "INF" (obj "inf" "d")))
+      (is (equal "+INF" (obj "pinf" "d")))
+      (is (equal "-INF" (obj "ninf" "d")))
+      (is (equal "NaN" (obj "nan" "d")))
+      (is (equal "1e400" (obj "big" "d")))
+      (is (equal "INF" (obj "finf" "f"))))
+    (let ((row (first (sev-query g "ex:big ex:d ?x" :select "(STR(?x) AS ?s) (DATATYPE(?x) AS ?t)"))))
+      (is (equal "1e400" (ariadne::lit-val (first row))))
+      (is (equal (sev-xsd "double") (second row))))))
+
 ;;; ==========================================================================
 ;;; Evaluation cost. Each test counts the triple lookups (GET-TRIPLES calls)
 ;;; one query makes, which is deterministic, unlike time. The limits are
@@ -1297,12 +1397,14 @@ SELECT ?v (COUNT(*) AS ?n) WHERE { ?x ex:p ?v } GROUP BY ?v"))
 (test sparql-large-double-in-query
   "A double too large for a single float (1e40) is read in a query as in
 Turtle data, and a number beyond the double range (1e400) is the same
-ill-typed literal the Turtle importer makes"
+literal the Turtle importer makes, which compares as INF (XSD 1.1 rounds
+it to the infinity)"
   (let ((g (make-graph :name "sev-big")))
     (import-turtle g "@prefix ex: <http://example.org/> . ex:a ex:p 1e40 . ex:b ex:p 1e400 .")
     (is (equal '(("a")) (sev-rows g "?s ex:p 1e40")))
     (is (equal '(("b")) (sev-rows g "?s ex:p 1e400")))
-    (is (equal '(("a")) (sev-rows g "?s ex:p ?v FILTER(?v > 1e39)")))
+    (is (equal '(("a") ("b")) (sev-rows g "?s ex:p ?v FILTER(?v > 1e39)")))
+    (is (equal '(("b")) (sev-rows g "?s ex:p ?v FILTER(?v > 1e308)")))
     (is (equal '((1.0d40))
                (mapcar (lambda (r) (mapcar #'ariadne::lit-val r))
                        (sev-query g "" :select "(1e40 AS ?d)"))))))
