@@ -607,6 +607,57 @@ starts from 2026-12-29; changes before that are only in the git history
 
 ### Fixed
 
+- **SPARQL `ABS`, `ROUND`, `CEIL` and `FLOOR` give exact integer
+  results.** The result of these functions on a decimal or double was
+  stored back into the single float the argument was held as, without a
+  lexical form, so an integer result with more than about seven digits
+  lost digits: `FLOOR(123456789.5)` was `1.2345679e8` (the float
+  123456792), `FLOOR(123456789.5) = 123456789` was false,
+  `ROUND("123456789.4"^^xsd:double)` was `1.2345679e8`, and the
+  exporters wrote `"1.2345679e8"^^xsd:decimal`, which is not a valid
+  decimal. When the float doesn't hold the result, or writes it with an
+  exponent (`1.0e7`), the result now carries its exact lexical form
+  (`"123456789"`, `"10000000"`, and `1.23456789e8` for the double),
+  which `STR`, the exporters and later operations use. The Lisp type of
+  `rdf-literal-value` is unchanged, and a result the float writes
+  exactly keeps its form (`STR(ROUND(2.5))` is still `"3.0"`). An
+  `xsd:float` result is the float, as before. Of a bare Lisp double
+  float added with `add-triple`, the result is now an `xsd:double`, the
+  datatype `DATATYPE` gives the argument (before: `xsd:decimal`).
+- **SPARQL casts to `xsd:float` and `xsd:double` beyond the float
+  range.** `xsd:float(1000000000000000000000000000000000000000000)`,
+  `xsd:float("1e300"^^xsd:double)` and `xsd:double` of an integer with
+  401 digits had no value, because the conversion signalled an
+  overflow. They are now `INF`, and `-INF` for the negative numbers, as
+  XPath casting rounds. Values inside the range are cast as before.
+- **SPARQL `SUBSTR` with `INF`, `-INF` or `NaN` arguments.** A `SUBSTR`
+  with an infinite or NaN start or length had no value, because
+  rounding the infinity signalled an error. It now follows
+  `fn:substring`, which takes the characters at the positions p with
+  round(start) <= p < round(start) + round(length), where every
+  comparison with `NaN` is false and `-INF + INF` is `NaN`:
+  `SUBSTR("abc", 1, "INF"^^xsd:double)` is `"abc"`, a `NaN` start or
+  length gives `""`, a start of `-INF` with a length of `INF` gives
+  `""`, and a start of `-INF` without a length gives `"abc"`. The
+  language tag of the string is kept, as before.
+- **SPARQL decimals beyond the double range.** A computed non-integer
+  `xsd:decimal` beyond the double range (about 1.8e308), such as the
+  product of two decimals written with 201 digits before the point and
+  a fraction, had no value. It is now held as its exact lexical form, a
+  string, which is how the importers store such a decimal in data, and
+  `STR`, the exporters and later operations use its exact value. Such
+  decimals in data were no numbers for SPARQL and SHACL (`isNumeric`
+  was false, `?v > 1` false, `?v + 0` unbound); they now compare and
+  compute with their exact value, and the same value computed and read
+  from data is one term. This holds for every `xsd:decimal` literal
+  whose value is its lexical string, such as one made with
+  `(intern-literal "12.5" +xsd-decimal+)`, which now compares as the
+  number 12.5. Literals of the types derived from `xsd:integer`
+  (`xsd:short`, `xsd:nonNegativeInteger`, ...), which the importers also
+  keep as strings, already compared and computed as integers, but
+  `isNumeric` was false for them and `ABS`, `ROUND`, `CEIL` and `FLOOR`
+  had no value. `isNumeric` is now true, and the four functions give
+  an `xsd:integer`, the base type XPath gives.
 - **`get-quads` and `named-graphs` after removals.** `remove-triple`
   (and so `remove-triples`, SPARQL `DELETE` and `with-transaction`
   rollbacks), `clear-graph` and SPARQL `CLEAR` (and `DROP DEFAULT` and
@@ -834,7 +885,10 @@ starts from 2026-12-29; changes before that are only in the git history
   rounded half up to 20 significant digits (`1 / 3` is
   `0.33333333333333333333`; before `0.33333334`). Filter expressions of
   the Query DSL (`query` with an s-expression) still compute with the
-  stored values.
+  stored values: filters see `rdf-literal-value`, and a number written
+  in a filter is a Lisp single float, so comparing exact data values
+  with it would make `(>= ?v 0.1)` false for the decimal `0.1` in data.
+  docs/query-language.md (FILTER) explains this.
 - **SHACL `sh:flags` works for `s`, `m`, `x` and `q`.** Only `i`
   was used; `sh:pattern "^a.b$" ; sh:flags "s"` did not match `"a\nb"`.
   The pattern is now compiled with its flags as SPARQL `REGEX` compiles
@@ -1332,15 +1386,17 @@ starts from 2026-12-29; changes before that are only in the git history
 - SPARQL and SHACL now read the exact value of an `xsd:decimal` or
   `xsd:double` literal from its lexical form (see Fixed). The value is
   read once per literal and kept in the literal, so ORDER BY and
-  aggregates don't parse a lexical form again for every comparison.
-  Measured on 100 000 literals against the last commit before this
-  change: ORDER BY over decimals takes 0.9 to 1.2 s (before 2.2 to
-  2.4 s), FILTER and arithmetic over decimals take about as long as
-  before, ORDER BY over doubles takes 1.3 to 1.6 s (before 1.0 s), SUM
-  over doubles 0.5 to 0.9 s (before 0.3 to 0.5 s), and SUM over decimals
-  0.45 s (before 0.27 s), as it now adds exact rationals instead of
-  single floats. The first query that uses a literal pays for reading
-  its lexical form.
+  aggregates don't parse a lexical form again for every comparison, and
+  a comparison finds the numeric type of each operand once. Measured on
+  100 000 literals against the last commit before this change, each
+  query run five times after a full garbage collection (the first run
+  reads the lexical forms, the later ones use the kept values; figures
+  are the fastest later runs of two sessions unless noted): ORDER BY over
+  doubles takes 0.6 s (before 0.7 s), ORDER BY over decimals 0.6 s
+  (before 2.3 s), SUM over doubles 0.47 s as before, but 0.67 s on the
+  first run (before 0.5 s), and SUM over decimals 0.48 s (before
+  0.30 s), as it now adds exact rationals instead of single floats.
+  FILTER and arithmetic over decimals take about as long as before.
 
 - `add-triple` with `:graph-name` (and so `add-quad`, `import-nquads`
   and `stream-import-nquads`) of a triple the graph already has with

@@ -172,6 +172,8 @@ Filter conditions use a safe, whitelisted subset of CL operations with `?variabl
 
 Allowed filter operations: `< > <= >= = /= + - * /`, `equal equalp eql`, `string= string-equal search string< string>`, `numberp stringp symbolp integerp floatp`, `concatenate`, `not`, `regex`.
 
+Numbers in filters: a filter computes with `rdf-literal-value` of each literal, the Lisp number the importers store, and not with the exact value SPARQL reads from the lexical form. An `xsd:decimal` or `xsd:double` in data is a single float, which keeps about seven significant digits, so `(filter (= ?v 0.1234567890))` also matches `0.1234567891`. This is kept as it is for compatibility. Filters that test `floatp` or `integerp`, or compare with `equal`, depend on these Lisp types. A number written in a filter is read by the Lisp reader, as a single float too, so comparing the exact value of `0.1` in data (1/10) with the `0.1` written in a filter (the single float 0.1f0, slightly more than 1/10) would make `(>= ?v 0.1)` false for it. For exact numeric comparisons use a SPARQL query (`sparql`, `sparql-via-algebra`), which computes with exact decimals and double precision ([Numbers](api/sparql-parser.md#numbers)).
+
 ### OPTIONAL
 
 Include results even when the optional pattern doesn't match. Analogous to a SQL LEFT JOIN:

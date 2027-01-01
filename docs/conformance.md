@@ -89,15 +89,23 @@ different decimals. An `xsd:float` is a single float, as XSD defines it.
 Numbers of different types are promoted to their common type before they
 are compared (17.3), so the decimal `0.1` equals the double `0.1e0`; an
 integer or decimal beyond the float range that meets an `xsd:float` or
-`xsd:double` becomes an infinity of its sign. A
+`xsd:double` becomes an infinity of its sign, and a cast to `xsd:float`
+or `xsd:double` of a number beyond that type's range is an infinity. A
 computed decimal is held as a single float too (a double float when it
 is too large for a single float, one with an integer
-value as that integer, as before), with its exact lexical form, which
-STR and the exporters write; a quotient without a finite
+value as that integer, as before; a non-integer beyond the double range
+as its lexical form, as the importers keep such a decimal), with its
+exact lexical form, which STR and the exporters write; a quotient without a finite
 decimal expansion (`1 / 3`) is rounded half up to 20 significant digits,
-and later operations use that rounded value. Filter expressions of the
+and later operations use that rounded value. ABS, ROUND, CEIL and FLOOR
+of a decimal or double keep the Lisp type of the argument's value and
+carry the exact lexical form of a result that float doesn't hold
+(`FLOOR(123456789.5)` is `123456789`). Filter expressions of the
 Query DSL (`query` with an s-expression) still compute with the stored
-values, as before.
+values, as before: filters see `rdf-literal-value`, and a number written
+in a filter is a Lisp single float, so comparing exact data values with
+it would make `(>= ?v 0.1)` false for the decimal `0.1`
+([query-language.md](query-language.md#filter)).
 
 `INF`, `+INF`, `-INF` and `NaN` (the XSD 1.1 lexical space of
 `xsd:double` and `xsd:float`) and a number beyond the float range

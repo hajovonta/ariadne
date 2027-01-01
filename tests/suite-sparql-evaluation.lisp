@@ -902,6 +902,165 @@ ex:a ex:f \"0.3172839506e0\"^^xsd:double . ex:b ex:f \"4.7515e5\"^^xsd:double ."
       (is (equal '(0.3172839506d0 475150.0d0)
                  (sort (mapcar #'ariadne::rdf-literal-exact (objects "f")) #'<))))))
 
+(defun sev-rounding-graph ()
+  "Decimals, a double and a float with nine integer digits."
+  (let ((g (make-graph :name "sev-rounding")))
+    (import-turtle g (format nil "@prefix ex: <~A> . @prefix xsd: <~A> .
+ex:a ex:d 123456789.5 . ex:c ex:d -123456789.25 . ex:e ex:d 10000000.5 . ex:t ex:d 2.5 .
+ex:b ex:f \"123456789.4\"^^xsd:double . ex:g ex:g \"123456789.5\"^^xsd:float .
+ex:finf ex:g \"INF\"^^xsd:float ."
+                             *sev-ns* *sev-xsd*))
+    (add-triple g (sev-iri "bare") (sev-iri "f") 123456789.4d0)
+    g))
+
+(test sparql-rounding-integer-results-exact
+  "ROUND, CEIL, FLOOR and ABS of a decimal or double held as a single
+float give the exact integer: a decimal result without an exponent, a
+double result in the double's canonical form, which later operations
+and the exporters use. Before, the result was stored as a single float
+without a lexical form: FLOOR(123456789.5) was 1.2345679e8 (the float
+123456792) and not equal to 123456789. A result the float writes exactly
+keeps its form (ROUND(2.5) is 3.0), the value keeps its Lisp type, an
+xsd:float result is the float, and INF is its own result"
+  (let ((g (sev-rounding-graph)))
+    (flet ((row (s p expr)
+             (first (sev-query g (format nil "ex:~A ex:~A ?v" s p)
+                               :select (format nil "(STR(~A) AS ?x) (DATATYPE(~A) AS ?t) (~A AS ?m)"
+                                               expr expr expr))))
+           (ask (where) (sparql-via-algebra g (format nil "PREFIX ex: <~A> ASK { ~A }" *sev-ns* where))))
+      (dolist (case `(("a" "d" "FLOOR(?v)" "123456789" "decimal")
+                      ("a" "d" "ROUND(?v)" "123456790" "decimal")
+                      ("c" "d" "CEIL(?v)" "-123456789" "decimal")
+                      ("c" "d" "ABS(?v)" "123456789.25" "decimal")
+                      ("c" "d" "ABS(FLOOR(?v))" "123456790" "decimal")
+                      ("e" "d" "FLOOR(?v)" "10000000" "decimal")
+                      ("t" "d" "ROUND(?v)" "3.0" "decimal")
+                      ("b" "f" "ROUND(?v)" "1.23456789e8" "double")
+                      ("b" "f" "CEIL(-?v)" "-1.23456789e8" "double")
+                      ("bare" "f" "ROUND(?v)" "1.23456789e8" "double")
+                      ("finf" "g" "ROUND(?v)" "INF" "float")))
+        (destructuring-bind (s p expr str dt) case
+          (let ((r (row s p expr)))
+            (is (equal str (ariadne::lit-val (first r))) "STR(~A) of ex:~A" expr s)
+            (is (equal (sev-xsd dt) (ariadne::lit-val (second r))) "DATATYPE(~A) of ex:~A" expr s))))
+      (is (typep (ariadne::lit-val (third (row "a" "d" "FLOOR(?v)"))) 'single-float)
+          "a decimal result is still a single float")
+      (is (equal (list (sev-xsd "float") nil)
+                 (let ((m (third (row "g" "g" "ROUND(?v)"))))
+                   (list (ariadne::rdf-literal-datatype m) (ariadne::rdf-literal-lexical m))))
+          "an xsd:float result is the float, without a lexical form")
+      (is (equal "123456789"
+                 (ariadne::lit-val (first (first (sev-query g "" :select "(STR(ABS(-123456789.0)) AS ?x)"))))))
+      (dolist (where '("ex:a ex:d ?v FILTER(FLOOR(?v) = 123456789)"
+                       "ex:a ex:d ?v FILTER(ROUND(?v) = 123456790)"
+                       "ex:c ex:d ?v FILTER(CEIL(?v) = -123456789)"
+                       "ex:b ex:f ?v FILTER(ROUND(?v) = 123456789)"
+                       "ex:a ex:d ?v FILTER(FLOOR(?v) + 1 = 123456790)"))
+        (is (eq t (ask where)) "ASK { ~A }" where))
+      (is (null (ask "ex:a ex:d ?v FILTER(FLOOR(?v) = 123456792)")))
+      (let ((out (make-graph :name "sev-rounding-out")))
+        (dolist (tr (sparql-via-algebra g (format nil "PREFIX ex: <~A>
+CONSTRUCT { ex:r ex:p ?m } WHERE { ex:a ex:d ?v BIND (FLOOR(?v) AS ?m) }" *sev-ns*)))
+          (apply #'add-triple out tr))
+        (is (equal (format nil "<~Ar> <~Ap> \"123456789\"^^<~A> ." *sev-ns* *sev-ns* (sev-xsd "decimal"))
+                   (string-trim '(#\Newline) (export-ntriples out))))))))
+
+(test sparql-cast-beyond-float-range
+  "xsd:float and xsd:double of a number beyond the float type's range are
+an infinity of its sign, as XPath casting rounds; before, the cast had no
+value. Values inside the range are unchanged"
+  (let ((g (make-graph :name "sev-cast-range"))
+        (big "1000000000000000000000000000000000000000000")
+        (huge (format nil "1~A" (make-string 400 :initial-element #\0))))
+    (dolist (case `((,(format nil "xsd:float(~A)" big) "INF" "float")
+                    (,(format nil "xsd:float(-~A)" big) "-INF" "float")
+                    (,(format nil "xsd:float(~A.5)" big) "INF" "float")
+                    ("xsd:float(\"1e300\"^^xsd:double)" "INF" "float")
+                    ("xsd:float(\"-1e300\"^^xsd:double)" "-INF" "float")
+                    ("xsd:float(\"1e300\"^^xsd:double * 1)" "INF" "float")
+                    (,(format nil "xsd:double(~A)" huge) "INF" "double")
+                    (,(format nil "xsd:double(-~A)" huge) "-INF" "double")
+                    ("xsd:float(1.5)" "1.5" "float")
+                    ("xsd:float(\"1e30\"^^xsd:double)" "1.0e30" "float")
+                    ("xsd:double(12)" "12.0" "double")))
+      (destructuring-bind (expr str dt) case
+        (let ((r (first (sparql-via-algebra
+                         g (format nil "PREFIX xsd: <~A> SELECT (STR(~A) AS ?x) (DATATYPE(~A) AS ?t) {}"
+                                   *sev-xsd* expr expr)))))
+          (is (equal (list str (sev-xsd dt)) (mapcar #'ariadne::lit-val r)) "~A" expr))))))
+
+(test sparql-substr-infinite-and-nan-arguments
+  "SUBSTR with an INF, -INF or NaN start or length follows fn:substring:
+the characters at positions p with round(start) <= p < round(start) +
+round(length), where a comparison with NaN is false and -INF + INF is
+NaN. Before, these arguments signalled an error, so SUBSTR had no value.
+The language tag is kept"
+  (let ((g (make-graph :name "sev-substr")))
+    (dolist (case '(("\"abc\", \"NaN\"^^xsd:double" "")
+                    ("\"abc\", 1, \"INF\"^^xsd:double" "abc")
+                    ("\"abc\", 2, \"INF\"^^xsd:float" "bc")
+                    ("\"abc\", \"-INF\"^^xsd:double, \"INF\"^^xsd:double" "")
+                    ("\"abc\", \"-INF\"^^xsd:double" "abc")
+                    ("\"abc\", \"-INF\"^^xsd:double, 3" "")
+                    ("\"abc\", \"INF\"^^xsd:double" "")
+                    ("\"abc\", 2, \"NaN\"^^xsd:double" "")
+                    ("\"abc\", 2, \"-INF\"^^xsd:double" "")
+                    ("\"abc\", 0, 2" "a")
+                    ("\"abc\", 1.5, 1.4" "b")
+                    ("\"abc\", 2" "bc")))
+      (let ((m (first (first (sparql-via-algebra
+                              g (format nil "PREFIX xsd: <~A> SELECT (SUBSTR(~A) AS ?m) {}"
+                                        *sev-xsd* (first case)))))))
+        (is (equal (list (second case) (sev-xsd "string"))
+                   (and m (list (ariadne::lit-val m) (ariadne::rdf-literal-datatype m))))
+            "SUBSTR(~A)" (first case))))
+    (let ((m (first (first (sparql-via-algebra
+                            g (format nil "PREFIX xsd: <~A> SELECT (SUBSTR(\"abc\"@en, 2, \"INF\"^^xsd:double) AS ?m) {}"
+                                      *sev-xsd*))))))
+      (is (equal '("bc" "en") (and m (list (ariadne::lit-val m) (ariadne::rdf-literal-language m))))))))
+
+(test sparql-decimal-beyond-double-range
+  "A computed non-integer xsd:decimal beyond the double range is held as
+its exact lexical form, as the importers keep such a decimal, and a
+decimal like that in data is a number: it compares, computes and
+rounds exactly, and the same value computed and in data is the same
+term. Before, the computed decimal was unbound and the one in data was
+not numeric. An integer-derived literal, which the importers also keep
+as a string, is numeric for isNumeric and ABS (before: false, no value)"
+  (let* ((e200 (format nil "1~A" (make-string 200 :initial-element #\0)))
+         (e400 (format nil "1~A" (make-string 400 :initial-element #\0)))
+         ;; (10^200 + 0.5)^2 = 10^400 + 10^200 + 0.25
+         (square (format nil "1~A1~A.25" (make-string 199 :initial-element #\0)
+                         (make-string 200 :initial-element #\0)))
+         (g (make-graph :name "sev-bigdec-string")))
+    (import-turtle g (format nil "@prefix ex: <~A> . ex:big ex:d ~A.5 ." *sev-ns* e400))
+    (flet ((value (select &optional (where ""))
+             (first (first (sev-query g where :select (format nil "(~A AS ?m)" select))))))
+      (let ((m (value (format nil "(~A.5 * ~A.5)" e200 e200))))
+        (is (ariadne::rdf-literal-p m))
+        (is (equal (sev-xsd "decimal") (and m (ariadne::rdf-literal-datatype m))))
+        (is (equal square (ariadne::lit-val m)) "the value is the lexical form, as imported")
+        (is (equal square (and m (ariadne::literal-lexical-form m)))))
+      (is (equal (format nil "~A.25" e200)
+                 (ariadne::lit-val (value (format nil "STR(~A.5 * ~A.5 - ~A)" e200 e200 e400)))))
+      (is (eq t (sparql-via-algebra g (format nil "ASK { FILTER(~A.5 * ~A.5 > ~A) }" e200 e200 e400))))
+      (let ((data (triple-object (first (get-triples g :subject (sev-iri "big"))))))
+        (is (equal (format nil "~A.5" e400) (ariadne::lit-val data)) "LIT-VAL in data unchanged")
+        (is (eq data (value "(?v + 0)" "ex:big ex:d ?v")) "computed and data value are one term"))
+      (is (equal (format nil "~A1" (subseq e400 0 400))
+                 (ariadne::lit-val (value "STR(ROUND(?v))" "ex:big ex:d ?v"))))
+      (is (equal '(t) (mapcar #'ariadne::lit-val (first (sev-query g "ex:big ex:d ?v" :select "(isNumeric(?v) AS ?m)")))))
+      (is (eq t (sparql-via-algebra g (format nil "PREFIX ex: <~A> ASK { ex:big ex:d ?v FILTER(?v > 1) }" *sev-ns*))))
+      (is (equal '(t) (mapcar #'ariadne::lit-val
+                              (first (sparql-via-algebra
+                                      g (format nil "SELECT (isNumeric(\"12\"^^<~A>) AS ?m) {}" (sev-xsd "short"))))))
+          "an integer-derived literal kept as a string is numeric")
+      (is (equal (list 12 (sev-xsd "integer"))
+                 (let ((m (first (first (sparql-via-algebra
+                                         g (format nil "SELECT (ABS(\"-12\"^^<~A>) AS ?m) {}" (sev-xsd "short")))))))
+                   (and m (list (ariadne::lit-val m) (ariadne::rdf-literal-datatype m)))))
+          "ABS of an xsd:short is the xsd:integer 12, as XPath gives the base type"))))
+
 ;;; ==========================================================================
 ;;; Evaluation cost. Each test counts the triple lookups (GET-TRIPLES calls)
 ;;; one query makes, which is deterministic, unlike time. The limits are

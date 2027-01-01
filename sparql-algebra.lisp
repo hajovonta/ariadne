@@ -741,7 +741,7 @@ by value (NaN before every other number), then by lexical form."
     (if (/= ra rb)
         (< ra rb)
         (let ((na (sparql-numeric-type a)) (nb (sparql-numeric-type b)))
-          (cond ((and na nb) (multiple-value-bind (x y) (sparql-promoted-values a b)
+          (cond ((and na nb) (multiple-value-bind (x y) (sparql-promoted-values a b na nb)
                                (cond ((xsd-nan-p x) (not (xsd-nan-p y)))
                                      ((xsd-nan-p y) nil)
                                      (t (< x y)))))
