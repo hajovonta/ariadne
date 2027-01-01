@@ -1005,8 +1005,21 @@ by value (NaN before every other number), then by lexical form."
                                       (when limit-n (if (numberp limit-n) limit-n (parse-integer (princ-to-string limit-n)))))))
       (values pattern :select vars))))
 
+(defun sparql-solution-modifier-clause-p (clause)
+  "Is CLAUSE of a parsed query a solution modifier (GROUP BY, HAVING,
+ORDER BY, LIMIT, OFFSET) or a VALUES clause after the WHERE clause?"
+  (and (consp clause) (symbolp (car clause))
+       (member (symbol-name (car clause))
+               '("GROUP-BY" "GROUP-BY-MULTI" "GROUP-BY-EXPR" "GROUP-BY-EXPR-ONLY"
+                 "HAVING" "ORDER-BY" "LIMIT" "OFFSET" "VALUES")
+               :test #'string-equal)))
+
 (defun translate-ask (expr)
-  "Translate ASK query."
+  "Translate ASK query. With solution modifiers or VALUES after the WHERE
+clause, the solutions are those of SELECT * with the same clauses."
+  (when (some #'sparql-solution-modifier-clause-p (rest expr))
+    (return-from translate-ask
+      (values (translate-select (list* 'select (list "*") (rest expr))) :ask nil)))
   (let* ((body (rest expr))
          (where-clause nil)
          (filters nil))
@@ -1022,9 +1035,13 @@ by value (NaN before every other number), then by lexical form."
       (values pattern :ask nil))))
 
 (defun translate-construct (expr)
-  "Translate CONSTRUCT query."
+  "Translate CONSTRUCT query. With solution modifiers or VALUES after the
+WHERE clause, the solutions are those of SELECT * with the same clauses."
   (let ((template (second expr))
         (where-clause nil))
+    (when (some #'sparql-solution-modifier-clause-p (cddr expr))
+      (return-from translate-construct
+        (values (translate-select (list* 'select (list "*") (cddr expr))) :construct template)))
     (dolist (clause (cddr expr))
       (when (and (consp clause) (sym-name-equal (first clause) "WHERE"))
         (setf where-clause (rest clause))))

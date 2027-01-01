@@ -55,7 +55,7 @@ The boolean parameters `sh:uniqueLang`, `sh:closed`, `sh:deactivated`, `sh:quali
 
 `sh:nodeKind` uses the same rule.
 
-**Rejected queries:** in an `sh:sparql` query, `MINUS`, `VALUES`, `SERVICE`, SPARQL Update keywords, `BIND(... AS $this)` (or `?this`, `$PATH`, `$shapesGraph`, `$currentShape`) and an unresolved pre-bound variable signal a [`shacl-failure`](#shacl-failure). In a validator query of a constraint component, `BIND(... AS $value)` (or `$this`, `$PATH`) does; the other keywords are not checked there.
+**Rejected queries:** in an `sh:sparql` query, `MINUS`, `VALUES`, `SERVICE`, SPARQL Update keywords and `AS $this` (or `?this`, `$PATH`, `$shapesGraph`, `$currentShape`) in `BIND` or a SELECT expression signal a [`shacl-failure`](#shacl-failure). Variable names are case-sensitive and matched whole: `$x` is the ordinary variable `?x`, and `$PATHX` or `$thisNode` is an ordinary variable too. A query with a syntax error, such as an unclosed bracket or a `}` after the end of the query, signals a `shacl-failure` as well. In a validator query of a constraint component, `BIND(... AS $value)` (or `$this`, `$PATH`) does; the other keywords are not checked there.
 
 **`sh:ask` on `sh:sparql` is not a constraint.** SHACL defines SPARQL-based constraints by `sh:select` only. `sh:ask` belongs to validators of constraint components. An `sh:sparql` node without `sh:select` (for example one with only `sh:ask`) is ill-formed and gives no results; `shacl-validate` signals a `shacl-ill-formed-shape-warning` for it, once per call (see [below](#shacl-ill-formed-shape-warning)). To use an ASK query, define a constraint component with an `sh:ask` validator.
 
@@ -147,7 +147,7 @@ A condition class, a subclass of `warning`. `shacl-validate` signals it with `wa
 A condition class, a subclass of `error`. `shacl-validate` signals it for a failure (SHACL 3.6.1), where validation can't give a correct report:
 
 - a solution of an `sh:sparql` query with `?failure` true;
-- an `sh:sparql` query with a feature SHACL forbids (`MINUS`, `VALUES`, `SERVICE`, an update operation, `BIND` to a pre-bound variable, an unresolved pre-bound variable);
+- an `sh:sparql` query with a feature SHACL forbids (`MINUS`, `VALUES`, `SERVICE`, an update operation, `AS` with a pre-bound variable);
 - an `sh:sparql` query, or a SELECT or ASK validator query of a custom constraint component, that signals an error (a validator query with such an error used to count as passed);
 - a validator query that binds `$value`, `$this` or `$PATH` with `BIND`;
 - an `sh:sparql` or validator query that uses `$PATH` on a property shape whose `sh:path` is not a well-formed path (a blank node with none of the path properties). A query that doesn't use `$PATH` runs on such a shape, as the built-in constraints do.

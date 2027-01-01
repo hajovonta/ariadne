@@ -1423,14 +1423,15 @@ syntax."
         (let ((after (subseq upper-clean second-select)))
           (unless (cl-ppcre:scan "^SELECT\\s+\\$THIS\\b" after)
             (error "SHACL-SPARQL: unsupported subquery")))))
-    ;; BIND reassigning pre-bound variables ($this, $PATH, $shapesGraph, $currentShape)
-    (when (cl-ppcre:scan "(?i)\\bBIND\\b[^)]*\\bAS\\s*[?$](this|PATH|shapesGraph|currentShape)\\b"
-                         query-str)
-      (error "SHACL-SPARQL: BIND cannot reassign pre-bound variables"))
-    ;; Unresolved pre-bound variables other than $this
-    (let ((cleaned (cl-ppcre:regex-replace-all "(?i)\\$this\\b|\\$PATH\\b|\\$shapesGraph\\b|\\$currentShape\\b" query-str "")))
-      (when (cl-ppcre:scan "\\$[A-Za-z]" cleaned)
-        (error "SHACL-SPARQL: unresolved pre-bound variable")))))
+    ;; AS ?var for a pre-bound variable ($this, $PATH, $shapesGraph,
+    ;; $currentShape), in BIND or elsewhere (SHACL 5.3.1, A). Variable
+    ;; names are case-sensitive and matched whole, so $PATHX or ?This is
+    ;; an ordinary variable; string literals, IRIs and comments are
+    ;; stripped first.
+    (when (cl-ppcre:scan "(?<![\\w:])(?i:AS)\\s*[?$](?:this|PATH|shapesGraph|currentShape)\\b"
+                         (strip-sparql-noise query-str))
+      (error "SHACL-SPARQL: AS ?var cannot reassign a pre-bound variable ($this, $PATH, ~
+              $shapesGraph, $currentShape)"))))
 
 (defun collect-shacl-prefixes (g resource)
   "Collect sh:prefixes declarations from resource, following owl:imports."
@@ -1491,20 +1492,23 @@ the constant would."
               until (equal query prev))))))
 
 (defun shacl-solution-binding (mu vars name)
-  "The value of the variable NAME (without ? or $, compared without case)
-in the solution MU of a SELECT query that projects VARS, or NIL when it
-is not projected or not bound. The second value is true when it is bound,
+  "The value of the variable NAME (without ? or $) in the solution MU of
+a SELECT query that projects VARS, or NIL when it is not projected or
+not bound. A variable spelled NAME in the query is preferred; else the
+name is compared without case, so NAME finds the upcased symbol
+SPARQL-TOKENIZE makes for it. The second value is true when it is bound,
 so a bound false (NIL) can be told from no binding."
-  (let ((cell (find-if (lambda (b)
-                         (and (symbolp (car b))
-                              (let ((n (symbol-name (car b))))
-                                (and (> (length n) 1)
-                                     (member (char n 0) '(#\? #\$))
-                                     (string-equal n name :start1 1)))
-                              (or (not (listp vars)) (equal vars '("*"))
-                                  (member (car b) vars))))
-                       mu)))
-    (values (cdr cell) (and cell t))))
+  (flet ((candidate-p (b test)
+           (and (symbolp (car b))
+                (let ((n (symbol-name (car b))))
+                  (and (> (length n) 1)
+                       (member (char n 0) '(#\? #\$))
+                       (funcall test n name :start1 1)))
+                (or (not (listp vars)) (equal vars '("*"))
+                    (member (car b) vars)))))
+    (let ((cell (or (find-if (lambda (b) (candidate-p b #'string=)) mu)
+                    (find-if (lambda (b) (candidate-p b #'string-equal)) mu))))
+      (values (cdr cell) (and cell t)))))
 
 (defun shacl-solution-value (mu vars path focus-node)
   "The :value of the result for the solution MU of a SPARQL-based
@@ -1619,10 +1623,10 @@ results and signals a SHACL-ILL-FORMED-SHAPE-WARNING."
           (when path-text
             (setf fixed-query (shacl-replace-var "\\$PATH\\b" fixed-query path-text))))
         (setf fixed-query (cl-ppcre:regex-replace-all
-                           "\\$shapesGraph" fixed-query
+                           "\\$shapesGraph\\b" fixed-query
                            (format nil "<~A>" shapes-graph-uri)))
         (setf fixed-query (cl-ppcre:regex-replace-all
-                           "\\$currentShape" fixed-query (format nil "<~A>" shape)))
+                           "\\$currentShape\\b" fixed-query (format nil "<~A>" shape)))
         ;; Substituted terms can't be projected or grouped by: use ?SHACLthis
         (let* ((patched (shacl-project-focus-term fixed-query (shacl-sparql-term focus-node)))
                (full-query (concatenate 'string prefix-str patched)))

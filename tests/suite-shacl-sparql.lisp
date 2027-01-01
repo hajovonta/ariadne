@@ -869,3 +869,65 @@ ex:S a sh:NodeShape ; sh:targetNode ex:a ;
   sh:sparql [ sh:select \"SELECT $this ?x WHERE { $this ?p ?x } GROUP BY ?y\" ] .")))
     (is (typep f 'shacl-failure))
     (when f (is (typep (shacl-failure-cause f) 'error)))))
+
+(test shacl-sparql-malformed-query-is-failure
+  "An sh:sparql constraint or an ASK validator whose query has a syntax
+error that earlier versions accepted (an unclosed bracket, a trailing },
+a dangling GROUP BY) signals a SHACL-FAILURE, also on a property shape
+of a node shape. Before, such a query conformed"
+  (dolist (query '("SELECT $this WHERE { FILTER (false"
+                   "SELECT $this WHERE { FILTER (false) } }"
+                   "SELECT $this WHERE { $this ?p ?o FILTER (false) } GROUP BY"))
+    (dolist (property-p '(nil t))
+      (let ((f (shsp-failure-of (format nil "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ;
+  ~:[sh:sparql [ sh:select ~S ]~;sh:property [ sh:path ex:p ; sh:sparql [ sh:select ~S ] ]~] .
+ex:a ex:p 1 ." property-p query))))
+        (is (typep f 'shacl-failure) "~S~:[~; on a property shape~]" query property-p)
+        (when f (is (typep (shacl-failure-cause f) 'error))))))
+  (let ((f (shsp-failure-of "
+ex:C a sh:ConstraintComponent ; sh:parameter [ sh:path ex:param ] ;
+  sh:validator [ sh:ask \"ASK { FILTER (true\" ] .
+ex:S a sh:NodeShape ; sh:targetNode ex:a ; ex:param 1 .
+ex:a ex:p 1 .")))
+    (is (typep f 'shacl-failure))))
+
+(test shacl-sparql-dollar-variables-are-ordinary
+  "In a sh:sparql query $x is the variable ?x, and names that only start
+like a pre-bound variable ($PATHX, $thisOne, $shapesGraphX) are ordinary
+variables, also on a property shape of a node shape. Before, each was a
+SHACL-FAILURE (\"unresolved pre-bound variable\")"
+  (let ((results (shsp-validate "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:property ex:P .
+ex:P sh:path ex:p ;
+  sh:sparql [ sh:select \"\"\"SELECT $this ?value WHERE {
+      $this $PATH $x . BIND ($x AS $PATHX) BIND ($PATHX AS $thisOne)
+      BIND (1 AS $shapesGraphX) BIND (1 AS $currentShapeX)
+      BIND ($thisOne AS ?value) FILTER (?value = <http://example.org/bad>) }\"\"\" ] .
+ex:a ex:p ex:bad , ex:good .")))
+    (is (equal (list (ex "bad")) (mapcar (lambda (r) (getf r :value)) results)))))
+
+(test shacl-sparql-reassigning-prebound-still-rejected
+  "AS $this (or ?this, $PATH, $shapesGraph, $currentShape) in a sh:sparql
+query is still a SHACL-FAILURE, in BIND (also around a nested function
+call) and in a SELECT expression"
+  (dolist (query '("SELECT $this WHERE { BIND (true AS $this) }"
+                   "SELECT $this WHERE { BIND (CONCAT(\\\"a\\\", \\\"b\\\") AS ?this) }"
+                   "SELECT $this WHERE { BIND (1 AS $shapesGraph) }"
+                   "SELECT $this (1 AS $currentShape) WHERE { }"
+                   "SELECT $this WHERE { BIND (<http://example.org/p> AS $PATH) }"))
+    (let ((f (shsp-failure-of (format nil "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:sparql [ sh:select \"~A\" ] .
+ex:a ex:p 1 ." query))))
+      (is (typep f 'shacl-failure) "~A" query)
+      (when f (is (search "pre-bound" (princ-to-string f)) "~A" query)))))
+
+(test shacl-sparql-message-template-variable-case
+  "{?x} and {?X} in a sh:message take the values of the two variables ?x
+and ?X of the query; {?value} still finds ?value, whose symbol is ?VALUE"
+  (is (equal '(("1 2 v" . nil))
+             (shsp-messages "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ;
+  sh:sparql [ sh:message \"{?x} {?X} {?value}\" ;
+    sh:select \"SELECT $this ?x ?X ?value WHERE { BIND (1 AS ?x) BIND (2 AS ?X) BIND (\\\"v\\\" AS ?value) }\" ] .
+ex:a ex:p 1 ."))))

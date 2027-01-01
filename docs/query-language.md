@@ -462,6 +462,7 @@ Key differences from SPARQL:
 - S-expression syntax instead of string-based grammar — composable, macroexpandable
 - Filter expressions use a safe, whitelisted evaluator — no arbitrary code execution
 - SPARQL string parser also available via `(sparql g "SELECT ...")` — W3C query test suite: 328/328 in 13 categories ([conformance.md](conformance.md))
+- Variables of a SPARQL string are bound to upcased symbols, so a binding of `?x` is found under `'?x` as the Lisp reader reads it, and `?x` and `$x` are one variable. SPARQL names are case-sensitive: when one query spells a name in two ways that differ only in case (`?x` and `?X`), they are two variables, the upper-case spelling keeping `?X` and the other getting `|?x|` ([sparql-parser.md](api/sparql-parser.md#variables))
 - No PREFIX declarations needed in DSL (use CL strings or keywords directly)
 - Named graphs supported via GRAPH clause and add-quad/get-quads
 

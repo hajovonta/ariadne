@@ -17,12 +17,49 @@ string parser. See CHANGELOG.md."
   (sparql-via-algebra g query-string))
 
 (defun parse-sparql (str)
-  "Parse a SPARQL query string into an Ariadne DSL expression."
+  "Parse a SPARQL query string into an Ariadne DSL expression. Signals an
+error for a syntax error, including brackets that are not closed, a
+query that ends inside a pattern or an expression, and tokens after the
+end of the query."
   (let ((tokens (sparql-tokenize str))
         (prefixes (make-hash-table :test 'equal)))
+    (sparql-check-brackets tokens)
     (let ((result (sparql-blank-nodes-to-variables (sparql-parse-query tokens prefixes))))
       (validate-sparql result)
       result)))
+
+(defun sparql-check-brackets (tokens)
+  "Signal a syntax error unless the ( ) [ ] and { } tokens of TOKENS, as
+SPARQL-TOKENIZE returns them, are balanced and properly nested."
+  (let ((open nil))
+    (dolist (tok tokens)
+      (when (stringp tok)
+        (cond ((member tok '("(" "[" "{") :test #'string=) (push tok open))
+              ((member tok '(")" "]" "}") :test #'string=)
+               (let ((opener (cond ((string= tok ")") "(") ((string= tok "]") "[") (t "{"))))
+                 (cond ((null open)
+                        (error "SPARQL: ~A without a matching ~A" tok opener))
+                       ((string/= (car open) opener)
+                        (error "SPARQL: ~A where the ~A before it is not closed" tok (car open)))
+                       (t (pop open))))))))
+    (when open
+      (error "SPARQL: the query ends before ~A is closed" (car open)))))
+
+(defun sparql-token-text (toks)
+  "The first token of TOKS for an error message, or the end of the query."
+  (if toks (format nil "~S" (car toks)) "the end of the query"))
+
+(defun sparql-token-is (tok word)
+  "Is the token TOK the punctuation or keyword WORD (compared without case)?"
+  (and (stringp tok) (string-equal tok word)))
+
+(defun sparql-expect (toks word what)
+  "The tokens after the first token of TOKS, which must be WORD (see
+SPARQL-TOKEN-IS); else a syntax error saying that WORD was expected in
+WHAT."
+  (if (and toks (sparql-token-is (car toks) word))
+      (cdr toks)
+      (error "SPARQL: expected ~A ~A, got ~A" word what (sparql-token-text toks))))
 
 (defun sparql-check-blank-node-scopes (elements)
   "Signal a syntax error if a blank node label is used in two different
@@ -450,8 +487,17 @@ as in data; SPARQL compares and computes with it as an infinity
           (t (intern-literal v (if (integerp v) +xsd-integer+ +xsd-decimal+) nil text)))))
 
 (defun sparql-tokenize (str)
-  "Tokenize a SPARQL query string per SPARQL 1.1 grammar."
+  "Tokenize a SPARQL query string per SPARQL 1.1 grammar.
+A variable ?name or $name (the same variable, grammar [108]-[109])
+becomes the symbol ?NAME, upcased and interned in *PACKAGE*, as in
+earlier versions, so a result binding is found under the symbol the Lisp
+reader makes of '?name. SPARQL variable names are case-sensitive (19.8),
+so when STR spells one name in two ways that differ only in case (?x and
+?X), the spellings are different variables: the spelling in upper case,
+if STR has it, keeps the upcased symbol, and every other spelling becomes
+a symbol whose name is written as in STR (|?x|)."
   (let ((tokens nil)
+        (var-spellings (make-hash-table :test 'equal))
         (pos 0)
         (paren-depth 0)
         (len (length str)))
@@ -564,9 +610,12 @@ as in data; SPARQL compares and computes with it as an infinity
                      (incf pos)
                      (loop while (and (< pos len) (varname-char-p (char str pos)))
                            do (incf pos))
-                     ;; ?x and $x are the same variable (grammar [108]-[109])
-                     (push (intern (concatenate 'string "?" (string-upcase (subseq str (1+ start) pos))))
-                           tokens))
+                     ;; ?x and $x are the same variable (grammar [108]-[109]).
+                     ;; The symbol is made once all spellings are known.
+                     (let ((name (subseq str (1+ start) pos)))
+                       (pushnew name (gethash (string-upcase name) var-spellings)
+                                :test #'string=)
+                       (push (cons :sparql-variable name) tokens)))
                    (progn (push (string ch) tokens) (incf pos))))
               ;; URI <...> or comparison operator <, <=
               ((char= ch #\<)
@@ -687,7 +736,18 @@ as in data; SPARQL compares and computes with it as an infinity
               (t
                (error "Unexpected character '~A' (code ~A) at position ~A"
                       ch (char-code ch) pos)))))))
-    (nreverse tokens)))
+    (flet ((variable-symbol (name)
+             (let ((up (string-upcase name)))
+               (intern (concatenate 'string "?"
+                                    (if (or (string= name up)
+                                            (null (cdr (gethash up var-spellings))))
+                                        up
+                                        name))))))
+      (mapcar (lambda (tok)
+                (if (and (consp tok) (eq (car tok) :sparql-variable))
+                    (variable-symbol (cdr tok))
+                    tok))
+              (nreverse tokens)))))
 
 ;;; ==========================================================================
 ;;; Parser
@@ -802,6 +862,10 @@ against the base declared before them. Returns the remaining tokens."
                      (if as-pos
                          (let ((expr-part (subseq expr-toks 0 as-pos))
                                (alias (nth (1+ as-pos) expr-toks)))
+                           ;; (Expression AS Var), grammar [9]
+                           (unless (and (variable-p alias) (= (length expr-toks) (+ as-pos 2)))
+                             (error "SPARQL: expected (expression AS ?var) in SELECT, got AS ~A"
+                                    (sparql-token-text (nthcdr (1+ as-pos) expr-toks))))
                            (push alias vars)
                            (push (cons alias expr-part) projections))
                          ;; No AS — old style (COUNT ?var)
@@ -810,6 +874,8 @@ against the base declared before them. Returns the remaining tokens."
                            (push (list fn var) vars)))))
                  (push (pop toks) vars)))
     (setf vars (nreverse vars))
+    (unless vars
+      (error "SPARQL: SELECT needs * or at least one variable or (expression AS ?var)"))
     ;; Expect WHERE
     (when (and toks (string-equal (car toks) "WHERE"))
       (pop toks))
@@ -820,128 +886,12 @@ against the base declared before them. Returns the remaining tokens."
     ;; Parse patterns and filters
     (multiple-value-bind (patterns filters toks-rest optionals unions binds)
         (sparql-parse-body toks prefixes)
-      (setf toks toks-rest)
-      ;; Expect }
-      (when (and toks (string= (car toks) "}"))
-        (pop toks))
+      (declare (ignore optionals unions binds))
+      (setf toks (sparql-expect toks-rest "}" "to close the WHERE clause"))
       ;; Parse trailing clauses
-      (let ((clauses nil))
-        (loop while toks do
-          (cond
-            ((string-equal (car toks) "LIMIT")
-             (pop toks)
-             (push (list 'limit (pop toks)) clauses))
-            ((string-equal (car toks) "OFFSET")
-             (pop toks)
-             (push (list 'offset (pop toks)) clauses))
-            ((string-equal (car toks) "ORDER")
-             (pop toks)
-             (when (and toks (string-equal (car toks) "BY"))
-               (pop toks))
-             ;; OrderCondition+ (19.8 [23]-[24]): a variable, ASC(e) / DESC(e),
-             ;; a bracketted expression or a function call; up to LIMIT /
-             ;; OFFSET / VALUES or the end. Always a list of conditions.
-             (let ((conditions nil))
-               (loop while (and toks
-                                (not (and (stringp (car toks))
-                                          (member (car toks) '("LIMIT" "OFFSET" "VALUES" "}")
-                                                  :test #'string-equal))))
-                     do (if (variable-p (car toks))
-                            (push (pop toks) conditions)
-                            (multiple-value-bind (expr rest) (parse-unary-expr toks prefixes)
-                              (when (eq rest toks)
-                                (error "SPARQL: invalid ORDER BY condition ~S" (car toks)))
-                              (push expr conditions)
-                              (setf toks rest))))
-               (unless conditions (error "SPARQL: ORDER BY without a condition"))
-               (push (list 'order-by (nreverse conditions)) clauses)))
-            ((string-equal (car toks) "GROUP")
-             (pop toks)
-             (when (and toks (stringp (car toks)) (string-equal (car toks) "BY"))
-               (pop toks))
-             ;; Parse one or more GROUP BY items: ?var or (expr AS ?var)
-             (let ((group-vars nil))
-               (loop while (and toks
-                                (not (and (stringp (car toks))
-                                          (member (car toks) '("HAVING" "ORDER" "LIMIT" "OFFSET" "VALUES")
-                                                  :test #'string-equal)))
-                                (not (and (stringp (car toks)) (string= (car toks) "}"))))
-                     do
-                 (if (and (stringp (car toks)) (string= (car toks) "("))
-                     ;; (expr AS ?var)
-                     (let ((depth 1) (expr-toks nil))
-                       (pop toks)
-                       (loop while (and toks (> depth 0)) do
-                         (cond ((and (stringp (car toks)) (string= (car toks) "(")) (incf depth))
-                               ((and (stringp (car toks)) (string= (car toks) ")")) (decf depth)))
-                         (when (> depth 0) (push (pop toks) expr-toks))
-                         (when (= depth 0) (pop toks)))
-                       (setf expr-toks (nreverse expr-toks))
-                       (let ((as-pos (position "AS" expr-toks :test #'string-equal
-                                               :key (lambda (x) (if (stringp x) x "")))))
-                         (if as-pos
-                             (let ((alias (nth (1+ as-pos) expr-toks))
-                                   (e-toks (subseq expr-toks 0 as-pos)))
-                               (push alias group-vars)
-                               (push (list 'group-by-expr alias
-                                           (parse-projection-expr e-toks prefixes)) clauses))
-                             ;; Expression without AS — not a simple variable GROUP BY
-                             (push (list 'group-by-expr-only
-                                         (parse-projection-expr expr-toks prefixes)) clauses))))
-                     ;; Simple variable
-                     (push (pop toks) group-vars)))
-               (if (= 1 (length group-vars))
-                   (push (list 'group-by (first group-vars)) clauses)
-                   (push (list 'group-by-multi (nreverse group-vars)) clauses))))
-            ((string-equal (car toks) "HAVING")
-             (pop toks)
-             ;; Parse HAVING expressions — each parenthesized condition
-             (let ((exprs nil))
-               (loop while (and toks (stringp (car toks)) (string= (car toks) "(")) do
-                 (multiple-value-bind (expr rest) (parse-or-expr toks prefixes)
-                   (setf toks rest)
-                   (when expr (push expr exprs))))
-               (push (list 'having (nreverse exprs)) clauses)))
-            ((string-equal (car toks) "VALUES")
-             (pop toks)
-             ;; VALUES ?var { val1 val2 ... } or VALUES (?v1 ?v2) { (v1 v2) ... }
-             (let ((val-vars nil) (val-data nil))
-               (if (and toks (stringp (car toks)) (string= (car toks) "("))
-                   ;; Multi-variable: VALUES (?v1 ?v2) { ... }
-                   (progn
-                     (pop toks)
-                     (loop until (or (null toks) (and (stringp (car toks)) (string= (car toks) ")"))) do
-                       (push (pop toks) val-vars))
-                     (when toks (pop toks))
-                     (setf val-vars (nreverse val-vars)))
-                   ;; Single variable
-                   (push (pop toks) val-vars))
-               ;; Parse { val1 val2 ... } or { (v1 v2) (v3 v4) ... }
-               (when (and toks (stringp (car toks)) (string= (car toks) "{"))
-                 (pop toks)
-                 (loop until (or (null toks) (and (stringp (car toks)) (string= (car toks) "}"))) do
-                   (if (and (stringp (car toks)) (string= (car toks) "("))
-                       (progn
-                         (pop toks)
-                         (let ((row nil))
-                           (loop until (or (null toks) (and (stringp (car toks)) (string= (car toks) ")"))) do
-                             (let ((tok (pop toks)))
-                               (push (if (and (stringp tok) (string-equal tok "UNDEF"))
-                                         nil
-                                         (sparql-resolve-term tok prefixes))
-                                     row)))
-                           (when toks (pop toks))
-                           (push (nreverse row) val-data)))
-                       (let ((tok (pop toks)))
-                         (push (list (if (and (stringp tok) (string-equal tok "UNDEF"))
-                                        nil
-                                        (sparql-resolve-term tok prefixes)))
-                               val-data))))
-                 (when toks (pop toks)))
-               (push (list 'values val-vars (nreverse val-data)) clauses)))
-            ((string-equal (car toks) "BINDINGS")
-             (error "BINDINGS is not valid SPARQL 1.1 syntax; use VALUES"))
-            (t (return))))
+      (multiple-value-bind (clauses rest) (sparql-parse-solution-modifiers toks prefixes)
+        (when rest
+          (error "SPARQL: unexpected ~A after the end of the query" (sparql-token-text rest)))
         ;; Build DSL expression
         ;; All group graph pattern elements are in `patterns` in parse order
         ;; (triples, OPTIONAL, MINUS, UNION, GRAPH, BIND, VALUES, subquery, NOT-EXISTS, EXISTS)
@@ -960,23 +910,208 @@ against the base declared before them. Returns the remaining tokens."
           expr)))))
 
 (defun parse-projection-expr (toks prefixes)
-  "Parse expression tokens from SELECT (expr AS ?var) into evaluable form."
+  "Parse expression tokens from SELECT (expr AS ?var) into evaluable form.
+TOKS must be exactly one expression."
   (multiple-value-bind (expr rest) (parse-or-expr toks prefixes)
-    (declare (ignore rest))
+    (when rest
+      (error "SPARQL: unexpected ~A in (expression AS ?var)" (sparql-token-text rest)))
     expr))
 
-(defun sparql-parse-ask (toks prefixes)
-  "Parse ASK query."
-  (when (and toks (stringp (car toks)) (string-equal (car toks) "WHERE"))
-    (pop toks))
-  (when (and toks (string= (car toks) "{"))
-    (pop toks))
+(defun sparql-call-start-p (toks)
+  "Does TOKS start with a BuiltInCall or FunctionCall, name( ... ? The
+keywords that start a solution modifier or VALUES are not names."
+  (and (stringp (car toks)) (not (sparql-string-token-p (car toks)))
+       (not (member (car toks) '("GROUP" "HAVING" "ORDER" "LIMIT" "OFFSET" "VALUES")
+                    :test #'string-equal))
+       (sparql-token-is (cadr toks) "(")))
+
+(defun sparql-parse-values-block (toks prefixes)
+  "Parse the DataBlock of VALUES (grammar [61]-[65]) at the start of TOKS:
+?var { value* } or ( ?var* ) { ( value* )* }, a value being an IRI, a
+literal or UNDEF. Returns (values variables rows remaining-tokens), with
+NIL for UNDEF in a row."
+  (let ((vars nil) (rows nil) (single t))
+    (flet ((value ()
+             (let ((tok (car toks)))
+               (cond ((null toks)
+                      (error "SPARQL: the query ends inside a VALUES block"))
+                     ((sparql-token-is tok "UNDEF") (pop toks) nil)
+                     ((or (variable-p tok) (blank-node-p tok)
+                          (and (stringp tok)
+                               (member tok '("(" ")" "{" "}" "[" "]" "," ";" ".") :test #'string=)))
+                      (error "SPARQL: ~A can't be a VALUES value" (sparql-token-text toks)))
+                     (t (sparql-resolve-term (pop toks) prefixes))))))
+      (cond ((variable-p (car toks)) (push (pop toks) vars))
+            ((sparql-token-is (car toks) "(")
+             (pop toks)
+             (setf single nil)
+             (loop while (variable-p (car toks)) do (push (pop toks) vars))
+             (setf toks (sparql-expect toks ")" "after the VALUES variables")))
+            (t (error "SPARQL: VALUES needs a variable or a list of variables, got ~A"
+                      (sparql-token-text toks))))
+      (setf vars (nreverse vars))
+      (setf toks (sparql-expect toks "{" "after the VALUES variables"))
+      (loop until (sparql-token-is (car toks) "}") do
+        (if single
+            (push (list (value)) rows)
+            (let ((row nil))
+              (setf toks (sparql-expect toks "(" "for a row of VALUES"))
+              (loop until (sparql-token-is (car toks) ")") do (push (value) row))
+              (pop toks)
+              (unless (= (length row) (length vars))
+                (error "VALUES row length ~A does not match ~A variables" (length row) (length vars)))
+              (push (nreverse row) rows))))
+      (values vars (nreverse rows) (cdr toks)))))
+
+(defun sparql-parse-solution-modifiers (toks prefixes)
+  "Parse the SolutionModifier and the ValuesClause after the WHERE clause
+of a query (grammar [7], [18]-[28]) at the start of TOKS: GROUP BY,
+HAVING, ORDER BY, LIMIT and OFFSET (in either order) and VALUES, each at
+most once and in this order. Parsing stops at the first token that
+starts none of them. Returns (values clauses remaining-tokens), CLAUSES
+in the reverse of their order in TOKS."
+  (let ((clauses nil) (rank 0) (seen nil))
+    (labels ((clause (name r)
+               ;; NAME, of rank R in the order of the grammar, comes next
+               (when (or (< r rank) (member name seen :test #'string=))
+                 (error "SPARQL: ~A out of place (the order is GROUP BY, HAVING, ORDER BY, ~
+                         LIMIT and OFFSET, VALUES, each at most once)" name))
+               (push name seen)
+               (setf rank r))
+             (count-value (name)
+               ;; LIMIT / OFFSET INTEGER (unsigned, grammar [146])
+               (let ((tok (car toks)))
+                 (pop toks)
+                 (cond ((and (integerp tok) (>= tok 0)) tok)
+                       ((and (rdf-literal-p tok) (integerp (rdf-literal-value tok))
+                             (rdf-literal-lexical tok)
+                             (digit-char-p (char (rdf-literal-lexical tok) 0)))
+                        (rdf-literal-value tok))
+                       (t (error "SPARQL: ~A needs an integer, got ~A" name
+                                 (if tok (format nil "~S" tok) "the end of the query"))))))
+             (expression-condition ()
+               ;; BrackettedExpression, BuiltInCall or FunctionCall
+               (multiple-value-bind (expr rest) (parse-primary-expr toks prefixes)
+                 (setf toks rest)
+                 expr)))
+      (loop while toks do
+        (let ((tok (car toks)))
+          (cond
+            ((sparql-token-is tok "LIMIT")
+             (clause "LIMIT" 4)
+             (pop toks)
+             (push (list 'limit (count-value "LIMIT")) clauses))
+            ((sparql-token-is tok "OFFSET")
+             (clause "OFFSET" 4)
+             (pop toks)
+             (push (list 'offset (count-value "OFFSET")) clauses))
+            ((sparql-token-is tok "ORDER")
+             (clause "ORDER BY" 3)
+             (setf toks (sparql-expect (cdr toks) "BY" "after ORDER"))
+             ;; OrderCondition+ (grammar [23]-[24]): a variable, ASC(e) /
+             ;; DESC(e), a bracketted expression or a function call.
+             ;; Always a list of conditions.
+             (let ((conditions nil))
+               (loop (cond ((variable-p (car toks)) (push (pop toks) conditions))
+                           ((or (sparql-token-is (car toks) "(") (sparql-call-start-p toks))
+                            (push (expression-condition) conditions))
+                           (t (return))))
+               (unless conditions
+                 (error "SPARQL: ORDER BY without a condition, got ~A" (sparql-token-text toks)))
+               (push (list 'order-by (nreverse conditions)) clauses)))
+            ((sparql-token-is tok "GROUP")
+             (clause "GROUP BY" 1)
+             (setf toks (sparql-expect (cdr toks) "BY" "after GROUP"))
+             ;; GroupCondition+ (grammar [19]-[20]): ?var, (expr AS ?var),
+             ;; (expr), a built-in call or a function call
+             (let ((group-vars nil) (n 0))
+               (loop
+                 (cond
+                   ((variable-p (car toks)) (push (pop toks) group-vars))
+                   ((sparql-token-is (car toks) "(")
+                    ;; (expr AS ?var) or (expr)
+                    (let ((depth 1) (expr-toks nil))
+                      (pop toks)
+                      (loop while (and toks (> depth 0)) do
+                        (cond ((sparql-token-is (car toks) "(") (incf depth))
+                              ((sparql-token-is (car toks) ")") (decf depth)))
+                        (when (> depth 0) (push (pop toks) expr-toks))
+                        (when (= depth 0) (pop toks)))
+                      (setf expr-toks (nreverse expr-toks))
+                      (let ((as-pos (position "AS" expr-toks :test #'string-equal
+                                              :key (lambda (x) (if (stringp x) x "")))))
+                        (if as-pos
+                            (let ((alias (nth (1+ as-pos) expr-toks))
+                                  (e-toks (subseq expr-toks 0 as-pos)))
+                              (unless (and (variable-p alias) (= (length expr-toks) (+ as-pos 2)))
+                                (error "SPARQL: expected (expression AS ?var) in GROUP BY, got AS ~A"
+                                       (sparql-token-text (nthcdr (1+ as-pos) expr-toks))))
+                              (push alias group-vars)
+                              (push (list 'group-by-expr alias
+                                          (parse-projection-expr e-toks prefixes)) clauses))
+                            ;; Expression without AS: not a simple variable GROUP BY
+                            (push (list 'group-by-expr-only
+                                        (parse-projection-expr expr-toks prefixes)) clauses)))))
+                   ((sparql-call-start-p toks)
+                    (push (list 'group-by-expr-only (expression-condition)) clauses))
+                   (t (return)))
+                 (incf n))
+               (when (zerop n)
+                 (error "SPARQL: GROUP BY without a condition, got ~A" (sparql-token-text toks)))
+               (if (= 1 (length group-vars))
+                   (push (list 'group-by (first group-vars)) clauses)
+                   (push (list 'group-by-multi (nreverse group-vars)) clauses))))
+            ((sparql-token-is tok "HAVING")
+             (clause "HAVING" 2)
+             (pop toks)
+             ;; HavingCondition+ (grammar [21]-[22]): each a bracketted
+             ;; expression, a built-in call or a function call
+             (let ((exprs nil))
+               (loop while (or (sparql-token-is (car toks) "(") (sparql-call-start-p toks))
+                     do (let ((expr (expression-condition)))
+                          (when expr (push expr exprs))))
+               (unless exprs
+                 (error "SPARQL: HAVING without a condition, got ~A" (sparql-token-text toks)))
+               (push (list 'having (nreverse exprs)) clauses)))
+            ((sparql-token-is tok "VALUES")
+             (clause "VALUES" 5)
+             (multiple-value-bind (vars rows rest) (sparql-parse-values-block (cdr toks) prefixes)
+               (setf toks rest)
+               (push (list 'values vars rows) clauses)))
+            ((sparql-token-is tok "BINDINGS")
+             (error "BINDINGS is not valid SPARQL 1.1 syntax; use VALUES"))
+            (t (return))))))
+    (values clauses toks)))
+
+(defun sparql-parse-group-end (toks prefixes what)
+  "After the { of the WHERE clause of an ASK, CONSTRUCT or DESCRIBE query
+WHAT: parse the group, its closing } and the solution modifiers, and
+signal a syntax error for any token after them. Returns (values patterns
+filters binds clauses), CLAUSES as SPARQL-PARSE-SOLUTION-MODIFIERS gives
+them."
   (multiple-value-bind (patterns filters toks-rest optionals unions binds)
       (sparql-parse-body toks prefixes)
-    (declare (ignore toks-rest optionals unions))
+    (declare (ignore optionals unions))
+    (multiple-value-bind (clauses rest)
+        (sparql-parse-solution-modifiers
+         (sparql-expect toks-rest "}" (format nil "to close the WHERE clause of ~A" what))
+         prefixes)
+      (when rest
+        (error "SPARQL: unexpected ~A after the end of the query" (sparql-token-text rest)))
+      (values patterns filters binds clauses))))
+
+(defun sparql-parse-ask (toks prefixes)
+  "Parse ASK query. Solution modifiers and VALUES after the WHERE clause
+(grammar [12]) are clauses of the expression, as for SELECT."
+  (when (and toks (stringp (car toks)) (string-equal (car toks) "WHERE"))
+    (pop toks))
+  (setf toks (sparql-expect toks "{" "after ASK"))
+  (multiple-value-bind (patterns filters binds clauses)
+      (sparql-parse-group-end toks prefixes "ASK")
     (let ((expr (list 'ask (cons 'where patterns))))
       (when filters (nconc expr (list (cons 'filter filters))))
       (dolist (b binds) (nconc expr (list (cons 'bind b))))
+      (dolist (c clauses) (nconc expr (list c)))
       expr)))
 
 ;;; ==========================================================================
@@ -984,15 +1119,13 @@ against the base declared before them. Returns the remaining tokens."
 ;;; ==========================================================================
 
 (defun parse-sparql-filter-expr (toks prefixes)
-  "Parse a FILTER expression. Returns (values expr remaining-toks)."
-  ;; Consume opening paren if present
-  (when (and toks (string= (car toks) "("))
-    (pop toks))
-  (multiple-value-bind (expr rest) (parse-or-expr toks prefixes)
-    ;; Consume closing paren if present
-    (when (and rest (stringp (car rest)) (string= (car rest) ")"))
-      (pop rest))
-    (values expr rest)))
+  "Parse the Constraint of a FILTER (grammar [69]): a bracketted
+expression, a built-in call or a function call. Returns (values expr
+remaining-toks)."
+  (if (sparql-token-is (car toks) "(")
+      (multiple-value-bind (expr rest) (parse-or-expr (cdr toks) prefixes)
+        (values expr (sparql-expect rest ")" "to close the FILTER expression")))
+      (parse-primary-expr toks prefixes)))
 
 (defun parse-or-expr (toks prefixes)
   "Parse OR expression: expr || expr"
@@ -1081,19 +1214,29 @@ tokenizer reads -1 as one token."
     (values left rest)))
 
 (defun parse-in-list (toks prefixes)
-  "Parse (val1, val2, ...). Returns (list-of-values . remaining-toks)."
-  (when (and toks (stringp (car toks)) (string= (car toks) "("))
-    (pop toks))
+  "Parse (val1, val2, ...), grammar [111] ExpressionList. Returns
+(list-of-values . remaining-toks)."
+  (setf toks (sparql-expect toks "(" "after IN"))
   (let ((vals nil))
-    (loop until (or (null toks) (and (stringp (car toks)) (string= (car toks) ")"))) do
-      (multiple-value-bind (v rest) (parse-or-expr toks prefixes)
-        (push v vals)
-        (setf toks rest))
-      (when (and toks (stringp (car toks)) (string= (car toks) ","))
-        (pop toks)))
-    (when (and toks (stringp (car toks)) (string= (car toks) ")"))
-      (pop toks))
+    (unless (sparql-token-is (car toks) ")")
+      (loop
+        (multiple-value-bind (v rest) (parse-or-expr toks prefixes)
+          (push v vals)
+          (setf toks rest))
+        (if (sparql-token-is (car toks) ",")
+            (pop toks)
+            (return))))
+    (setf toks (sparql-expect toks ")" "to close the IN list"))
     (cons (nreverse vals) toks)))
+
+(defun sparql-parse-exists-group (toks prefixes what)
+  "Parse the { group } of EXISTS / NOT EXISTS at the start of TOKS, WHAT
+naming it in error messages. Returns (values elements remaining-toks),
+the FILTERs of the group as (filter expr) elements after its patterns."
+  (setf toks (sparql-expect toks "{" (format nil "after ~A" what)))
+  (multiple-value-bind (pats filts rest) (sparql-parse-body toks prefixes)
+    (values (if filts (append pats (mapcar (lambda (f) (list 'filter f)) filts)) pats)
+            (sparql-expect rest "}" (format nil "to close the group of ~A" what)))))
 
 (defun parse-unary-expr (toks prefixes)
   "Parse unary: !expr, NOT EXISTS { }, EXISTS { }, or primary"
@@ -1101,44 +1244,19 @@ tokenizer reads -1 as one token."
     ;; NOT EXISTS { ... }
     ((and toks (stringp (car toks)) (string-equal (car toks) "NOT")
           (cdr toks) (stringp (cadr toks)) (string-equal (cadr toks) "EXISTS"))
-     (pop toks) (pop toks)
-     (when (and toks (stringp (car toks)) (string= (car toks) "{"))
-       (pop toks))
-     (multiple-value-bind (pats filts rest)
-         (sparql-parse-body toks prefixes)
-       (setf toks rest)
-       (when (and toks (stringp (car toks)) (string= (car toks) "}"))
-         (pop toks))
-       (let ((elts (if filts (append pats (mapcar (lambda (f) (list 'filter f)) filts)) pats)))
-         (values (cons 'not-exists elts) toks))))
+     (multiple-value-bind (elts rest) (sparql-parse-exists-group (cddr toks) prefixes "NOT EXISTS")
+       (values (cons 'not-exists elts) rest)))
     ;; EXISTS { ... }
     ((and toks (stringp (car toks)) (string-equal (car toks) "EXISTS"))
-     (pop toks)
-     (when (and toks (stringp (car toks)) (string= (car toks) "{"))
-       (pop toks))
-     (multiple-value-bind (pats filts rest)
-         (sparql-parse-body toks prefixes)
-       (setf toks rest)
-       (when (and toks (stringp (car toks)) (string= (car toks) "}"))
-         (pop toks))
-       (let ((elts (if filts (append pats (mapcar (lambda (f) (list 'filter f)) filts)) pats)))
-         (values (cons 'exists elts) toks))))
+     (multiple-value-bind (elts rest) (sparql-parse-exists-group (cdr toks) prefixes "EXISTS")
+       (values (cons 'exists elts) rest)))
     ;; ! (NOT) — also handles ! EXISTS { ... }
     ((and toks (symbolp (car toks)) (string= (symbol-name (car toks)) "!"))
      (pop toks)
      (if (and toks (stringp (car toks)) (string-equal (car toks) "EXISTS"))
          ;; ! EXISTS { ... } → NOT EXISTS
-         (progn
-           (pop toks)
-           (when (and toks (stringp (car toks)) (string= (car toks) "{"))
-             (pop toks))
-           (multiple-value-bind (pats filts rest)
-               (sparql-parse-body toks prefixes)
-             (setf toks rest)
-             (when (and toks (stringp (car toks)) (string= (car toks) "}"))
-               (pop toks))
-             (let ((elts (if filts (append pats (mapcar (lambda (f) (list 'filter f)) filts)) pats)))
-               (values (cons 'not-exists elts) toks))))
+         (multiple-value-bind (elts rest) (sparql-parse-exists-group (cdr toks) prefixes "! EXISTS")
+           (values (cons 'not-exists elts) rest))
          (multiple-value-bind (expr rest) (parse-primary-expr toks prefixes)
            (values (list 'not expr) rest))))
     ;; Unary - and + (grammar [119])
@@ -1154,7 +1272,11 @@ tokenizer reads -1 as one token."
 (defun parse-primary-expr (toks prefixes)
   "Parse primary: (expr), function(args), variable, literal, URI, true, false"
   (cond
-    ((null toks) (values nil nil))
+    ((null toks) (error "SPARQL: the query ends where an expression is expected"))
+    ;; Punctuation can't start an expression
+    ((and (stringp (car toks))
+          (member (car toks) '(")" "{" "}" "[" "]" "," ";" ".") :test #'string=))
+     (error "SPARQL: expected an expression, got ~S" (car toks)))
     ;; Blank nodes are not allowed in expressions (grammar [119]-[121])
     ((or (blank-node-p (car toks)) (equal (car toks) "[]"))
      (error "SPARQL: blank node ~A in an expression" (car toks)))
@@ -1162,9 +1284,7 @@ tokenizer reads -1 as one token."
     ((and (stringp (car toks)) (string= (car toks) "("))
      (pop toks)
      (multiple-value-bind (expr rest) (parse-or-expr toks prefixes)
-       (when (and rest (stringp (car rest)) (string= (car rest) ")"))
-         (pop rest))
-       (values expr rest)))
+       (values expr (sparql-expect rest ")" "to close the bracketted expression"))))
     ;; Asterisk (for COUNT(*))
     ((and (stringp (car toks)) (string= (car toks) "*"))
      (pop toks) (values '* toks))
@@ -1200,28 +1320,26 @@ tokenizer reads -1 as one token."
            (pop toks)
            (setf distinct-agg t))
          (let ((args nil))
-           (loop until (or (null toks)
-                           (and (stringp (car toks)) (string= (car toks) ")"))
-                           (and (stringp (car toks)) (string= (car toks) ";"))) do
-             (multiple-value-bind (arg rest) (parse-or-expr toks prefixes)
-               (push arg args)
-               (setf toks rest))
-             (when (and toks (stringp (car toks)) (string= (car toks) ","))
-               (pop toks)))
-           ;; Handle SEPARATOR in GROUP_CONCAT
+           ;; ArgList (grammar [71]): expressions separated by commas
+           (unless (or (sparql-token-is (car toks) ")") (sparql-token-is (car toks) ";"))
+             (loop
+               (multiple-value-bind (arg rest) (parse-or-expr toks prefixes)
+                 (push arg args)
+                 (setf toks rest))
+               (if (sparql-token-is (car toks) ",")
+                   (pop toks)
+                   (return))))
+           ;; Handle SEPARATOR in GROUP_CONCAT: ; SEPARATOR = String
            (let ((separator nil))
-             (when (and toks (stringp (car toks)) (string= (car toks) ";"))
+             (when (sparql-token-is (car toks) ";")
+               (setf toks (sparql-expect (cdr toks) "SEPARATOR" (format nil "after ; in ~A" fname)))
+               (unless (and toks (symbolp (car toks)) (string= (symbol-name (car toks)) "="))
+                 (error "SPARQL: expected = after SEPARATOR, got ~A" (sparql-token-text toks)))
                (pop toks)
-               (when (and toks (stringp (car toks)) (string-equal (car toks) "SEPARATOR"))
-                 (pop toks)
-                 (when toks
-                   (let ((eq-tok (car toks)))
-                     (when (or (and (stringp eq-tok) (string= eq-tok "="))
-                               (and (symbolp eq-tok) (string= (symbol-name eq-tok) "=")))
-                       (pop toks)
-                       (setf separator (sparql-resolve-term (pop toks) prefixes)))))))
-             (when (and toks (stringp (car toks)) (string= (car toks) ")"))
-               (pop toks))
+               (unless (sparql-string-token-p (car toks))
+                 (error "SPARQL: SEPARATOR needs a string, got ~A" (sparql-token-text toks)))
+               (setf separator (sparql-resolve-term (pop toks) prefixes)))
+             (setf toks (sparql-expect toks ")" (format nil "to close the arguments of ~A" fname)))
              (let ((result (cons (intern fname) (nreverse args))))
                ;; IRI(str) / URI(str) resolve against the query's BASE
                (when (and (member fname '("IRI" "URI") :test #'string=)
@@ -1273,103 +1391,56 @@ tokenizer reads -1 as one token."
                           (member (car toks) '("EXISTS" "NOT") :test #'string-equal)
                           (and (cdr toks) (stringp (cadr toks)) (string= (cadr toks) "("))))
            (error "SPARQL: FILTER needs a bracketted expression or a function call, got ~S" (car toks)))
-         ;; FILTER NOT EXISTS { ... }
-         (if (and toks (stringp (car toks)) (string-equal (car toks) "NOT")
-                  (cdr toks) (stringp (cadr toks)) (string-equal (cadr toks) "EXISTS"))
-             (progn
-               (pop toks) (pop toks)
-               (when (and toks (stringp (car toks)) (string= (car toks) "{"))
-                 (pop toks))
-               (multiple-value-bind (ne-pats ne-filts ne-rest)
-                   (sparql-parse-body toks prefixes)
-                 (setf toks ne-rest)
-                 (when (and toks (stringp (car toks)) (string= (car toks) "}"))
-                   (pop toks))
-                 (let ((elts (if ne-filts (append ne-pats (mapcar (lambda (f) (list 'filter f)) ne-filts)) ne-pats)))
-                   (push (cons 'not-exists elts) patterns))))
-             ;; FILTER EXISTS { ... }
-             (if (and toks (stringp (car toks)) (string-equal (car toks) "EXISTS"))
-                 (progn
-                   (pop toks)
-                   (when (and toks (stringp (car toks)) (string= (car toks) "{"))
-                     (pop toks))
-                   (multiple-value-bind (e-pats e-filts e-rest)
-                       (sparql-parse-body toks prefixes)
-                     (setf toks e-rest)
-                     (when (and toks (stringp (car toks)) (string= (car toks) "}"))
-                       (pop toks))
-                     (let ((elts (if e-filts (append e-pats (mapcar (lambda (f) (list 'filter f)) e-filts)) e-pats)))
-                       (push (cons 'exists elts) patterns))))
-                 ;; Regular FILTER expression
-                 (multiple-value-bind (expr rest) (parse-sparql-filter-expr toks prefixes)
-                   (setf toks rest)
-                   (when expr (push expr filters)))))
+         (cond
+           ;; FILTER NOT EXISTS { ... }
+           ((and (string-equal (car toks) "NOT")
+                 (cdr toks) (stringp (cadr toks)) (string-equal (cadr toks) "EXISTS"))
+            (multiple-value-bind (elts rest)
+                (sparql-parse-exists-group (cddr toks) prefixes "FILTER NOT EXISTS")
+              (setf toks rest)
+              (push (cons 'not-exists elts) patterns)))
+           ;; FILTER EXISTS { ... }
+           ((string-equal (car toks) "EXISTS")
+            (multiple-value-bind (elts rest)
+                (sparql-parse-exists-group (cdr toks) prefixes "FILTER EXISTS")
+              (setf toks rest)
+              (push (cons 'exists elts) patterns)))
+           ;; Regular FILTER expression
+           (t
+            (multiple-value-bind (expr rest) (parse-sparql-filter-expr toks prefixes)
+              (setf toks rest)
+              (when expr (push expr filters)))))
          (when (and toks (stringp (car toks)) (string= (car toks) "."))
            (pop toks)))
-        ;; BIND (expr AS ?var)
+        ;; BIND (expr AS ?var), grammar [60]
         ((string-equal (car toks) "BIND")
-         (pop toks)
-         (when (and toks (stringp (car toks)) (string= (car toks) "("))
-           (pop toks))
-         ;; Parse expression using full expression parser
+         (setf toks (sparql-expect (cdr toks) "(" "after BIND"))
          (multiple-value-bind (expr rest) (parse-or-expr toks prefixes)
-           (setf toks rest)
-           (when (and toks (stringp (car toks)) (string-equal (car toks) "AS"))
-             (pop toks))
+           (setf toks (sparql-expect rest "AS" "in BIND (expression AS ?var)"))
+           (unless (variable-p (car toks))
+             (error "SPARQL: BIND needs a variable after AS, got ~A" (sparql-token-text toks)))
            (let ((var (pop toks)))
              (push (list 'bind var expr) binds)
              (push (list 'inline-bind var expr) patterns))
-           (when (and toks (stringp (car toks)) (string= (car toks) ")"))
-             (pop toks))
+           (setf toks (sparql-expect toks ")" "to close BIND"))
            (when (and toks (stringp (car toks)) (string= (car toks) "."))
              (pop toks))))
-        ;; VALUES inside WHERE clause
+        ;; VALUES inside WHERE clause (InlineData, grammar [61])
         ((string-equal (car toks) "VALUES")
-         (pop toks)
-         (let ((val-vars nil) (val-data nil))
-           (if (and toks (stringp (car toks)) (string= (car toks) "("))
-               (progn
-                 (pop toks)
-                 (loop until (or (null toks) (string= (car toks) ")")) do
-                   (push (pop toks) val-vars))
-                 (when toks (pop toks))
-                 (setf val-vars (nreverse val-vars)))
-               (push (pop toks) val-vars))
-           (when (and toks (stringp (car toks)) (string= (car toks) "{"))
-             (pop toks)
-             (loop until (or (null toks) (and (stringp (car toks)) (string= (car toks) "}"))) do
-               (if (and (stringp (car toks)) (string= (car toks) "("))
-                   (progn
-                     (pop toks)
-                     (let ((row nil))
-                       (loop until (or (null toks) (and (stringp (car toks)) (string= (car toks) ")"))) do
-                         (let ((tok (pop toks)))
-                           (push (if (and (stringp tok) (string-equal tok "UNDEF"))
-                                     nil (sparql-resolve-term tok prefixes))
-                                 row)))
-                       (when toks (pop toks))
-                       (push (nreverse row) val-data)))
-                   (let ((tok (pop toks)))
-                     (push (list (if (and (stringp tok) (string-equal tok "UNDEF"))
-                                     nil (sparql-resolve-term tok prefixes)))
-                           val-data))))
-             (when toks (pop toks)))
-           (let ((nv (length val-vars)))
-             (dolist (row val-data)
-               (unless (= (length row) nv)
-                 (error "VALUES row length ~A does not match ~A variables" (length row) nv))))
-           (push (list 'values val-vars (nreverse val-data)) patterns)))
-        ;; SERVICE <url> { ... }
+         (multiple-value-bind (val-vars val-data rest)
+             (sparql-parse-values-block (cdr toks) prefixes)
+           (setf toks rest)
+           (push (list 'values val-vars val-data) patterns)))
+        ;; SERVICE SILENT? <url> { ... }
         ((string-equal (car toks) "SERVICE")
          (pop toks)
+         (when (sparql-token-is (car toks) "SILENT")
+           (pop toks))
          (let ((url (sparql-resolve-term (pop toks) prefixes)))
-           (when (and toks (string= (car toks) "{"))
-             (pop toks))
+           (setf toks (sparql-expect toks "{" "after SERVICE and its IRI"))
            (multiple-value-bind (svc-patterns svc-filters svc-rest)
                (sparql-parse-body toks prefixes)
-             (setf toks svc-rest)
-             (when (and toks (string= (car toks) "}"))
-               (pop toks))
+             (setf toks (sparql-expect svc-rest "}" "to close the SERVICE group"))
              (let ((elts (if svc-filters (append svc-patterns (mapcar (lambda (f) (list 'filter f)) svc-filters)) svc-patterns)))
                (push (list 'service url elts) patterns)))))
         ;; GRAPH <uri> { ... }
@@ -1377,45 +1448,16 @@ tokenizer reads -1 as one token."
          (pop toks)
          (let ((graph-uri (sparql-resolve-term (pop toks) prefixes)))
            (sparql-expect-open-brace toks "GRAPH")
-           (pop toks)
-           ;; Check for subquery inside GRAPH: GRAPH ?g { SELECT ... }
-           (if (and toks (stringp (car toks)) (string-equal (car toks) "SELECT"))
-               (let ((sub-toks nil) (depth 1))
-                 (loop while (and toks (> depth 0)) do
-                   (let ((tok (pop toks)))
-                     (when (stringp tok)
-                       (cond ((string= tok "{") (incf depth))
-                             ((string= tok "}") (decf depth))))
-                     (when (> depth 0) (push tok sub-toks))))
-                 (let ((st (nreverse sub-toks)))
-                   (when (and st (stringp (car st)) (string-equal (car st) "SELECT"))
-                     (pop st))
-                   (push (list 'graph graph-uri
-                               (list (list 'subquery (sparql-parse-select st prefixes nil))))
-                         patterns)))
-               (multiple-value-bind (g-pats g-filts g-rest)
-                   (sparql-parse-body toks prefixes)
-                 (setf toks g-rest)
-                 (when (and toks (stringp (car toks)) (string= (car toks) "}"))
-                   (pop toks))
-                 (let ((elts (if g-filts
-                                 (append g-pats (mapcar (lambda (f) (list 'filter f)) g-filts))
-                                 g-pats)))
-                   (push (list 'graph graph-uri elts) patterns))))))
+           (multiple-value-bind (elts rest) (sparql-parse-group-graph-pattern toks prefixes "GRAPH")
+             (setf toks rest)
+             (push (list 'graph graph-uri elts) patterns))))
         ;; OPTIONAL { ... }
         ((string-equal (car toks) "OPTIONAL")
          (pop toks)
          (sparql-expect-open-brace toks "OPTIONAL")
-         (pop toks)
-         (multiple-value-bind (opt-patterns opt-filters opt-rest)
-             (sparql-parse-body toks prefixes)
-           (setf toks opt-rest)
-           (when (and toks (string= (car toks) "}"))
-             (pop toks))
-           (let ((elts (if opt-filters
-                           (append opt-patterns (mapcar (lambda (f) (list 'filter f)) opt-filters))
-                           opt-patterns)))
-             (push (cons 'optional elts) patterns))))
+         (multiple-value-bind (elts rest) (sparql-parse-group-graph-pattern toks prefixes "OPTIONAL")
+           (setf toks rest)
+           (push (cons 'optional elts) patterns)))
         ;; MINUS { ... }
         ((string-equal (car toks) "MINUS")
          (pop toks)
@@ -1423,68 +1465,23 @@ tokenizer reads -1 as one token."
          (pop toks)
          (multiple-value-bind (m-pats m-filts m-rest m-opts)
              (sparql-parse-body toks prefixes)
-           (setf toks m-rest)
-           (when (and toks (string= (car toks) "}"))
-             (pop toks))
+           (setf toks (sparql-expect m-rest "}" "to close the MINUS group"))
            (let ((clause (cons 'minus m-pats)))
              (when m-filts (nconc clause (list (cons 'filter m-filts))))
              (when m-opts (nconc clause m-opts))
              (push clause patterns))))
         ;; GroupOrUnionGraphPattern: { ... } ( UNION { ... } )*
         ((string= (car toks) "{")
-         (pop toks)
-         ;; Parse first GroupGraphPattern content
-         (let ((first-branch
-                 (if (and toks (stringp (car toks)) (string-equal (car toks) "SELECT"))
-                     ;; Subquery
-                     (let ((sub-toks nil) (depth 1))
-                       (loop while (and toks (> depth 0)) do
-                         (let ((tok (pop toks)))
-                           (when (stringp tok)
-                             (cond ((string= tok "{") (incf depth))
-                                   ((string= tok "}") (decf depth))))
-                           (when (> depth 0) (push tok sub-toks))))
-                       (let ((st (nreverse sub-toks)))
-                         (when (and st (stringp (car st)) (string-equal (car st) "SELECT"))
-                           (pop st))
-                         (list (list 'subquery (sparql-parse-select st prefixes nil)))))
-                     ;; Regular group
-                     (multiple-value-bind (u-pats u-filts u-rest)
-                         (sparql-parse-body toks prefixes)
-                       (setf toks u-rest)
-                       (when (and toks (string= (car toks) "}"))
-                         (pop toks))
-                       (if u-filts
-                           (append u-pats (mapcar (lambda (f) (list 'filter f)) u-filts))
-                           u-pats)))))
+         (multiple-value-bind (first-branch rest) (sparql-parse-group-graph-pattern toks prefixes "a group")
+           (setf toks rest)
            ;; Check for UNION chain
-           (if (and toks (string-equal (car toks) "UNION"))
+           (if (sparql-token-is (car toks) "UNION")
                (let ((branches (list (cons 'where first-branch))))
-                 (loop while (and toks (string-equal (car toks) "UNION")) do
+                 (loop while (sparql-token-is (car toks) "UNION") do
                    (pop toks)
-                   (when (and toks (string= (car toks) "{"))
-                     (pop toks))
-                   (let ((branch
-                           (if (and toks (stringp (car toks)) (string-equal (car toks) "SELECT"))
-                               (let ((sub-toks nil) (depth 1))
-                                 (loop while (and toks (> depth 0)) do
-                                   (let ((tok (pop toks)))
-                                     (when (stringp tok)
-                                       (cond ((string= tok "{") (incf depth))
-                                             ((string= tok "}") (decf depth))))
-                                     (when (> depth 0) (push tok sub-toks))))
-                                 (let ((st (nreverse sub-toks)))
-                                   (when (and st (stringp (car st)) (string-equal (car st) "SELECT"))
-                                     (pop st))
-                                   (list (list 'subquery (sparql-parse-select st prefixes nil)))))
-                               (multiple-value-bind (u-pats u-filts u-rest)
-                                   (sparql-parse-body toks prefixes)
-                                 (setf toks u-rest)
-                                 (when (and toks (string= (car toks) "}"))
-                                   (pop toks))
-                                 (if u-filts
-                                     (append u-pats (mapcar (lambda (f) (list 'filter f)) u-filts))
-                                     u-pats)))))
+                   (sparql-expect-open-brace toks "UNION")
+                   (multiple-value-bind (branch rest) (sparql-parse-group-graph-pattern toks prefixes "UNION")
+                     (setf toks rest)
                      (push (cons 'where branch) branches)))
                  ;; Build one flat N-ary UNION: (union b1 b2 b3 ...). Each
                  ;; branch bN is itself a (WHERE . elements) list; nesting
@@ -1529,6 +1526,30 @@ tokenizer reads -1 as one token."
          (when (and toks (stringp (car toks)) (string= (car toks) "."))
            (pop toks)))))
     (values (nreverse patterns) (nreverse filters) toks (nreverse optionals) (nreverse unions) (nreverse binds))))
+
+(defun sparql-parse-group-graph-pattern (toks prefixes what)
+  "Parse a GroupGraphPattern (grammar [53]) at the start of TOKS, which
+starts with {: a subquery { SELECT ... } or a group, up to and with its
+closing }. WHAT names it in error messages. Returns (values elements
+remaining-toks): a list (subquery expr) for a subquery, else the
+patterns of the group with its FILTERs as (filter expr) elements after
+them."
+  (setf toks (sparql-expect toks "{" (format nil "to open ~A" what)))
+  (if (sparql-token-is (car toks) "SELECT")
+      (let ((sub-toks nil) (depth 1))
+        (loop while (> depth 0) do
+          (when (null toks)
+            (error "SPARQL: the query ends inside a subquery"))
+          (let ((tok (pop toks)))
+            (when (stringp tok)
+              (cond ((string= tok "{") (incf depth))
+                    ((string= tok "}") (decf depth))))
+            (when (> depth 0) (push tok sub-toks))))
+        (values (list (list 'subquery (sparql-parse-select (cdr (nreverse sub-toks)) prefixes nil)))
+                toks))
+      (multiple-value-bind (pats filts rest) (sparql-parse-body toks prefixes)
+        (values (if filts (append pats (mapcar (lambda (f) (list 'filter f)) filts)) pats)
+                (sparql-expect rest "}" (format nil "to close ~A" what))))))
 
 (defun sparql-expect-open-brace (toks keyword)
   "Signal a syntax error unless TOKS starts with {."
@@ -1739,18 +1760,17 @@ xsd:integer or xsd:decimal literal, as in the data."
       (progn
         ;; CONSTRUCT WHERE shorthand — no FROM, no FILTER, no GRAPH
         (pop toks)
-        (when (and toks (stringp (car toks)) (string= (car toks) "{"))
-          (pop toks))
-        (multiple-value-bind (patterns filters toks-rest)
-            (sparql-parse-body toks prefixes)
-          (declare (ignore toks-rest))
+        (setf toks (sparql-expect toks "{" "after CONSTRUCT WHERE"))
+        (multiple-value-bind (patterns filters binds clauses)
+            (sparql-parse-group-end toks prefixes "CONSTRUCT WHERE")
+          (declare (ignore binds))
           (when filters
             (error "FILTER not allowed in CONSTRUCT WHERE shorthand"))
           (dolist (p patterns)
             (when (and (consp p) (symbolp (car p))
                        (string-equal (symbol-name (car p)) "GRAPH"))
               (error "GRAPH not allowed in CONSTRUCT WHERE shorthand")))
-          (list 'construct patterns (cons 'where patterns))))
+          (append (list 'construct patterns (cons 'where patterns)) clauses)))
       (if (and toks (stringp (car toks)) (string-equal (car toks) "FROM"))
           (progn
             ;; CONSTRUCT FROM ... WHERE — collect FROM clauses, template = WHERE patterns
@@ -1762,12 +1782,15 @@ xsd:integer or xsd:decimal literal, as in the data."
                     (push (sparql-resolve-term (pop toks) prefixes) from-default)))
               (when (and toks (stringp (car toks)) (string-equal (car toks) "WHERE"))
                 (pop toks))
-              (when (and toks (stringp (car toks)) (string= (car toks) "{"))
-                (pop toks))
-              (multiple-value-bind (patterns filters toks-rest)
-                  (sparql-parse-body toks prefixes)
-                (declare (ignore filters toks-rest))
-                (let ((result (list 'construct patterns (cons 'where patterns))))
+              (setf toks (sparql-expect toks "{" "for the WHERE clause of CONSTRUCT"))
+              (multiple-value-bind (patterns filters binds clauses)
+                  (sparql-parse-group-end toks prefixes "CONSTRUCT")
+                (declare (ignore binds))
+                (let ((result (append (list 'construct patterns
+                                            (cons 'where (if filters
+                                                             (append patterns (mapcar (lambda (f) (list 'filter f)) filters))
+                                                             patterns)))
+                                      clauses)))
                   (when from-default (setf result (append result (list (list 'from (nreverse from-default))))))
                   (when from-named (setf result (append result (list (list 'from-named (nreverse from-named))))))
                   result))))
@@ -1849,21 +1872,47 @@ xsd:integer or xsd:decimal literal, as in the data."
                               (t (return))))))))
             (when (and toks (stringp (car toks)) (string= (car toks) "."))
               (pop toks)))
-          (when (and toks (string= (car toks) "}"))
+          (setf toks (sparql-expect toks "}" "to close the CONSTRUCT template"))
+          (when (sparql-token-is (car toks) "WHERE")
             (pop toks))
-          (when (and toks (string-equal (car toks) "WHERE"))
-            (pop toks))
-          (when (and toks (string= (car toks) "{"))
-            (pop toks))
-          (multiple-value-bind (patterns filters toks-rest)
-              (sparql-parse-body toks prefixes)
-            (declare (ignore filters toks-rest))
-            (list 'construct (nreverse template) (cons 'where patterns))))))))
+          (setf toks (sparql-expect toks "{" "for the WHERE clause of CONSTRUCT"))
+          (multiple-value-bind (patterns filters binds clauses)
+              (sparql-parse-group-end toks prefixes "CONSTRUCT")
+            (declare (ignore binds))
+            ;; Filters apply to the whole group, as in SELECT
+            (append (list 'construct (nreverse template)
+                          (cons 'where (if filters
+                                           (append patterns (mapcar (lambda (f) (list 'filter f)) filters))
+                                           patterns)))
+                    clauses)))))))
 
 (defun sparql-parse-describe (toks prefixes)
-  "Parse DESCRIBE <resource>."
-  (let ((resource (sparql-resolve-term (pop toks) prefixes)))
-    (list 'describe resource)))
+  "Parse DESCRIBE (grammar [11]): ( VarOrIri+ | * ) WhereClause?
+SolutionModifier. The expression is (describe resource) for the first
+resource; the WHERE clause and the solution modifiers are parsed, so
+their syntax errors are signalled, but not evaluated."
+  (let ((resources nil))
+    (loop while (and toks
+                     (or (variable-p (car toks))
+                         (and (stringp (car toks))
+                              (not (sparql-string-token-p (car toks)))
+                              (not (member (car toks) '("WHERE" "{" "}" "(" ")" "[" "]" "." ";" ","
+                                                        "GROUP" "HAVING" "ORDER" "LIMIT" "OFFSET" "VALUES")
+                                           :test #'string-equal)))))
+          do (push (pop toks) resources))
+    (unless resources
+      (error "SPARQL: DESCRIBE needs * or a variable or IRI, got ~A" (sparql-token-text toks)))
+    (when (and (member "*" resources :test #'equal) (cdr resources))
+      (error "SPARQL: DESCRIBE * can't name other resources"))
+    (if (or (sparql-token-is (car toks) "WHERE") (sparql-token-is (car toks) "{"))
+        (sparql-parse-group-end (sparql-expect (if (sparql-token-is (car toks) "WHERE") (cdr toks) toks)
+                                               "{" "for the WHERE clause of DESCRIBE")
+                                prefixes "DESCRIBE")
+        (multiple-value-bind (clauses rest) (sparql-parse-solution-modifiers toks prefixes)
+          (declare (ignore clauses))
+          (when rest
+            (error "SPARQL: unexpected ~A after the end of the query" (sparql-token-text rest)))))
+    (list 'describe (sparql-resolve-term (car (last resources)) prefixes))))
 
 ;;; ==========================================================================
 ;;; SPARQL UPDATE
@@ -2112,6 +2161,7 @@ DATA that also occurs in another operation of the request."
          (prefixes (make-hash-table :test 'equal))
          (label-owner (make-hash-table :test 'equal))
          (ops nil))
+    (sparql-check-brackets toks)
     (loop
       (setf toks (sparql-parse-prologue toks prefixes))
       (when (null toks) (return))

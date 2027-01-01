@@ -72,8 +72,12 @@ SPARQL 1.1 conformance:
   (see above), so a result that had the right value in the wrong lexical
   form would pass. The SPARQL 1.0 tests on lexical forms (below) check
   this through STR, sameTerm, DISTINCT and pattern matching.
-- Variable names are compared case-insensitively (Ariadne upcases them,
-  so `?x` and `?X` are the same variable, which SPARQL does not allow).
+- Variable names are compared case-insensitively. A variable that a query
+  spells in one way only is bound to its upcased symbol (`?x` is `?X`),
+  as result binding keys always were, so its spelling is not kept. Two
+  spellings that differ only in case are two variables (`group03` uses
+  `?s` and `?S`), but a test that projected both would not be checked
+  correctly.
 - Whole test suites are not run (below).
 
 Numeric precision: `xsd:decimal`, `xsd:float` and `xsd:double` literals

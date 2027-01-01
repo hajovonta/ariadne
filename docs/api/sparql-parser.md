@@ -39,6 +39,14 @@ Parse a SPARQL query string, translate it to the internal DSL, and execute it. S
            } ORDER BY ?name LIMIT 10")
 ```
 
+### Variables
+
+A variable `?name` or `$name` (the same variable) is bound to the symbol `?NAME`, upcased and interned in the `ariadne` package, as in earlier versions: a result binding of `?x` is found under the symbol the Lisp reader makes of `'?x` in that package. SPARQL variable names are case-sensitive, so when one query (subqueries and the operations of an Update request included) spells a name in two ways that differ only in case, they are two variables: the spelling in upper case, if the query has it, keeps the upcased symbol, and every other spelling gets a symbol written as in the query. In `SELECT ?x ?X WHERE { <s> <p> ?x . <s> <q> ?X }` the keys are `?X` for `?X` and `|?x|` for `?x`. In `SELECT ?ab ?Ab ...` they are `|?ab|` and `|?Ab|`. A query that spells every name in one way only binds exactly the keys it did before.
+
+### Syntax errors
+
+`sparql`, `parse-sparql-update` and `sparql-update` signal an error for a query with a syntax error. This includes a `(`, `[` or `{` that is not closed (`ASK { FILTER (`, `SELECT ?x WHERE {`), a query that ends inside a pattern or an expression, a token after the end of the query (a second `}`), `GROUP BY`, `ORDER BY` or `HAVING` without a condition, a `LIMIT` or `OFFSET` without an integer, solution modifiers out of order or repeated, a missing `AS` or variable in `BIND`, and function arguments without commas. Earlier versions accepted such queries and ran what they had parsed. `GROUP BY`, `HAVING`, `ORDER BY`, `LIMIT`, `OFFSET` and `VALUES` after the WHERE clause of `ASK` and `CONSTRUCT` are evaluated. `DESCRIBE` parses its WHERE clause and solution modifiers but describes only its first resource, as before.
+
 ### String literals
 
 All four SPARQL quoting forms are supported: `"..."`, `'...'`, `"""..."""` and `'''...'''`. The long forms can contain newlines and quotes. Escapes are decoded as the SPARQL grammar defines them (ECHAR and UCHAR): `\t \n \r \b \f \" \' \\` and `\uXXXX` / `\UXXXXXXXX`. Any other backslash escape is a syntax error. To pass a regex class such as `\s` to `REGEX`, double the backslash in the SPARQL text, `"^\\s*"`. In a Lisp string that is `"\"^\\\\s*\""`.

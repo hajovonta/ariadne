@@ -162,6 +162,49 @@ starts from 2026-12-29; changes before that are only in the git history
 
 ### Changed
 
+- **SPARQL queries with syntax errors that were accepted now signal an
+  error.** The parser accepted queries it could only partly read and ran
+  the part it had read: `ASK { FILTER (` was true, `SELECT ?x WHERE {`
+  gave a row, and a `}` after the end of the query, a `GROUP BY` or
+  `HAVING` without a condition, or any other token after the query was
+  ignored. `sparql`, `sparql-update` and `parse-sparql-update` now signal
+  an error for a `(`, `[` or `{` that is not closed, a query that ends
+  inside a pattern or an expression, a token after the end of the query,
+  `GROUP BY`, `ORDER BY` or `HAVING` without a condition, `LIMIT` or
+  `OFFSET` without an unsigned integer, solution modifiers out of order
+  or repeated, `BIND` without `AS` and a variable, `FILTER ()`, an
+  operator without its second operand, function arguments or an `IN`
+  list without commas, a `GROUP_CONCAT` separator that is not
+  `SEPARATOR = "..."`, `VALUES` data that is not an IRI, literal or
+  `UNDEF`, `SELECT` without a variable, `(expression AS ?var)` with more
+  than one token after `AS`, and a subquery followed by other patterns in
+  its group. A SHACL `sh:sparql` constraint or validator whose query has
+  such an error now signals `shacl-failure` instead of conforming. The
+  W3C syntax tests pass as before (328/328, 481/481, 157/157).
+
+- **SPARQL variable names that differ only in case are two variables.**
+  SPARQL variable names are case-sensitive (SPARQL 1.1, 19.8), but the
+  parser upcased every name, so `?x` and `?X` in one query were one
+  variable. A variable is still bound to its upcased symbol (`?x` to
+  `?X`, the symbol the Lisp reader makes of `'?x`), so queries that spell
+  each name in one way bind the same keys as before. When a query, with
+  its subqueries and all operations of an Update request, spells a name
+  in two ways that differ only in case, the spelling in upper case keeps
+  the upcased symbol and every other spelling gets a symbol written as in
+  the query: `SELECT ?x ?X WHERE { <s> <p> ?x . <s> <q> ?X }` returns
+  both values under `|?x|` and `?X`, where it returned no rows. SERVICE
+  query text and `{?x}` / `{?X}` in SHACL messages keep the two apart.
+  `?x` and `$x` are still one variable.
+
+- **`ASK` and `CONSTRUCT` evaluate their solution modifiers, and
+  `CONSTRUCT` its FILTERs.** `LIMIT`, `OFFSET`, `ORDER BY`, `GROUP BY`,
+  `HAVING` and `VALUES` after the WHERE clause of `ASK` and `CONSTRUCT`
+  were ignored (`CONSTRUCT ... LIMIT 1` returned every triple, `ASK { ?s
+  ?p ?o } VALUES ?s { <nobody> }` was true), and a `FILTER` in the WHERE
+  clause of `CONSTRUCT { ... } WHERE { ... }` was dropped. They now
+  apply as in `SELECT *`. `DESCRIBE` parses its WHERE clause and
+  solution modifiers and describes its first resource, as before.
+
 - **Saved graphs and transaction logs with RDF literals are not read by
   earlier versions.** `save-graph` and the transaction log now write a
   triple whose object is an RDF literal (or a NaN) as a longer entry
@@ -614,6 +657,18 @@ starts from 2026-12-29; changes before that are only in the git history
   well.
 
 ### Fixed
+
+- **SHACL `sh:sparql` queries can use `$name` variables.** A
+  `sh:sparql` query that used any `$name` other than `$this`, `$PATH`,
+  `$shapesGraph` and `$currentShape`, such as `$x` for `?x` or
+  `BIND(... AS $PATHX)`, signalled `shacl-failure` ("unresolved pre-bound
+  variable"), also on property shapes of node shapes. In SPARQL `$x` is
+  an ordinary variable and SHACL forbids only `AS ?var` for a pre-bound
+  variable, so only that is rejected now, in `BIND` (also around a
+  nested call such as `BIND(CONCAT(...) AS $this)`, which was not
+  caught) and in SELECT expressions. Variable names are matched whole
+  and case-sensitively, and `$shapesGraphX` and `$currentShapeX` are no
+  longer replaced as if they were `$shapesGraph` and `$currentShape`.
 
 - **`save-graph`/`load-graph` and the transaction log round-trip RDF
   literals.** `save-graph`, the transaction log (`start-txlog`) and

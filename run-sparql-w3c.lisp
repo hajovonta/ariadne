@@ -33,8 +33,13 @@
 ;;;; Only keys that are projected variables can be checked; a query whose
 ;;;; keys are all expressions or unprojected variables is not checked for
 ;;;; order. A result set in Turtle without rs:index has no order either.
-;;;; Variable names are compared case-insensitively, because Ariadne
-;;;; upcases them.
+;;;; Variable names are compared case-insensitively: a variable that a
+;;;; query spells in one way only is bound to its upcased symbol (?w is
+;;;; ?W), as Ariadne's result binding keys always were, so the spelling
+;;;; the expected results use can't be recovered from the symbol. Two
+;;;; spellings that differ only in case are two variables (group03 has ?s
+;;;; and ?S and projects ?S); a test projecting both would not be checked
+;;;; correctly, and none in these suites does.
 ;;;; Positive and negative syntax tests check that the query parses or is
 ;;;; rejected; when the test's file is a .ru file (and for the Update syntax
 ;;;; test types) it is parsed as an Update request with parse-sparql-update.

@@ -195,3 +195,151 @@
           "triple pattern with ~A" lit)
       (is (equal '(("s")) (sparql-via-algebra g (format nil "SELECT ?s WHERE { ?s <p> ?o FILTER(?o = ~A) }" lit)))
           "FILTER with ~A" lit))))
+
+;; =============================================================================
+;; Syntax errors: unclosed brackets, truncated queries, trailing tokens
+;; =============================================================================
+
+(defparameter *sparql-malformed-queries*
+  '("ASK { FILTER ("
+    "ASK { FILTER (?x"
+    "SELECT ?x WHERE {"
+    "SELECT ?x WHERE { ?x ?p ?o"
+    "SELECT * { ?s ?p ?o } }"
+    "SELECT * { ?s ?p ?o } GROUP BY"
+    "SELECT * { ?s ?p ?o } ORDER BY"
+    "ASK { ?s ?p ( 1 2 }"
+    "SELECT (COUNT(?s AS ?c) {}"
+    "ASK { ?s ?p [ }"
+    "ASK { FILTER () }"
+    "ASK { FILTER (?x = ) }"
+    "ASK { FILTER (STR(?x ?y)) }"
+    "ASK { FILTER (?x IN (1 2)) }"
+    "ASK { BIND (1 ?x) }"
+    "ASK { BIND (1 AS 2) }"
+    "ASK { OPTIONAL { ?s ?p ?o }"
+    "ASK { FILTER EXISTS { ?s ?p ?o }"
+    "ASK { } junk"
+    "ASK { } LIMIT"
+    "SELECT * { } LIMIT x"
+    "SELECT * { } HAVING"
+    "SELECT ?s { ?s ?p ?o } GROUP BY LIMIT 1"
+    "SELECT * { } LIMIT 1 LIMIT 2"
+    "SELECT ?s { ?s ?p ?o } LIMIT 1 GROUP BY ?s"
+    "SELECT * { } VALUES ?x { 1 } }"
+    "SELECT * { VALUES ?x { (1) } }"
+    "SELECT WHERE { }"
+    "SELECT * { SELECT ?s { ?s ?p ?o } ?s ?p ?o }"
+    "SELECT ((1) AS ?x ?y) { }"
+    "SELECT (GROUP_CONCAT(?o ; ?s) AS ?c) { ?s ?p ?o }"
+    "SELECT * { ?s ?p ?o } ORDER BY ?s LIMIT 1 }"
+    "CONSTRUCT { ?s ?p ?o } WHERE { ?s ?p ?o } }"
+    "CONSTRUCT { ?s ?p ?o } WHERE { ?s ?p ?o } junk"
+    "CONSTRUCT WHERE { ?s ?p ?o } junk"
+    "DESCRIBE <s> LIMIT 1 junk"
+    "DESCRIBE <s> WHERE { } }"
+    "SELECT * { SERVICE <http://example.org/> { ?s ?p ?o }")
+  "Queries with syntax errors that earlier versions accepted.")
+
+(test sparql-malformed-queries-signal-errors
+  "A bracket that is not closed, a query that ends inside a pattern or an
+expression, tokens after the end of the query and a GROUP BY / ORDER BY /
+HAVING without a condition are syntax errors. Earlier versions accepted
+these queries: ASK { FILTER ( was true, SELECT ?x WHERE { gave a row,
+and a trailing } or a dangling GROUP BY was ignored"
+  (let ((g (make-graph)))
+    (add-triple g "s" "p" "o")
+    (dolist (q *sparql-malformed-queries*)
+      (is (eq :error (handler-case (progn (ariadne::parse-sparql q) :parsed)
+                       (error () :error)))
+          "parse-sparql accepted ~S" q)
+      (is (eq :error (handler-case (progn (sparql g q) :ran)
+                       (error () :error)))
+          "sparql accepted ~S" q))))
+
+(test sparql-malformed-updates-signal-errors
+  "The same holds for the WHERE clause of an Update request and for an
+unclosed bracket anywhere in it"
+  (dolist (u '("INSERT { ?s ?p ?o } WHERE { ?s ?p ?o"
+               "DELETE { ?s ?p ?o } WHERE { ?s ?p ?o FILTER (?o }"
+               "DELETE { ?s ?p ?o } WHERE { ?s ?p ?o } }"
+               "INSERT { ?s ?p ?o } WHERE { ?s ?p ?o } GROUP BY"
+               "INSERT DATA { <a> <b> ( <c> }"))
+    (is (eq :error (handler-case (progn (parse-sparql-update u) :parsed)
+                     (error () :error)))
+        "parse-sparql-update accepted ~S" u)))
+
+(test sparql-solution-modifiers-of-ask-and-construct
+  "LIMIT, OFFSET, ORDER BY and VALUES after the WHERE clause of ASK and
+CONSTRUCT are evaluated, and a FILTER in the WHERE clause of CONSTRUCT
+applies. Earlier versions ignored them"
+  (let ((g (make-graph)))
+    (add-triple g "s" "p" "o1")
+    (add-triple g "s" "q" "o2")
+    (is (eq t (sparql g "ASK { ?s ?p ?o } LIMIT 1")))
+    (is (null (sparql g "ASK { ?s ?p ?o } VALUES ?s { <nobody> }")))
+    (is (null (sparql g "ASK { ?s ?p ?o } OFFSET 2")))
+    (is (= 1 (length (sparql g "CONSTRUCT { ?s ?p ?o } WHERE { ?s ?p ?o } LIMIT 1"))))
+    (is (equal '(("s" "q" "o2"))
+               (sparql g "CONSTRUCT { ?s ?p ?o } WHERE { ?s ?p ?o } ORDER BY ?p OFFSET 1")))
+    (is (= 1 (length (sparql g "CONSTRUCT WHERE { ?s ?p ?o } LIMIT 1"))))
+    (is (equal '(("s" "p" "o1"))
+               (sparql g "CONSTRUCT { ?s ?p ?o } WHERE { ?s ?p ?o FILTER (?p = <p>) }")))))
+
+(test sparql-well-formed-modifiers-still-parse
+  "Well-formed solution modifiers, VALUES, subqueries and GROUP_CONCAT
+separators parse as before"
+  (let ((g (make-graph)))
+    (add-triple g "s" "p" "o1")
+    (add-triple g "s" "p" "o2")
+    (is (equal '(("s" 2))
+               (sparql g "SELECT ?s (COUNT(*) AS ?c) { ?s ?p ?o } GROUP BY ?s HAVING (COUNT(*) > 1) ORDER BY ?s LIMIT 1 OFFSET 0")))
+    (is (equal '((1) (2)) (sparql g "SELECT * { } VALUES ?x { 1 2 }")))
+    (is (equal '((1 nil)) (sparql g "SELECT ?x ?y { VALUES (?x ?y) { (1 UNDEF) } }")))
+    (is (= 2 (length (sparql g "SELECT * { SELECT ?o { ?s ?p ?o } }"))))
+    (is (= 1 (length (sparql g "SELECT ?o { ?s ?p ?o } OFFSET 1 LIMIT 01"))))
+    (is (equal '(("s")) (sparql g "SELECT ?s { ?s ?p ?o } GROUP BY ?s")))
+    (let ((c (caar (sparql g "SELECT (GROUP_CONCAT(?o ; SEPARATOR = \"|\") AS ?c) { ?s ?p ?o }"))))
+      (is (member (ariadne::lit-val c) '("o1|o2" "o2|o1") :test #'equal)))
+    (is (eq t (sparql g "ASK WHERE { FILTER (NOW() != 1) }")))
+    (is (= 2 (length (sparql g "DESCRIBE <s> ?x WHERE { <s> <p> ?x } LIMIT 1"))))))
+
+;; =============================================================================
+;; Variable names are case-sensitive (SPARQL 1.1, 19.8)
+;; =============================================================================
+
+(test sparql-variable-case-distinct
+  "?x and ?X in one query are two variables. The spelling in upper case
+keeps the upcased symbol ?X, the other spelling gets a symbol written as
+in the query (|?x|). Before, they were one variable"
+  (let ((g (make-graph)))
+    (add-triple g "s" "p" "a")
+    (add-triple g "s" "q" "b")
+    (is (equal '(("a" "b")) (sparql g "SELECT ?x ?X WHERE { <s> <p> ?x . <s> <q> ?X }")))
+    (is (equal '(("a" "b")) (sparql g "SELECT ?ab ?Ab WHERE { <s> <p> ?ab . <s> <q> $Ab }")))
+    (is (equal '((1 2)) (sparql g "SELECT ?x ?X { BIND (1 AS ?x) BIND (2 AS ?X) }")))
+    (is (equal '(("a")) (sparql g "SELECT ?x { { SELECT ?X { <s> <q> ?X } } <s> <p> ?x FILTER (?x != ?X) }")))
+    (let ((mu (first (ariadne::sparql-solutions g "SELECT ?x ?X WHERE { <s> <p> ?x . <s> <q> ?X }"))))
+      (is (equal "b" (cdr (assoc 'ariadne::?X mu))))
+      (is (equal "a" (cdr (assoc 'ariadne::|?x| mu)))))))
+
+(test sparql-variable-case-compatible-keys
+  "A query that spells each variable name one way binds the upcased
+symbol, the one the Lisp reader makes of '?x, and ?x and $x are one
+variable"
+  (let ((g (make-graph)))
+    (add-triple g "s" "p" "a")
+    (let ((mu (first (ariadne::sparql-solutions g "SELECT ?x WHERE { <s> <p> ?x }"))))
+      (is (equal '(ariadne::?x) (mapcar #'car mu)))
+      (is (equal "a" (cdr (assoc 'ariadne::?x mu)))))
+    (is (equal '(("a")) (sparql g "SELECT ?x WHERE { <s> <p> $x }")))
+    (is (equal '(("a")) (sparql g "SELECT $x WHERE { <s> <p> ?x }")))))
+
+(test sparql-variable-text-keeps-distinct-names
+  "SERVICE query text writes an upcased variable in lower case, as
+before, and keeps ?X and ?x apart when a query has both"
+  (is (equal "SELECT ?x ?s WHERE { ?s <p> ?x .  }"
+             (ariadne::patterns-to-sparql '((ariadne::?s "p" ariadne::?x)) '(ariadne::?x ariadne::?s))))
+  (is (equal "SELECT ?X ?x WHERE { <s> <p> ?x . <s> <q> ?X .  }"
+             (ariadne::patterns-to-sparql '(("s" "p" ariadne::|?x|) ("s" "q" ariadne::?X))
+                                          '(ariadne::?X ariadne::|?x|)))))

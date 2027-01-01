@@ -2296,20 +2296,37 @@ Falls back to default graph if named graph is empty."
 (defun patterns-to-sparql (patterns vars)
   "Serialize triple patterns and variable list into a SPARQL SELECT string."
   (format nil "SELECT ~{~A ~}WHERE { ~{~A~} }"
-          (mapcar (lambda (v) (format nil "?~A" (string-downcase (subseq (symbol-name v) 1))))
-                  vars)
+          (mapcar (lambda (v) (sparql-variable-text v vars)) vars)
           (mapcar (lambda (pat)
                     (format nil "~A ~A ~A . "
-                            (term-to-sparql (first pat))
-                            (term-to-sparql (second pat))
-                            (term-to-sparql (third pat))))
+                            (term-to-sparql (first pat) vars)
+                            (term-to-sparql (second pat) vars)
+                            (term-to-sparql (third pat) vars)))
                   patterns)))
 
-(defun term-to-sparql (term)
-  "Convert a query term to SPARQL syntax."
+(defun sparql-variable-text (var vars)
+  "The SPARQL text of the variable symbol VAR, one of VARS. An upcased
+name (?X, as SPARQL-TOKENIZE makes it for ?x) is written in lower case,
+as before, unless another of VARS has that lower-case name (|?x|, made
+for a query that also spells it ?X); a name with lower-case letters is
+written as it is. So distinct variables stay distinct."
+  (let* ((name (subseq (symbol-name var) 1))
+         (down (string-downcase name)))
+    (format nil "?~A"
+            (if (or (string/= name (string-upcase name))
+                    (some (lambda (v)
+                            (and (not (eq v var)) (symbolp v)
+                                 (string= (symbol-name v) down :start1 1)))
+                          vars))
+                name
+                down))))
+
+(defun term-to-sparql (term &optional vars)
+  "Convert a query term to SPARQL syntax. VARS are the variables of the
+query, see SPARQL-VARIABLE-TEXT."
   (cond
     ((and (symbolp term) (char= #\? (char (symbol-name term) 0)))
-     (format nil "?~A" (string-downcase (subseq (symbol-name term) 1))))
+     (sparql-variable-text term vars))
     ((stringp term) (format nil "<~A>" term))
     (t (format nil "~A" term))))
 
