@@ -711,6 +711,37 @@ ex:a ex:p ex:b . ex:b ex:q ex:c , ex:e . ex:a ex:q ex:c ." *shsp-forbid-componen
                                        (shsp-component-results-by results "ForbidAsk"))))
     (is (every (lambda (r) (ariadne::blank-node-p (getf r :result-path))) results))))
 
+(test shacl-sparql-ill-formed-path-only-when-used
+  "A custom component or sh:sparql constraint whose query doesn't use
+$PATH runs on a property shape whose sh:path is ill-formed (a blank node
+with none of the path properties), as the built-in constraints do; a
+query that uses $PATH on such a path signals a SHACL-FAILURE. Before,
+any such constraint aborted validation with a plain error"
+  (let ((components "
+ex:Always a sh:ConstraintComponent ; sh:parameter [ sh:path ex:always ] ;
+  sh:propertyValidator [ sh:select \"SELECT $this WHERE { }\" ] .
+ex:UsesPath a sh:ConstraintComponent ; sh:parameter [ sh:path ex:usesPath ] ;
+  sh:propertyValidator [ sh:select \"SELECT $this ?value WHERE { $this $PATH ?value }\" ] .
+"))
+    (let ((results (shsp-validate (concatenate 'string components "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ;
+  sh:property [ sh:path [ ex:weird ex:x ] ; ex:always true ;
+                sh:sparql [ sh:select \"SELECT $this WHERE { }\" ] ] .
+ex:a ex:p 1 ."))))
+      (is (= 1 (length (shsp-component-results results "SPARQL"))))
+      (is (= 1 (length (remove-if-not (lambda (r) (equal (ex "Always")
+                                                          (getf r :source-constraint-component)))
+                                      results)))))
+    (dolist (constraint (list "ex:usesPath true"
+                              "sh:sparql [ sh:select \"SELECT $this ?value WHERE { $this $PATH ?value }\" ]"))
+      (let ((f (shsp-failure-of (format nil "~A
+ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:property [ sh:path [ ex:weird ex:x ] ; ~A ] .
+ex:a ex:p 1 ." components constraint))))
+        (is (typep f 'shacl-failure) "~A" constraint)
+        (when f
+          (is (equal (ex "a") (shacl-failure-focus-node f)))
+          (is (search "not a well-formed property path" (shacl-failure-reason f))))))))
+
 ;;; ==========================================================================
 ;;; sh:message templates (SHACL 5.3.2, 6.3)
 ;;; ==========================================================================

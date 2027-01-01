@@ -87,8 +87,11 @@ constraints don't compute with the stored float: they read an
 `0.1234567891` and `0.1234567890`, the same single float, compare as
 different decimals. An `xsd:float` is a single float, as XSD defines it.
 Numbers of different types are promoted to their common type before they
-are compared (17.3), so the decimal `0.1` equals the double `0.1e0`. A
-computed decimal is held as a single float too (one with an integer
+are compared (17.3), so the decimal `0.1` equals the double `0.1e0`; an
+integer or decimal beyond the float range that meets an `xsd:float` or
+`xsd:double` becomes an infinity of its sign. A
+computed decimal is held as a single float too (a double float when it
+is too large for a single float, one with an integer
 value as that integer, as before), with its exact lexical form, which
 STR and the exporters write; a quotient without a finite
 decimal expansion (`1 / 3`) is rounded half up to 20 significant digits,

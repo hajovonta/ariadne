@@ -153,7 +153,9 @@ starts from 2026-12-29; changes before that are only in the git history
   with a feature SHACL forbids (`MINUS`, `VALUES`, an update operation,
   `BIND` to a pre-bound variable ...) or that signals an error, and a
   validator query of a custom constraint component that signals an error
-  or binds `$value`, `$this` or `$PATH` with `BIND`. These cases
+  or binds `$value`, `$this` or `$PATH` with `BIND`, and a query of
+  either kind that uses `$PATH` on a property shape whose `sh:path` is
+  not a well-formed path. These cases
   signalled a `simple-error` before (or passed, see Changed); the
   message texts are kept in the reason, so code that handles `error`
   still catches them.
@@ -677,6 +679,11 @@ starts from 2026-12-29; changes before that are only in the git history
   SELECT validator gave no results. It is now replaced by the SPARQL
   property path of the `sh:path` (SHACL 2.3.1), such as
   `(<p>/<q>)`, `(^<p>)`, `(<p>|<q>)` or `(<p>*)`, nested as the path is.
+  The path is rendered only for a query that uses `$PATH`: a constraint
+  whose query doesn't mention it runs on a property shape whose
+  `sh:path` is ill-formed (a blank node with none of the path
+  properties), as the built-in constraints do, and a query that uses
+  `$PATH` on such a path signals a `shacl-failure`.
 - **SHACL-SPARQL: ASK validators of property shapes follow the path.**
   An ASK validator checked the objects of the triples whose predicate is
   the `sh:path` node, so for a path that is not a single IRI it checked
@@ -757,13 +764,21 @@ starts from 2026-12-29; changes before that are only in the git history
   before they are compared (SPARQL 17.3), so the decimal `0.1` now
   equals the double `0.1e0` (before: not equal). `rdf-literal-value` of
   imported and computed literals keeps its Lisp type: a decimal is
-  still a single float (an integer when its value is an integer), a
+  still a single float (an integer when its value is an integer, a
+  double float when it is too large for a single float, as the
+  importers store such a decimal), a
   double in data still a single float and a computed double a double
   float. A computed decimal now carries its exact lexical form, which
   `STR` and the exporters write (`"1.1234567891"`, `"0.2469135781"` for
   the sum of the two values above; before `"0.24691358"`), and a later
   operation uses that exact value. `0.1 + 0.2` is still the same term
-  as `0.3` in data. A quotient with no finite decimal expansion is
+  as `0.3` in data. An integer or decimal beyond the float range that is
+  promoted to `xsd:float` or `xsd:double` becomes an infinity of its
+  sign, as XPath type promotion gives, so
+  `1000000000000000000000000000000000000000000 = "INF"^^xsd:float` is
+  now true (before: false, the exact values were compared) and the same
+  integer times `"1"^^xsd:float` is `INF` (before: unbound, the
+  conversion signalled an overflow). A quotient with no finite decimal expansion is
   rounded half up to 20 significant digits (`1 / 3` is
   `0.33333333333333333333`; before `0.33333334`). Filter expressions of
   the Query DSL (`query` with an s-expression) still compute with the
@@ -1261,6 +1276,19 @@ starts from 2026-12-29; changes before that are only in the git history
   `sh:path`), `?value` and `?message`.
 
 ### Performance
+
+- SPARQL and SHACL now read the exact value of an `xsd:decimal` or
+  `xsd:double` literal from its lexical form (see Fixed). The value is
+  read once per literal and kept in the literal, so ORDER BY and
+  aggregates don't parse a lexical form again for every comparison.
+  Measured on 100 000 literals against the last commit before this
+  change: ORDER BY over decimals takes 0.9 to 1.2 s (before 2.2 to
+  2.4 s), FILTER and arithmetic over decimals take about as long as
+  before, ORDER BY over doubles takes 1.3 to 1.6 s (before 1.0 s), SUM
+  over doubles 0.5 to 0.9 s (before 0.3 to 0.5 s), and SUM over decimals
+  0.45 s (before 0.27 s), as it now adds exact rationals instead of
+  single floats. The first query that uses a literal pays for reading
+  its lexical form.
 
 - `add-triple` with `:graph-name` (and so `add-quad`, `import-nquads`
   and `stream-import-nquads`) of a triple the graph already has with

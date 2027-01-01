@@ -569,17 +569,24 @@ importers store xsd:decimal and xsd:double values as single floats
 (LIT-VAL keeps that type for compatibility), so for these two datatypes
 the value is read from the literal's lexical form: an xsd:decimal gives
 the exact rational it writes (0.1234567891 is 1234567891/10000000000),
-an xsd:double the double float nearest to it. Any other term gives
-SPARQL-NUMBER-VALUE: integers, xsd:float literals, bare Lisp numbers, and
-a decimal or double whose lexical form can't be read that way."
+an xsd:double the double float nearest to it. The value is read once per
+literal and kept in the literal (RDF-LITERAL-EXACT), so a sort or an
+aggregate doesn't parse a lexical form again for every comparison. Any
+other term gives SPARQL-NUMBER-VALUE: integers, xsd:float literals, bare
+Lisp numbers, and a decimal or double whose lexical form can't be read
+that way."
   (let ((v (sparql-number-value x)))
     (if (and (floatp v) (rdf-literal-p x))
         (let ((dt (rdf-literal-datatype x)))
-          (cond ((equal dt +xsd-decimal+)
-                 (or (xsd-parse-decimal (literal-lexical-form x)) v))
-                ((and (equal dt +xsd-double+) (typep v 'single-float))
-                 (or (xsd-parse-float (literal-lexical-form x) 'double-float) v))
-                (t v)))
+          (flet ((cached (parse)
+                   ;; Threads that race here store the same number
+                   (or (rdf-literal-exact x)
+                       (setf (rdf-literal-exact x) (or (funcall parse) v)))))
+            (cond ((equal dt +xsd-decimal+)
+                   (cached (lambda () (xsd-parse-decimal (literal-lexical-form x)))))
+                  ((and (equal dt +xsd-double+) (typep v 'single-float))
+                   (cached (lambda () (xsd-parse-float (literal-lexical-form x) 'double-float))))
+                  (t v))))
         v)))
 
 (defparameter +sparql-decimal-digits+ 20
@@ -624,16 +631,20 @@ rounded half up to +SPARQL-DECIMAL-DIGITS+ significant digits
 
 (defun sparql-make-number (n type)
   "A literal of numeric TYPE with value N (a rational or float). Decimals
-are held as single floats, as the importers store them, with the exact
-lexical form of N (SPARQL-DECIMAL-STRING) so that STR, the exporters and
-later arithmetic see the exact value; a decimal N that is an integer is
-held as that integer, as before."
+are held as single floats, or double floats when too large for a single
+float, as the importers store them, with the exact lexical form of N
+(SPARQL-DECIMAL-STRING) so that STR, the exporters and later arithmetic
+see the exact value; a decimal N that is an integer is held as that
+integer, as before."
   (ecase type
     (:integer (intern-literal n +xsd-integer+))
     (:decimal (let ((r (if (floatp n) (rationalize n) n)))
                 (if (integerp r)
                     (intern-literal r +xsd-decimal+)
-                    (intern-literal (float r 1.0f0) +xsd-decimal+ nil (sparql-decimal-string r)))))
+                    (intern-literal (if (<= (abs r) (rational most-positive-single-float))
+                                        (float r 1.0f0)
+                                        (float r 1.0d0))
+                                    +xsd-decimal+ nil (sparql-decimal-string r)))))
     (:float (intern-literal (float n 1.0f0) +xsd-float+))
     (:double (intern-literal (float n 1.0d0) +xsd-double+))))
 
@@ -641,9 +652,16 @@ held as that integer, as before."
   "Value of X for arithmetic and comparison (SPARQL-EXACT-NUMBER): exact
 for integers and decimals (a bare float, or a decimal whose lexical form
 can't be read, is taken as the shortest rational it stands for), a double
-float for a double."
+float for a double. An integer or decimal taking part in float or double
+arithmetic is rounded to that float type first (XPath numeric type
+promotion), an infinity when it is beyond the float range."
   (let ((v (sparql-exact-number x)))
-    (if (and (member type '(:integer :decimal)) (floatp v)) (rationalize v) v)))
+    (cond ((and (member type '(:integer :decimal)) (floatp v)) (rationalize v))
+          ((and (member type '(:float :double)) (rationalp v))
+           ;; FLOAT, and so contagion in (* 10^42 1.0), signals for an
+           ;; integer beyond the float range even with traps masked
+           (xsd-round-to-float v (if (eq type :float) 'single-float 'double-float)))
+          (t v))))
 
 (defun sparql-numeric-rank (type)
   (position type '(:integer :decimal :float :double)))
@@ -659,11 +677,13 @@ float type becomes an infinity, as IEEE 754 rounding gives."
          (type (if (> (sparql-numeric-rank ta) (sparql-numeric-rank tb)) ta tb)))
     (flet ((promote (v)
              (let ((proto (ecase type ((:integer :decimal) nil) (:float 1.0f0) (:double 1.0d0))))
-               (if (or (null proto) (typep v (type-of proto)))
-                   v
-                   #+sbcl (sb-int:with-float-traps-masked (:overflow :underflow :inexact :invalid)
-                            (float v proto))
-                   #-sbcl (float v proto)))))
+               (cond ((or (null proto) (typep v (type-of proto))) v)
+                     ;; FLOAT of an integer beyond the float range
+                     ;; signals even with traps masked
+                     ((rationalp v) (xsd-round-to-float v (type-of proto)))
+                     (t #+sbcl (sb-int:with-float-traps-masked (:overflow :underflow :inexact :invalid)
+                                 (float v proto))
+                        #-sbcl (float v proto))))))
       (values (promote x) (promote y)))))
 
 (defun sparql-arithmetic (op args)

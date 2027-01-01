@@ -38,7 +38,11 @@ rarely needed; GC reclaims dead entries on its own."
   value datatype language
   ;; The lexical form the literal was written with, when it is not the
   ;; one Ariadne prints for VALUE (see INTERN-LITERAL); NIL otherwise.
-  lexical)
+  lexical
+  ;; The exact number SPARQL computes with when it is read from the
+  ;; lexical form (SPARQL-EXACT-NUMBER), once read; NIL before. Interned
+  ;; literals don't change, so it never goes stale.
+  (exact nil))
 
 (defvar *literal-intern* (make-hash-table :test 'equal :weakness :value :synchronized t))
 

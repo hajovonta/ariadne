@@ -1156,7 +1156,9 @@ of COMPONENT (SHACL 6.2)."
 sh:sparql constraint whose query has a solution with ?failure true, or
 uses a feature SHACL forbids, or signals an error, and a SPARQL-based
 validator of a custom constraint component whose query signals an error
-or reassigns a pre-bound variable. SHAPE is the shape being validated,
+or reassigns a pre-bound variable, and a query of either kind that uses
+$PATH on a property shape whose sh:path is not a well-formed path.
+SHAPE is the shape being validated,
 CONSTRAINT the sh:sparql node or the constraint component, FOCUS-NODE
 the focus node, REASON a text saying what went wrong, CAUSE the error
 the query signalled, or NIL."))
@@ -1178,6 +1180,22 @@ a backtrace still shows where the error happened."
                                                        what e)
                                                (princ-to-string e)))))))
     (funcall thunk)))
+
+(defun shacl-query-path-text (g path query shape constraint focus-node)
+  "The SPARQL property path that $PATH in QUERY stands for (SHACL-PATH-SPARQL
+of PATH), or NIL when there is no PATH or QUERY doesn't use $PATH. The
+path is rendered only for a query that uses it, so a constraint whose
+query never mentions $PATH validates on a shape with an ill-formed
+sh:path, as the built-in constraints do; for a query that uses $PATH an
+ill-formed path signals a SHACL-FAILURE for SHAPE, CONSTRAINT and
+FOCUS-NODE."
+  (when (and path (cl-ppcre:scan "\\$PATH\\b" query))
+    (handler-case (shacl-path-sparql g path)
+      (error (e)
+        (error 'shacl-failure
+               :shape shape :constraint constraint :focus-node focus-node :cause e
+               :reason (format nil "SHACL-SPARQL: the query uses $PATH, but the sh:path ~A ~
+                                    of the shape is no SHACL path (~A)" path e))))))
 
 (defun prop-shape-value-any (g shape predicate)
   "The first value of the full predicate IRI PREDICATE on SHAPE, or NIL."
@@ -1236,7 +1254,8 @@ or reassigns a pre-bound variable with BIND, signals a SHACL-FAILURE
                    :shape shape :constraint component :focus-node focus-node
                    :reason "SHACL-SPARQL: BIND reassigns pre-bound variable in validator")))
         (let ((prefix-str (collect-shacl-prefixes g validator))
-              (path-text (when path (shacl-path-sparql g path))))
+              (path-text (shacl-query-path-text g path (or select-q ask-q "")
+                                                shape component focus-node)))
           (flet ((substitute-params (q)
                    (let ((result (remove #\Return q)))
                      ;; Replace $this with value (SHACL B.3.4.2)
@@ -1595,9 +1614,10 @@ results and signals a SHACL-ILL-FORMED-SHAPE-WARNING."
       ;; Pre-binding per SHACL B.3.4.2: substitute variables with values
       (let ((fixed-query (shacl-replace-var
                           "\\$this\\b" clean-query (shacl-sparql-term focus-node))))
-        (when path
-          (setf fixed-query (shacl-replace-var "\\$PATH\\b" fixed-query
-                                               (shacl-path-sparql g path))))
+        (let ((path-text (shacl-query-path-text g path clean-query
+                                                shape constraint focus-node)))
+          (when path-text
+            (setf fixed-query (shacl-replace-var "\\$PATH\\b" fixed-query path-text))))
         (setf fixed-query (cl-ppcre:regex-replace-all
                            "\\$shapesGraph" fixed-query
                            (format nil "<~A>" shapes-graph-uri)))

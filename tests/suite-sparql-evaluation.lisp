@@ -831,6 +831,77 @@ was written with; STR and DATATYPE are unchanged"
       (is (equal "1e400" (ariadne::lit-val (first row))))
       (is (equal (sev-xsd "double") (second row))))))
 
+(test sparql-promotion-beyond-float-range
+  "An integer or decimal beyond the float range that is compared or
+computed with an xsd:float or xsd:double is promoted to that type first,
+which gives an infinity of its sign (XPath numeric type promotion): it
+is greater than 1, equal to INF, and times 1 is INF. MAX keeps the
+integer. Before, the promotion signalled an overflow, so the FILTER was
+false and the value unbound"
+  (let ((g (make-graph :name "sev-promote"))
+        (big "1000000000000000000000000000000000000000000")
+        (huge (format nil "1~A" (make-string 400 :initial-element #\0))))
+    (flet ((ask (filter)
+             (sparql-via-algebra g (format nil "PREFIX xsd: <~A> ASK { FILTER(~A) }" *sev-xsd* filter)))
+           (str (expr)
+             (ariadne::lit-val
+              (first (first (sev-query g "" :select (format nil "(STR(~A) AS ?m)" expr)))))))
+      (dolist (case `((,(format nil "~A > \"1\"^^xsd:float" big) t)
+                      (,(format nil "-~A < \"1\"^^xsd:float" big) t)
+                      (,(format nil "~A.0 > \"1\"^^xsd:float" big) t)
+                      (,(format nil "~A = \"INF\"^^xsd:float" big) t)
+                      (,(format nil "~A < \"1e300\"^^xsd:double" big) t)
+                      (,(format nil "~A > \"1\"^^xsd:double" huge) t)
+                      (,(format nil "-~A = \"-INF\"^^xsd:double" huge) t)))
+        (is (eq (second case) (ask (first case))) "FILTER(~A)" (first case)))
+      (is (equal "INF" (str (format nil "~A * \"1\"^^<~A>" big (sev-xsd "float")))))
+      (is (equal "-INF" (str (format nil "-~A + \"1\"^^<~A>" huge (sev-xsd "double")))))
+      (is (equal (list (parse-integer big))
+                 (mapcar #'ariadne::lit-val
+                         (first (sev-query g (format nil "VALUES ?v { ~A \"1\"^^<~A> }" big (sev-xsd "float"))
+                                           :select "(MAX(?v) AS ?m)"))))))))
+
+(test sparql-large-computed-decimal
+  "A computed non-integer xsd:decimal too large for a single float is held
+as a double float, as the importers store such a decimal, with its exact
+lexical form. Before, the expression was unbound"
+  (let* ((g (make-graph :name "sev-bigdec"))
+         (lexical "100000000000000000000000000000000000000000.5")
+         (m (first (first (sev-query g "" :select (format nil "((~A + 0) AS ?m)" lexical))))))
+    (is (ariadne::rdf-literal-p m))
+    (is (typep (ariadne::lit-val m) 'double-float))
+    (is (equal (sev-xsd "decimal") (ariadne::rdf-literal-datatype m)))
+    (is (equal lexical (ariadne::literal-lexical-form m)))
+    (is (equal `((,lexical))
+               (mapcar (lambda (r) (mapcar #'ariadne::lit-val r))
+                       (sev-query g "" :select (format nil "(STR(~A * 1.0) AS ?m)" lexical)))))
+    (is (eq t (sparql-via-algebra g (format nil "ASK { FILTER(~A + 0 > ~A) }" lexical
+                                            "100000000000000000000000000000000000000000.25"))))))
+
+(test sparql-exact-value-read-once
+  "The exact value of an xsd:decimal or xsd:double literal is read from
+its lexical form once and kept in the literal, so ORDER BY and aggregates
+don't parse it again for every comparison; the kept value is the exact
+one"
+  (let ((g (make-graph :name "sev-exact-once")))
+    (import-turtle g (format nil "@prefix ex: <~A> . @prefix xsd: <~A> .
+ex:a ex:d 918273.6450192837 . ex:b ex:d 918274.000000000000000000001 .
+ex:a ex:f \"0.3172839506e0\"^^xsd:double . ex:b ex:f \"4.7515e5\"^^xsd:double ."
+                             *sev-ns* *sev-xsd*))
+    (flet ((objects (p) (mapcar #'triple-object (get-triples g :predicate (sev-iri p)))))
+      ;; Values no other test uses, as literals are interned
+      (is (every (lambda (o) (null (ariadne::rdf-literal-exact o))) (append (objects "d") (objects "f"))))
+      (is (equal '("a" "b")
+                 (mapcar (lambda (r) (sev-local (first r)))
+                         (sparql-via-algebra
+                          g (format nil "PREFIX ex: <~A> SELECT ?s WHERE { ?s ex:d ?v } ORDER BY ?v"
+                                    *sev-ns*)))))
+      (sev-query g "?s ex:f ?v" :select "(SUM(?v) AS ?m)")
+      (is (equal '(9182736450192837/10000000000 918274000000000000000000001/1000000000000000000000)
+                 (sort (mapcar #'ariadne::rdf-literal-exact (objects "d")) #'<)))
+      (is (equal '(0.3172839506d0 475150.0d0)
+                 (sort (mapcar #'ariadne::rdf-literal-exact (objects "f")) #'<))))))
+
 ;;; ==========================================================================
 ;;; Evaluation cost. Each test counts the triple lookups (GET-TRIPLES calls)
 ;;; one query makes, which is deterministic, unlike time. The limits are
