@@ -407,6 +407,25 @@ starts from 2026-12-29; changes before that are only in the git history
 
 ### Fixed
 
+- **SHACL: `sh:qualifiedValueShapesDisjoint` takes its sibling shapes
+  as SHACL 4.7.3 defines them.** The sibling shapes of a property shape
+  are now the `sh:qualifiedValueShape` values of all `sh:property`
+  shapes, whatever their `sh:path`, of every shape in the graph that has
+  the property shape as an `sh:property` value, minus the property
+  shape's own `sh:qualifiedValueShape`. Before, only the `sh:property`
+  shapes with the same `sh:path` of the one node shape being validated
+  were used, and another property shape that reused the same
+  `sh:qualifiedValueShape` node made that node a sibling of itself. This
+  changes validation outcomes. A value that conforms to a sibling shape
+  with a different path, or to a sibling shape under another parent
+  shape, no longer counts toward `sh:qualifiedMinCount` and
+  `sh:qualifiedMaxCount`, so shapes that conformed can now report
+  `sh:QualifiedMinCountConstraintComponent` results, and
+  `sh:QualifiedMaxCountConstraintComponent` results can go away. A
+  value that conforms to a `sh:qualifiedValueShape` node that another
+  property shape of the same parent reuses no longer excludes itself, so
+  it now counts: `sh:qualifiedMinCount` results can go away there and
+  `sh:qualifiedMaxCount` results can appear.
 - **Turtle: relative IRIs are resolved as RFC 3986 section 5.2 says.**
   They were appended to the base IRI as text, so `<../x>` kept the dot
   segment, `<x>` with a base such as `http://example.org/data.ttl` became

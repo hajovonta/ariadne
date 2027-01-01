@@ -229,8 +229,11 @@ PATH can be a simple URI or a blank node with path operators."
   "Check the property shape PROP-SHAPE against FOCUS-NODE. Returns list of
 violations; their sh:sourceShape is PROP-SHAPE (SHACL 3.6.2). SHAPE is
 the shape that has PROP-SHAPE as an sh:property value (PROP-SHAPE itself
-when it is validated on its own); sh:qualifiedValueShapesDisjoint looks up
-the sibling property shapes there."
+when it is validated on its own). It is not used for the sibling shapes
+of sh:qualifiedValueShapesDisjoint: SHACL 4.7.3 takes them from every
+shape in G that has PROP-SHAPE as an sh:property value, so the result
+does not depend on which parent led to PROP-SHAPE."
+  (declare (ignorable shape))
   (let* ((path (prop-shape-path g prop-shape))
          ;; Value nodes are a set (SHACL 3.7): a path can reach a node twice
          (values (remove-duplicates (resolve-path-values g focus-node path)
@@ -429,16 +432,19 @@ the sibling property shapes there."
         (let* ((qmin (lit-val (prop-shape-value g prop-shape "qualifiedMinCount")))
                (qmax (lit-val (prop-shape-value g prop-shape "qualifiedMaxCount")))
                (disjoint-p (shacl-true-p (prop-shape-value g prop-shape "qualifiedValueShapesDisjoint")))
-               ;; Find sibling qualified shapes (same parent, same path, different qualifiedValueShape)
+               ;; Sibling shapes (SHACL 4.7.3): the values of
+               ;; sh:property/sh:qualifiedValueShape of every shape that
+               ;; has PROP-SHAPE as an sh:property value, whatever their
+               ;; sh:path, minus QVS itself
                (sibling-qvs (when disjoint-p
-                               (let ((parent shape)
-                                     (siblings nil))
-                                 (dolist (ps (shape-property-shapes g parent))
-                                   (when (and (not (equal ps prop-shape))
-                                              (equal (prop-shape-path g ps) path))
-                                     (let ((s-qvs (prop-shape-value g ps "qualifiedValueShape")))
-                                       (when s-qvs (push s-qvs siblings)))))
-                                 siblings)))
+                              (let ((siblings nil))
+                                (dolist (tr (get-triples g :predicate (sh-uri "property")
+                                                           :object prop-shape))
+                                  (dolist (ps (shape-property-shapes g (triple-subject tr)))
+                                    (dolist (s-qvs (prop-shape-values g ps "qualifiedValueShape"))
+                                      (unless (equal s-qvs qvs)
+                                        (pushnew s-qvs siblings :test #'equal)))))
+                                siblings)))
                (conforming (count-if (lambda (val)
                                        (and (check-value-against-subshape g val qvs)
                                             ;; If disjoint, exclude values matching siblings

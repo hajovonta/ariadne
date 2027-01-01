@@ -1010,6 +1010,78 @@ ex:a ex:p ex:v .")))
     (is (= 1 (length (results-with-component results "QualifiedMinCount"))))
     (is (equal (ex "PS1") (getf (first results) :source-shape)))))
 
+(test shacl-qualified-disjoint-sibling-other-path
+  "The sibling shapes of sh:qualifiedValueShapesDisjoint are the
+sh:property/sh:qualifiedValueShape values of the parent whatever their
+sh:path (SHACL 4.7.3): ex:v conforms to the sibling of ex:PS2 and does
+not count for ex:PS1"
+  (let ((results (shacl-results-of "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ;
+  sh:property ex:PS1 , ex:PS2 .
+ex:PS1 sh:path ex:p ; sh:qualifiedMinCount 1 ; sh:qualifiedValueShapesDisjoint true ;
+  sh:qualifiedValueShape [ sh:class ex:C ] .
+ex:PS2 sh:path ex:q ; sh:qualifiedValueShapesDisjoint true ;
+  sh:qualifiedValueShape [ sh:class ex:D ] .
+ex:a ex:p ex:v .
+ex:v a ex:C , ex:D .")))
+    (is (= 1 (length results)))
+    (is (= 1 (length (results-with-component results "QualifiedMinCount"))))
+    (is (equal (ex "PS1") (getf (first results) :source-shape)))))
+
+(test shacl-qualified-disjoint-sibling-other-parent
+  "Every shape that has the property shape as an sh:property value
+contributes sibling shapes (SHACL 4.7.3), also a parent that does not
+target the focus node: ex:PS1 is reached only through ex:S1, and its
+sibling under ex:S2 still excludes ex:v"
+  (let ((results (shacl-results-of "
+ex:S1 a sh:NodeShape ; sh:targetNode ex:a ; sh:property ex:PS1 .
+ex:S2 a sh:NodeShape ; sh:property ex:PS1 , ex:PS2 .
+ex:PS1 sh:path ex:p ; sh:qualifiedMinCount 1 ; sh:qualifiedValueShapesDisjoint true ;
+  sh:qualifiedValueShape [ sh:class ex:C ] .
+ex:PS2 sh:path ex:p ; sh:qualifiedValueShapesDisjoint true ;
+  sh:qualifiedValueShape [ sh:class ex:D ] .
+ex:a ex:p ex:v .
+ex:v a ex:C , ex:D .")))
+    (is (= 1 (length results)))
+    (is (= 1 (length (results-with-component results "QualifiedMinCount"))))
+    (is (equal (ex "PS1") (getf (first results) :source-shape)))))
+
+(test shacl-qualified-disjoint-shared-qualified-value-shape
+  "A qualified value shape is not its own sibling (SHACL 4.7.3 removes
+the sh:qualifiedValueShape of the shape itself), also when another
+property shape of the parent reuses the same node: ex:v still counts"
+  (let ((results (shacl-results-of "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ;
+  sh:property ex:PS1 , ex:PS2 .
+ex:PS1 sh:path ex:p ; sh:qualifiedMinCount 1 ; sh:qualifiedValueShapesDisjoint true ;
+  sh:qualifiedValueShape ex:Q .
+ex:PS2 sh:path ex:p ; sh:qualifiedMaxCount 5 ; sh:qualifiedValueShapesDisjoint true ;
+  sh:qualifiedValueShape ex:Q .
+ex:Q sh:class ex:C .
+ex:a ex:p ex:v .
+ex:v a ex:C .")))
+    (is (null results))))
+
+(test shacl-qualified-disjoint-sibling-not-matched
+  "Values that conform to no sibling shape all count: with siblings under
+another path and another parent, ex:v and ex:w both conform to
+[ sh:class ex:C ], which exceeds sh:qualifiedMaxCount 1"
+  (let ((results (shacl-results-of "
+ex:S1 a sh:NodeShape ; sh:targetNode ex:a ; sh:property ex:PS1 , ex:PS2 .
+ex:S2 a sh:NodeShape ; sh:property ex:PS1 , ex:PS3 .
+ex:PS1 sh:path ex:p ; sh:qualifiedMaxCount 1 ; sh:qualifiedValueShapesDisjoint true ;
+  sh:qualifiedValueShape [ sh:class ex:C ] .
+ex:PS2 sh:path ex:q ; sh:qualifiedValueShapesDisjoint true ;
+  sh:qualifiedValueShape [ sh:class ex:D ] .
+ex:PS3 sh:path ex:p ; sh:qualifiedValueShapesDisjoint true ;
+  sh:qualifiedValueShape [ sh:class ex:E ] .
+ex:a ex:p ex:v , ex:w .
+ex:v a ex:C .
+ex:w a ex:C .")))
+    (is (= 1 (length results)))
+    (is (= 1 (length (results-with-component results "QualifiedMaxCount"))))
+    (is (equal (ex "PS1") (getf (first results) :source-shape)))))
+
 ;;; ==========================================================================
 ;;; sh:datatype and sh:pattern on values added as bare Lisp values
 ;;; ==========================================================================

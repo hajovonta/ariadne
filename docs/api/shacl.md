@@ -18,6 +18,8 @@ Validate graph G against all SHACL shapes defined within it. Shapes and data can
 
 The boolean parameters `sh:uniqueLang`, `sh:closed`, `sh:deactivated`, `sh:qualifiedValueShapesDisjoint` and `sh:optional` are on only when their value is `true` (or `"true"^^xsd:boolean`). `"1"^^xsd:boolean` has the value true but is a different RDF term, and does not turn them on, as the W3C test `uniqueLang-002` requires.
 
+**`sh:qualifiedValueShapesDisjoint`:** the sibling shapes are those SHACL 4.7.3 defines: the `sh:qualifiedValueShape` values of all `sh:property` shapes of every shape in the graph that has the property shape as an `sh:property` value, whatever their `sh:path`, minus the property shape's own `sh:qualifiedValueShape` node. A parent shape counts even when it does not target the focus node, and a property shape that no shape has as an `sh:property` value has no sibling shapes. A value that conforms to any sibling shape does not count toward `sh:qualifiedMinCount` and `sh:qualifiedMaxCount`.
+
 **Shape properties:** `sh:severity` (any IRI; the default is `sh:Violation`) and `sh:message` (one or more literals, language tags kept) apply to every result of the shape's constraints. Message templates such as `{?value}` are not filled in.
 
 **`sh:closed`:** only the paths of the shape's `sh:property` shapes and the `sh:ignoredProperties` are allowed. `rdf:type` is not allowed implicitly; list it in `sh:ignoredProperties` if the shape's focus nodes have types.
