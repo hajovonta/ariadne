@@ -26,12 +26,18 @@
         (close stream)
         (setf (graph-txlog-stream g) nil)))))
 
+(defun write-txlog-entry (op s p o stream)
+  "Write the log entry (OP S P O) to STREAM in the file format of
+persistence.lisp: an RDF literal or NaN object as PERSISTED-OBJECT-FIELDS
+writes it."
+  (prin1 (list* op s p (persisted-object-fields o)) stream)
+  (terpri stream))
+
 (defun txlog-write (g op s p o)
   "Write a log entry if txlog is active."
   (let ((stream (graph-txlog-stream g)))
     (when stream
-      (prin1 (list op s p o) stream)
-      (terpri stream)
+      (write-txlog-entry op s p o stream)
       (force-output stream))))
 
 (defun replay-txlog (g path)
@@ -41,7 +47,8 @@
       ;; #. in the log must not run code (see read-persisted-form)
       (loop for entry = (read-persisted-form s nil nil)
             while entry do
-            (destructuring-bind (op subj pred obj) entry
-              (case op
-                (:add (add-triple g subj pred obj))
-                (:remove (remove-triple g subj pred obj))))))))
+            (destructuring-bind (op subj pred obj &rest more) entry
+              (let ((obj (persisted-object (cons obj more) entry)))
+                (case op
+                  (:add (add-triple g subj pred obj))
+                  (:remove (remove-triple g subj pred obj)))))))))

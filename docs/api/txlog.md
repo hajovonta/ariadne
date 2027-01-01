@@ -24,7 +24,7 @@ Stop logging and close the log file.
 (replay-txlog graph path)
 ```
 
-Replay a transaction log file to reconstruct graph state. Use after loading a base snapshot to apply incremental changes.
+Replay a transaction log file to reconstruct graph state. Use after loading a base snapshot to apply incremental changes. Each line of the log is one add or remove in the file format of [`save-graph`](persistence.md#file-format); RDF literals are read back as the same interned (`eq`) literals, so a logged removal of a literal removes it. The log is read without running code, as `load-graph` reads a saved graph.
 
 ### Example
 

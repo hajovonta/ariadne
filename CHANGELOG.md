@@ -162,6 +162,14 @@ starts from 2026-12-29; changes before that are only in the git history
 
 ### Changed
 
+- **Saved graphs and transaction logs with RDF literals are not read by
+  earlier versions.** `save-graph` and the transaction log now write a
+  triple whose object is an RDF literal (or a NaN) as a longer entry
+  (see Fixed), which earlier versions of `load-graph` and
+  `replay-txlog` don't read. Those versions could not read such files
+  either, since they failed on the literal. Files without literals are
+  written as before.
+
 - **`import-ntriples` and `import-ntriples-file` fire triggers and
   graph events and write the transaction log.** They added their
   triples without the work `add-triple` does after adding a triple, so
@@ -606,6 +614,31 @@ starts from 2026-12-29; changes before that are only in the git history
   well.
 
 ### Fixed
+
+- **`save-graph`/`load-graph` and the transaction log round-trip RDF
+  literals.** `save-graph`, the transaction log (`start-txlog`) and
+  disk-backed graphs (`open-disk-graph`, `compact-disk-graph`) wrote an
+  RDF literal the way it prints, `#<rdf-literal 1 (lexical
+  "01")^^http://www.w3.org/2001/XMLSchema#integer>`, which the Lisp
+  reader can't read. So `load-graph`, `restore-latest-backup`,
+  `replay-txlog` and `open-disk-graph` failed with "illegal sharp macro
+  character" on any graph or log that held a literal, for example
+  anything imported from Turtle or N-Triples. A literal is now written
+  as the list of its slots, `("http://e/a" "http://e/p" 1 :DATATYPE
+  "http://www.w3.org/2001/XMLSchema#integer" :LEXICAL "01")`, and read
+  back with `intern-literal`, so the loaded literal is `eq` to the one
+  the importers and SPARQL make: datatype, language tag and kept lexical
+  form are preserved, and `has-triple-p`, SPARQL and logged removals find
+  it. A NaN, such as the one SPARQL computes for `0e0/0e0`, made
+  `save-graph` signal `print-not-readable`; it is now written `NIL :nan
+  :double-float`. Entries of other objects are written as before, so
+  files written by earlier versions load unchanged, and the
+  `#<rdf-literal ...>` notation those versions wrote for literals is now
+  read as the literal it stands for, so those files can be loaded as
+  well. The files are still read without running code: `#.` is accepted
+  only before the float infinity constants, and any other `#<` signals a
+  reader error. The file format is described in
+  `docs/api/persistence.md`.
 
 - **SPARQL `ABS`, `ROUND`, `CEIL` and `FLOOR` give exact integer
   results.** The result of these functions on a decimal or double was

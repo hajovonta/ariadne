@@ -48,3 +48,19 @@
            (backup-graph g *test-backup-dir*)
            (is (= 2 (length (list-backups *test-backup-dir*)))))
       (cleanup-test-backup-dir))))
+
+(test backup-restore-literals
+  "restore-latest-backup reads back the RDF literals of the backup"
+  (let ((g (make-graph :name "test"))
+        (int (intern-literal 1 "http://www.w3.org/2001/XMLSchema#integer" nil "01"))
+        (lang (intern-literal "chat" "http://www.w3.org/1999/02/22-rdf-syntax-ns#langString" "fr")))
+    (add-triple g "http://ex.org/s" "http://ex.org/int" int)
+    (add-triple g "http://ex.org/s" "http://ex.org/lang" lang)
+    (unwind-protect
+         (progn
+           (backup-graph g *test-backup-dir*)
+           (let ((g2 (restore-latest-backup *test-backup-dir*)))
+             (is (= 2 (triple-count g2)))
+             (is-true (has-triple-p g2 "http://ex.org/s" "http://ex.org/int" int))
+             (is-true (has-triple-p g2 "http://ex.org/s" "http://ex.org/lang" lang))))
+      (cleanup-test-backup-dir))))

@@ -86,3 +86,32 @@
              (is (= 50 (triple-count g)))
              (close-disk-graph g)))
       (ignore-errors (delete-file path)))))
+
+(test disk-graph-literals-survive-reopen-and-compact
+  "A disk-backed graph reads back the RDF literals it logged, before and
+after compact-disk-graph rewrites its file"
+  (let ((path (tmp-db-path))
+        (int (intern-literal 1 "http://www.w3.org/2001/XMLSchema#integer" nil "01"))
+        (lang (intern-literal "chat" "http://www.w3.org/1999/02/22-rdf-syntax-ns#langString" "fr"))
+        (dec (intern-literal 1.5 "http://www.w3.org/2001/XMLSchema#decimal" nil "1.50")))
+    (unwind-protect
+         (progn
+           (let ((g (open-disk-graph path)))
+             (add-triple g "http://ex.org/s" "http://ex.org/int" int)
+             (add-triple g "http://ex.org/s" "http://ex.org/lang" lang)
+             (add-triple g "http://ex.org/s" "http://ex.org/dec" dec)
+             (remove-triple g "http://ex.org/s" "http://ex.org/dec" dec)
+             (close-disk-graph g))
+           (let ((g (open-disk-graph path)))
+             (is (= 2 (triple-count g)))
+             (is-true (has-triple-p g "http://ex.org/s" "http://ex.org/int" int))
+             (is-true (has-triple-p g "http://ex.org/s" "http://ex.org/lang" lang))
+             (compact-disk-graph g)
+             (close-disk-graph g))
+           (is-false (search "#<" (uiop:read-file-string path)))
+           (let ((g (open-disk-graph path)))
+             (is (= 2 (triple-count g)))
+             (is-true (has-triple-p g "http://ex.org/s" "http://ex.org/int" int))
+             (is-true (has-triple-p g "http://ex.org/s" "http://ex.org/lang" lang))
+             (close-disk-graph g)))
+      (ignore-errors (delete-file path)))))

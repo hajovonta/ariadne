@@ -787,7 +787,7 @@ The snapshot captured at `begin-transaction` can be inspected:
 
 ## 8. Persistence
 
-Save and load graphs to disk. Uses CL's `print`/`read` for full type preservation — strings, numbers, symbols, and keywords all survive the roundtrip.
+Save and load graphs to disk. Uses CL's `print`/`read` for full type preservation: strings, numbers, symbols, keywords and RDF literals (datatype, language tag and lexical form) all survive the roundtrip. See the [file format](api/persistence.md#file-format).
 
 ```lisp
 ;; Save

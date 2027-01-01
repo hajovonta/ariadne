@@ -32,8 +32,7 @@
     ;; Rewrite file
     (with-open-file (s path :direction :output :if-exists :supersede)
       (dolist (tr (get-triples g))
-        (prin1 (list :add (triple-subject tr) (triple-predicate tr) (triple-object tr)) s)
-        (terpri s)))
+        (write-txlog-entry :add (triple-subject tr) (triple-predicate tr) (triple-object tr) s)))
     ;; Reopen for appending
     (let ((stream (open path :direction :output
                              :if-exists :append
