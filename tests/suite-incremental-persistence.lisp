@@ -71,3 +71,30 @@
            (signals reader-error (replay-txlog g *test-log-path*))
            (is (= 0 (triple-count g))))
       (when (probe-file *test-log-path*) (delete-file *test-log-path*)))))
+
+(test txlog-replays-float-infinities
+  "txlog-write writes a bare float infinity as #.SB-EXT:...-INFINITY and
+replay-txlog reads it back; #. with any other symbol is refused"
+  #-sbcl (fiveam:skip "float infinity constants are SBCL's")
+  #+sbcl
+  (let ((g (make-graph))
+        (inf sb-ext:double-float-positive-infinity)
+        (-inf sb-ext:single-float-negative-infinity))
+    (unwind-protect
+         (progn
+           (when (probe-file *test-log-path*) (delete-file *test-log-path*))
+           (start-txlog g *test-log-path*)
+           (add-triple g "a" "p" inf)
+           (add-triple g "b" "p" -inf)
+           (stop-txlog g)
+           (let ((g2 (make-graph)))
+             (replay-txlog g2 *test-log-path*)
+             (is (= 2 (triple-count g2)))
+             (is (eql inf (triple-object (first (get-triples g2 :subject "a")))))
+             (is (eql -inf (triple-object (first (get-triples g2 :subject "b"))))))
+           (with-open-file (s *test-log-path* :direction :output :if-exists :supersede)
+             (write-string "(:add \"a\" \"b\" #.cl:*package*)" s))
+           (let ((g3 (make-graph)))
+             (signals reader-error (replay-txlog g3 *test-log-path*))
+             (is (= 0 (triple-count g3)))))
+      (when (probe-file *test-log-path*) (delete-file *test-log-path*)))))

@@ -111,3 +111,30 @@
              (write-string "(:name \"x\" :triples ((\"a\" \"b\" #.(+ 40 2))))" s))
            (signals reader-error (load-graph path)))
       (when (probe-file path) (delete-file path)))))
+
+(test save-and-load-float-infinities
+  "save-graph writes a bare float infinity as #.SB-EXT:...-INFINITY and
+load-graph reads it back; #. with any other symbol is refused"
+  #-sbcl (fiveam:skip "float infinity constants are SBCL's")
+  #+sbcl
+  (let ((g (make-graph))
+        (path (merge-pathnames "test-data/test-infinity.ariadne"
+                               (asdf:system-source-directory :ariadne-tests)))
+        (values (list sb-ext:double-float-positive-infinity
+                      sb-ext:double-float-negative-infinity
+                      sb-ext:single-float-positive-infinity
+                      sb-ext:single-float-negative-infinity)))
+    (unwind-protect
+         (progn
+           (loop for v in values for i from 0
+                 do (add-triple g (format nil "s~D" i) "p" v))
+           (save-graph g path)
+           (let ((g2 (load-graph path)))
+             (is (= 4 (triple-count g2)))
+             (loop for v in values for i from 0
+                   do (is (eql v (triple-object
+                                  (first (get-triples g2 :subject (format nil "s~D" i))))))))
+           (with-open-file (s path :direction :output :if-exists :supersede)
+             (write-string "(:name \"x\" :triples ((\"a\" \"b\" #.cl:*package*)))" s))
+           (signals reader-error (load-graph path)))
+      (when (probe-file path) (delete-file path)))))

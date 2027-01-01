@@ -15,11 +15,54 @@
                                     (get-triples g)))
              s))))
 
+;;; Files written by save-graph and txlog-write are read back with READ.
+;;; #. must not run code from them, but SBCL has no other readable
+;;; notation for float infinities and prints a bare one as
+;;; #.SB-EXT:DOUBLE-FLOAT-POSITIVE-INFINITY. The persistence readtable
+;;; therefore accepts #. followed by one of these constant names and
+;;; signals a reader error for anything else.
+
+(defparameter *persisted-float-constants*
+  '(#+sbcl sb-ext:single-float-positive-infinity
+    #+sbcl sb-ext:single-float-negative-infinity
+    #+sbcl sb-ext:double-float-positive-infinity
+    #+sbcl sb-ext:double-float-negative-infinity)
+  "Constants whose names may follow #. in a saved graph or transaction log.")
+
+(define-condition persisted-read-eval-error (reader-error)
+  ((form :initarg :form :reader persisted-read-eval-error-form))
+  (:report (lambda (c s)
+             (format s "#.~S in a saved graph or transaction log is not read: ~
+                        only float infinity constants are accepted after #."
+                     (persisted-read-eval-error-form c)))))
+
+(defun read-persisted-float-constant (stream subchar arg)
+  "#. reader for persisted files: returns the value of a float infinity
+constant and signals PERSISTED-READ-EVAL-ERROR for any other form."
+  (declare (ignore subchar arg))
+  (let ((form (let ((*read-eval* nil)) (read stream t nil t))))
+    (cond (*read-suppress* nil)
+          ((and (symbolp form) (member form *persisted-float-constants*))
+           (symbol-value form))
+          (t (error 'persisted-read-eval-error :stream stream :form form)))))
+
+(defparameter *persistence-readtable*
+  (let ((rt (copy-readtable nil)))
+    (set-dispatch-macro-character #\# #\. #'read-persisted-float-constant rt)
+    rt)
+  "Standard readtable whose #. only reads float infinity constants.")
+
+(defun read-persisted-form (stream &optional (eof-error-p t) eof-value)
+  "Read one form written by save-graph or txlog-write from STREAM without
+running code from it."
+  (let ((*readtable* *persistence-readtable*)
+        (*read-eval* nil))
+    (read stream eof-error-p eof-value)))
+
 (defun load-graph (path)
   "Load graph from disk."
   (let ((data (with-open-file (s path :direction :input)
-                (let ((*read-eval* nil)) ; #. in the file must not run code
-                  (read s)))))
+                (read-persisted-form s)))) ; #. in the file must not run code
     (let ((g (make-graph :name (getf data :name))))
       (dolist (tr (getf data :triples))
         (add-triple g (first tr) (second tr) (third tr)))

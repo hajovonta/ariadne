@@ -451,7 +451,11 @@ starts from 2026-12-29; changes before that are only in the git history
   the Lisp query DSL's casts `xsd:integer`, `xsd:decimal`, `xsd:float`
   and `xsd:double` of a string value (a DSL filter that cast a value from
   the data ran code in it; SPARQL's casts were not affected),
-  `load-graph` and `replay-txlog`.
+  `load-graph` and `replay-txlog`. `load-graph` and `replay-txlog` still
+  read a bare float infinity (added with `add-triple`), which SBCL can
+  only write as `#.SB-EXT:DOUBLE-FLOAT-POSITIVE-INFINITY`: after `#.`
+  they accept the four `SB-EXT` single and double float infinity
+  constants and nothing else.
 - **SPARQL: joins compared literals by value only.** Joins between
   groups, OPTIONAL, MINUS, VALUES and EXISTS joined two literals with the
   same value whatever their datatype or language tag, so
