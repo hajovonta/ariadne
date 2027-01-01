@@ -3,10 +3,35 @@
 
 (in-package #:ariadne)
 
-(defvar *blank-counter* 0)
-
 (defvar *rdf-xml-string-literals* nil
   "Bound by IMPORT-RDF-XML :STRING-LITERALS.")
+
+(defvar *rdf-xml-fresh-bnode* nil
+  "Bound by IMPORT-RDF-XML to a function of no arguments that returns a new
+blank node label _:rdfxmlN for the target graph.")
+
+(defvar *rdf-xml-node-id-node* nil
+  "Bound by IMPORT-RDF-XML to a function from an rdf:nodeID value to the
+blank node it names in the target graph.")
+
+(defun rdf-xml-fresh-bnode ()
+  "A new blank node for a node element or property without rdf:about or
+rdf:nodeID (see *RDF-XML-FRESH-BNODE*)."
+  (funcall *rdf-xml-fresh-bnode*))
+
+(defun rdf-xml-node-id-node (node-id)
+  "The blank node the rdf:nodeID NODE-ID names (see *RDF-XML-NODE-ID-NODE*)."
+  (funcall *rdf-xml-node-id-node* node-id))
+
+(defun rdf-xml-document-node-ids (element table)
+  "Add _:ID to the hash table TABLE for every rdf:nodeID=\"ID\" on ELEMENT
+and the elements in it."
+  (let ((id (rdf-attr element "nodeID")))
+    (when id (setf (gethash (concatenate 'string "_:" id) table) t)))
+  (stp:do-children (c element)
+    (when (typep c 'stp:element)
+      (rdf-xml-document-node-ids c table)))
+  table)
 
 (defun rdf-attr (element local-name)
   "Get attribute value by local-name in the RDF namespace."
@@ -26,25 +51,59 @@
   "Get full URI for an element (namespace + local-name)."
   (concatenate 'string (stp:namespace-uri element) (stp:local-name element)))
 
-(defun import-rdf-xml (g data &key base-uri string-literals)
+(defun import-rdf-xml (g data &key base-uri string-literals reuse-bnode-labels)
   "Import RDF/XML format string into graph G. A plain literal is stored as
 a Lisp string (which can't be told apart from an IRI), or, with
-STRING-LITERALS, as an xsd:string literal like IMPORT-TURTLE stores it."
+STRING-LITERALS, as an xsd:string literal like IMPORT-TURTLE stores it.
+
+Blank nodes: rdf:nodeID=\"x\" names the blank node _:x throughout the
+document, unless G already has a node _:x; then it names a fresh _:rdfxmlN,
+since the blank nodes of two documents are different nodes. With
+REUSE-BNODE-LABELS true it is always _:x, the node G may already have (the
+behaviour of earlier versions). A node element or property without
+rdf:about or rdf:nodeID gets a label _:rdfxmlN, with n greater than every
+n generated before for G (RESERVE-BNODE-NUMBER), skipping labels of the
+document's rdf:nodeID values and nodes G has."
   (let* ((*rdf-xml-string-literals* string-literals)
          (rdf-type "http://www.w3.org/1999/02/22-rdf-syntax-ns#type")
          (doc (cxml:parse data (stp:make-builder)))
-         (root (stp:document-element doc)))
+         (root (stp:document-element doc))
+         (document-labels (rdf-xml-document-node-ids root (make-hash-table :test 'equal)))
+         (node-id-nodes (make-hash-table :test 'equal))
+         (*rdf-xml-fresh-bnode*
+           (lambda ()
+             (loop for n = (reserve-bnode-number g "rdfxml" 0)
+                   for label = (format nil "_:rdfxml~D" n)
+                   unless (or (gethash label document-labels) (graph-has-term-p g label))
+                     return label)))
+         (*rdf-xml-node-id-node*
+           (lambda (node-id)
+             (let ((label (concatenate 'string "_:" node-id)))
+               ;; Decided at the first occurrence, before this import adds
+               ;; anything with the label
+               (or (gethash label node-id-nodes)
+                   (setf (gethash label node-id-nodes)
+                         (if (and (not reuse-bnode-labels) (graph-has-term-p g label))
+                             (rdf-xml-fresh-bnode)
+                             label)))))))
     (stp:do-children (desc root)
       (when (typep desc 'stp:element)
         (import-rdf-xml-description g desc rdf-type base-uri)))))
 
-(defun import-rdf-xml-description (g desc rdf-type &optional base-uri)
-  "Import one rdf:Description (or typed node) element."
-  (let* ((about (rdf-attr desc "about"))
-         (node-id (rdf-attr desc "nodeID"))
-         (subject (or (and about (if (and base-uri (zerop (length about))) base-uri about))
-                      (when node-id (concatenate 'string "_:" node-id))
-                      (format nil "_:rdfxml~A" (incf *blank-counter*)))))
+(defun rdf-xml-node-element-subject (desc base-uri)
+  "The node the node element DESC describes: its rdf:about, the blank node
+of its rdf:nodeID, or a new blank node."
+  (let ((about (rdf-attr desc "about"))
+        (node-id (rdf-attr desc "nodeID")))
+    (or (and about (if (and base-uri (zerop (length about))) base-uri about))
+        (when node-id (rdf-xml-node-id-node node-id))
+        (rdf-xml-fresh-bnode))))
+
+(defun import-rdf-xml-description (g desc rdf-type &optional base-uri subject)
+  "Import one rdf:Description (or typed node) element, about SUBJECT when
+given (the node a property element already links to), else about
+RDF-XML-NODE-ELEMENT-SUBJECT."
+  (let* ((subject (or subject (rdf-xml-node-element-subject desc base-uri))))
     ;; Typed node
     (unless (string= (stp:local-name desc) "Description")
       (add-triple g subject rdf-type (elem-uri desc)))
@@ -65,23 +124,19 @@ object, whose properties are the property's children (recursively)."
         (cond
           (resource (add-triple g subject pred
                                 (if (and base-uri (zerop (length resource))) base-uri resource)))
-          (prop-nid (add-triple g subject pred (concatenate 'string "_:" prop-nid)))
+          (prop-nid (add-triple g subject pred (rdf-xml-node-id-node prop-nid)))
           ((and parse-type (string= parse-type "Resource"))
-           (let ((bnode (format nil "_:rdfxml~A" (incf *blank-counter*))))
+           (let ((bnode (rdf-xml-fresh-bnode)))
              (add-triple g subject pred bnode)
              (import-rdf-xml-properties g bnode prop rdf-type base-uri)))
-          ;; Nested element children → object is a resource
+          ;; Nested node element: the object is the node it describes,
+          ;; and the element's own properties are about that same node
           ((some (lambda (c) (typep c 'stp:element)) (stp:list-children prop))
            (stp:do-children (child prop)
              (when (typep child 'stp:element)
-               (let ((obj-about (rdf-attr child "about"))
-                     (obj-nid (rdf-attr child "nodeID"))
-                     (bnode (format nil "_:rdfxml~A" (incf *blank-counter*))))
-                 (let ((obj (or obj-about
-                                (when obj-nid (concatenate 'string "_:" obj-nid))
-                                bnode)))
-                   (add-triple g subject pred obj)
-                   (import-rdf-xml-description g child rdf-type))))))
+               (let ((obj (rdf-xml-node-element-subject child base-uri)))
+                 (add-triple g subject pred obj)
+                 (import-rdf-xml-description g child rdf-type base-uri obj)))))
           ;; Literal
           (t (let ((text (child-text prop)))
                (when text

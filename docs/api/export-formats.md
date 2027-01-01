@@ -38,10 +38,15 @@ Export graph as N-Quads string, including named graph information.
 ## `import-rdf-xml`
 
 ```lisp
-(import-rdf-xml graph string)
+(import-rdf-xml graph string &key base-uri string-literals reuse-bnode-labels)
 ```
 
-Import RDF/XML data from a string (regex-based parser, no XML library dependency).
+Import RDF/XML data from a string (parsed with cxml-stp). A plain literal is stored as a Lisp string, or with `:string-literals t` as an `xsd:string` literal as `import-turtle` stores it. `:base-uri` is used for `rdf:about=""` and `rdf:resource=""`.
+
+Blank nodes:
+
+- `rdf:nodeID="x"` names the blank node `_:x` throughout the document. When the graph already has a node `_:x` (from an earlier import, say), the document's `x` names a fresh `_:rdfxmlN` instead, as the blank nodes of two documents are different nodes. With `:reuse-bnode-labels t` it is always `_:x`, the node the graph may already have.
+- A node element without `rdf:about` or `rdf:nodeID`, and the object of a property element with `rdf:parseType="Resource"`, is a new blank node `_:rdfxmlN`. A node element nested in a property element is one node: the property's object and the subject of its own properties and type. The numbers count per graph and skip labels the document writes with `rdf:nodeID` and nodes the graph already has.
 
 ## `import-json-ld`
 

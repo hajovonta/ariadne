@@ -86,3 +86,76 @@ is kept, a form outside the lexical space is ill-typed"
       (is (eq t (rdf-literal-value (obj "b"))))
       (is (equal "1" (rdf-literal-lexical (obj "b"))))
       (is (equal "TRUE" (rdf-literal-value (obj "c")))))))
+
+(defun rdf-xml-blank-nodes (g)
+  (sort (remove-duplicates
+         (loop for tr in (get-triples g)
+               append (remove-if-not #'ariadne::blank-node-p
+                                     (list (triple-subject tr) (triple-object tr))))
+         :test #'equal)
+        #'string<))
+
+(test rdf-xml-nested-node-element
+  "A node element without rdf:about inside a property element is one blank
+node: the property's object and the subject of its own properties and type"
+  (let ((g (make-graph)))
+    (import-rdf-xml g
+      "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"
+                xmlns:ex=\"http://example.org/\">
+         <rdf:Description rdf:about=\"http://example.org/a\">
+           <ex:p><rdf:Description><ex:q>1</ex:q></rdf:Description></ex:p>
+           <ex:r><ex:Thing><ex:s><rdf:Description><ex:t>2</ex:t></rdf:Description></ex:s></ex:Thing></ex:r>
+         </rdf:Description>
+       </rdf:RDF>")
+    (is (= 6 (triple-count g)))
+    (is (= 3 (length (rdf-xml-blank-nodes g))))
+    (flet ((obj (s p) (triple-object (first (get-triples g :subject s :predicate (concatenate 'string "http://example.org/" p))))))
+      (let ((b1 (obj "http://example.org/a" "p"))
+            (b2 (obj "http://example.org/a" "r")))
+        (is (equal "1" (obj b1 "q")))
+        (is-true (has-triple-p g b2 "http://www.w3.org/1999/02/22-rdf-syntax-ns#type" "http://example.org/Thing"))
+        (is (equal "2" (obj (obj b2 "s") "t")))))))
+
+(test rdf-xml-generated-labels-never-clash
+  "A blank node without rdf:about or rdf:nodeID gets a label that no
+rdf:nodeID of the document and no node of the graph has"
+  (let ((g (make-graph)))
+    (loop for i from 1 to 2000
+          do (add-triple g (format nil "_:rdfxml~D" i) "http://example.org/n" i))
+    (import-rdf-xml g
+      "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"
+                xmlns:ex=\"http://example.org/\">
+         <rdf:Description><ex:q>1</ex:q></rdf:Description>
+         <rdf:Description rdf:nodeID=\"rdfxml2001\"><ex:q>2</ex:q></rdf:Description>
+         <rdf:Description rdf:nodeID=\"rdfxml2002\"><ex:q>3</ex:q></rdf:Description>
+       </rdf:RDF>")
+    (is (= 2003 (length (rdf-xml-blank-nodes g))))
+    (is (= 3 (length (get-triples g :predicate "http://example.org/q"))))
+    (is (every (lambda (tr) (= 1 (length (get-triples g :subject (triple-subject tr)))))
+               (get-triples g :predicate "http://example.org/q")))))
+
+(test rdf-xml-node-id-per-document
+  "rdf:nodeID names one node in the document; a second import that uses the
+same rdf:nodeID gets another node, unless :reuse-bnode-labels is true;
+two imports with anonymous nodes give distinct nodes"
+  (let ((doc "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"
+                xmlns:ex=\"http://example.org/\">
+         <rdf:Description rdf:about=\"http://example.org/a\"><ex:p rdf:nodeID=\"x\"/></rdf:Description>
+         <rdf:Description rdf:nodeID=\"x\"><ex:q>1</ex:q></rdf:Description>
+         <rdf:Description><ex:q>2</ex:q></rdf:Description>
+       </rdf:RDF>"))
+    (let ((g (make-graph)))
+      (import-rdf-xml g doc)
+      (is (member "_:x" (rdf-xml-blank-nodes g) :test #'equal) "a new rdf:nodeID keeps its label")
+      (is (= 2 (length (rdf-xml-blank-nodes g))))
+      (import-rdf-xml g doc)
+      (is (= 6 (triple-count g)))
+      (is (= 4 (length (rdf-xml-blank-nodes g))))
+      (dolist (tr (get-triples g :predicate "http://example.org/p"))
+        (is (= 1 (length (get-triples g :subject (triple-object tr))))
+            "each import's rdf:nodeID=\"x\" names one node of its own")))
+    (let ((g (make-graph)))
+      (import-rdf-xml g doc)
+      (import-rdf-xml g doc :reuse-bnode-labels t)
+      (is (= 4 (triple-count g)))
+      (is (= 3 (length (rdf-xml-blank-nodes g)))))))

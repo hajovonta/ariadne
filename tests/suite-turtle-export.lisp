@@ -256,8 +256,10 @@ labelled subjects, so no triple is lost"
   (is (turtle-round-trip-p (export-test-graph "_:x ex:p _:y . _:y ex:p _:x ."))))
 
 (test export-turtle-importer-labels-avoided
-  "A kept label never collides with the _:anonN / _:listN labels
-import-turtle generates for [ ] and ( )"
+  "A blank node written with a label keeps it, also a label of the form
+_:anonN or _:listN that import-turtle generates for [ ] and ( ): the
+importer's generated labels skip the labels the document writes, so the
+output still reads back into an isomorphic graph"
   (let ((g (make-graph)))
     (add-triple g "http://example.org/a" "http://example.org/p" "_:anon1")
     (add-triple g "http://example.org/b" "http://example.org/p" "_:anon1")
@@ -270,8 +272,9 @@ import-turtle generates for [ ] and ( )"
                 "http://www.w3.org/1999/02/22-rdf-syntax-ns#nil")
     (add-triple g "http://example.org/d" "http://example.org/p" "_:list9")
     (let ((ttl (check-turtle-round-trip g)))
-      (is (not (search "_:anon1" ttl)))
-      (is (not (search "_:list9" ttl))))))
+      (is (search "_:anon1" ttl))
+      (is (search "_:list9" ttl))
+      (is (not (search "_:b1" ttl))))))
 
 (test export-turtle-invalid-blank-node-labels
   "Blank nodes whose labels are not valid BLANK_NODE_LABELs get fresh
@@ -333,13 +336,56 @@ depend on the order the triples were added in"
       (check-turtle-round-trip g1))))
 
 (test export-turtle-iri-escapes
-  "Characters IRIREF does not allow are written as \\u escapes"
+  "Characters IRIREF does not allow are written as \\u escapes in subject
+and predicate IRIs; in object position such a string is a string literal"
   (let ((g (make-graph)))
-    (add-triple g "http://example.org/a b" "http://example.org/p" "http://example.org/<c>")
+    (add-triple g "http://example.org/a b" "http://example.org/<p>" "http://example.org/<c>")
     (let ((ttl (export-turtle g)))
       (is (search "<http://example.org/a\\u0020b>" ttl))
-      (is (search "<http://example.org/\\u003Cc\\u003E>" ttl)))
-    (is (search "<http://example.org/a\\u0020b>" (export-ntriples g)))))
+      (is (search "<http://example.org/\\u003Cp\\u003E>" ttl))
+      (is (search "\"http://example.org/<c>\"" ttl)))
+    (is (search "<http://example.org/a\\u0020b>" (export-ntriples g)))
+    (is (search "<http://example.org/\\u003Cc\\u003E>" (export-ntriples g)))))
+
+(test export-turtle-object-strings-iriref-forbidden
+  "A bare object string with a scheme but a character IRIREF does not
+allow, or another control character, is written as a string literal that
+reads back, not as an escaped IRI import-turtle rejects"
+  (let ((g (make-graph))
+        (strings (list "C:\\temp" "ID:<1>" "k:a|b" "note:\"x\"" "q:a^b" "q:a`b" "q:{a}"
+                       (format nil "c:a~Cb" (code-char #x85))
+                       (format nil "c:a~Cb" (code-char 1)))))
+    (loop for s in strings
+          for i from 1
+          do (add-triple g "http://example.org/a" (format nil "http://example.org/p~D" i) s))
+    (add-triple g "http://example.org/a" "http://example.org/u" "urn:x:y")
+    (multiple-value-bind (g2 ttl err) (turtle-round-trip g)
+      (is (null err) "import-turtle signals ~A on the export:~%~A" err ttl)
+      (is (search "<urn:x:y>" ttl))
+      (is (notany (lambda (iri-start) (search iri-start ttl)) '("<C:" "<ID:" "<k:" "<note:" "<q:" "<c:"))
+          "no string is written as an IRI:~%~A" ttl)
+      (when g2
+        (loop for s in strings
+              for i from 1
+              for o = (triple-object (first (get-triples g2 :predicate (format nil "http://example.org/p~D" i))))
+              do (is (and (rdf-literal-p o) (equal +xsd-string+ (rdf-literal-datatype o))
+                          (equal s (literal-lexical-form o)))
+                     "~S read back as ~S" s o))
+        (is (equal "urn:x:y" (triple-object (first (get-triples g2 :predicate "http://example.org/u")))))))))
+
+(test export-turtle-named-graph-round-trip
+  "export-turtle output imported with :graph-name puts every triple,
+also those of inlined [ ] and ( ), into the named graph"
+  (let* ((g (export-test-graph "ex:r ex:result [ ex:path ( ex:p ex:q ) ; ex:v 1 ] ,
+    [ ex:inner [ ex:w 2 ] ] ."))
+         (ttl (export-turtle g))
+         (g2 (make-graph)))
+    (is (search "[" ttl))
+    (is (search "( ex:p ex:q )" ttl))
+    (import-turtle g2 ttl :graph-name "http://example.org/g")
+    (is (= 10 (triple-count g2)))
+    (is (= 10 (length (get-quads g2 :graph "http://example.org/g"))))
+    (is (eq t (rdf-graphs-isomorphic-p (rdf-graph-term-triples g2) (rdf-graph-term-triples g))))))
 
 ;; =============================================================================
 ;; N-Triples and N-Quads terms

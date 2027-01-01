@@ -454,14 +454,60 @@ before, N counting from :bnode-counter-start (default 0) plus one"
     (import-turtle g "<http://e/a> <http://e/p> [ <http://e/q> 1 ] ." :bnode-counter-start 10)
     (is (equal '("_:anon11") (graph-blank-nodes g)))))
 
-(test import-turtle-written-label-shared-across-imports
-  "A blank node label written in the document is kept as written, so the
-same label in two imports into one graph names one node"
+(test import-turtle-written-label-per-document
+  "A blank node label written in the document names one node in that
+document and is kept as written when the graph does not have it yet; the
+same label in a second import into the graph names another node, unless
+:reuse-bnode-labels is true"
   (let ((g (make-graph)))
     (import-turtle g "<http://e/a> <http://e/p> _:x . _:x <http://e/q> 1 .")
+    (is (equal '("_:x") (graph-blank-nodes g)) "a new label is kept as written")
     (import-turtle g "<http://e/b> <http://e/p> _:x . _:x <http://e/q> 2 .")
     (is (= 4 (triple-count g)))
-    (is (equal '("_:x") (graph-blank-nodes g)))))
+    (is (= 2 (length (graph-blank-nodes g))))
+    (is (equal '(1) (mapcar #'rdf-literal-value (objects-of g "_:x" "http://e/q")))
+        "the first document's node keeps its triples")
+    (let ((b (first (objects-of g "http://e/b" "http://e/p"))))
+      (is (not (equal "_:x" b)))
+      (is (equal '(2) (mapcar #'rdf-literal-value (objects-of g b "http://e/q")))
+          "the renamed label names one node throughout the second document")))
+  (let ((g (make-graph)))
+    (import-turtle g "<http://e/a> <http://e/p> [ <http://e/q> 1 ] .")
+    (import-turtle g "<http://e/b> <http://e/p> _:anon1 . _:anon1 <http://e/q> 2 .")
+    (is (= 2 (length (graph-blank-nodes g)))
+        "a written label equal to a label an earlier import generated"))
+  (let ((g (make-graph)))
+    (import-turtle g "<http://e/a> <http://e/p> _:x . _:x <http://e/q> 1 .")
+    (import-turtle g "<http://e/b> <http://e/p> _:x . _:x <http://e/q> 2 ." :reuse-bnode-labels t)
+    (is (= 4 (triple-count g)))
+    (is (equal '("_:x") (graph-blank-nodes g)) ":reuse-bnode-labels keeps the shared node")))
+
+(test import-turtle-graph-name-nested-triples
+  "With :graph-name every triple goes into the named graph, also those of
+[ ] after a comma, nested [ ] and collections"
+  (let ((g (make-graph)))
+    (import-turtle g "<http://e/a> <http://e/p> <http://e/o> , [ <http://e/q> 1 ] .
+<http://e/b> <http://e/p> ( 1 ( 2 ) [ <http://e/r> 3 ] ) .
+<http://e/c> <http://e/p> [ <http://e/q> [ <http://e/r> 2 ] , [ <http://e/s> 4 ] ; <http://e/t> ( 5 ) ] ."
+                   :graph-name "http://e/g")
+    (is (= 21 (triple-count g)))
+    (is (= 21 (length (get-quads g :graph "http://e/g"))))))
+
+(test import-turtle-repeated-imports-do-not-probe-earlier-labels
+  "Generated labels continue after the last one generated for the graph,
+so an import into a graph that earlier imports filled with [ ] nodes does
+not probe past all their labels"
+  (let ((g (make-graph))
+        (doc "<http://e/s> <http://e/p> [ <http://e/q> 1 ], [ <http://e/q> 2 ], [ <http://e/q> 3 ] .")
+        (calls 0))
+    (dotimes (i 200) (import-turtle g doc))
+    (sb-int:encapsulate 'ariadne::graph-has-term-p 'count-calls
+                        (lambda (f &rest args) (incf calls) (apply f args)))
+    (unwind-protect (import-turtle g doc)
+      (sb-int:unencapsulate 'ariadne::graph-has-term-p 'count-calls))
+    (is (= 603 (length (graph-blank-nodes g))))
+    (is (<= calls 3) "~D label probes for 3 generated labels" calls)
+    (is (member "_:anon603" (graph-blank-nodes g) :test #'equal))))
 
 (test import-ntriples-escapes
   "N-Triples literals and IRIs replace all escapes of the grammar,

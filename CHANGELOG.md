@@ -134,6 +134,21 @@ starts from 2026-12-29; changes before that are only in the git history
 
 ### Changed
 
+- **`import-turtle` and `import-rdf-xml` give each document its own
+  blank nodes.** A blank node label written in the document (`_:x` in
+  Turtle, `rdf:nodeID="x"` in RDF/XML) was always stored as written, so
+  the same label in two imports into one graph named one node and the
+  two documents' triples about it were merged. RDF gives every document
+  its own blank nodes. Now a written label is kept as written when the
+  graph does not have a node with that label yet, as before; when the
+  graph already has one, the label names a fresh node (`_:anonN` in
+  Turtle, `_:rdfxmlN` in RDF/XML) throughout that document. Loading one
+  document into a new graph gives the same labels as before. Code that
+  imports several documents which are meant to share blank nodes by
+  label can pass the new keyword `:reuse-bnode-labels t` to either
+  function to get the old behaviour. `import-ntriples` and
+  `import-nquads` keep labels as written, as before.
+
 - **`export-turtle` output looks different.** The output is now
   deterministic: `@prefix` lines are sorted and only the prefixes the
   output uses are declared, subjects are sorted (IRIs before blank
@@ -141,15 +156,15 @@ starts from 2026-12-29; changes before that are only in the git history
   the objects are sorted. A blank node that is the object of exactly one
   triple is written in place as `[ ... ]` (or `[]`), and a well-formed
   RDF collection as `( ... )`, instead of as a separate labelled subject.
-  Blank nodes with labels of the form `_:anonN` or `_:listN`, which
-  `import-turtle` itself generates for `[ ]` and `( )`, are written with
-  a fresh `_:bN` label so they cannot collide with those on import. The
-  SHACL namespace gets the prefix `sh`. A bare string in object position
-  that starts with an IRI scheme and has no whitespace, such as
-  `urn:x:y` or `mailto:a@example.org`, is now written as an IRI
-  (`<urn:x:y>`) instead of as a string literal; a bare string without a
-  scheme, such as `"Alice"`, is still written as a string literal, and a
-  string starting with `_:` is a blank node. A bare double float is now
+  Other blank nodes keep their labels when these are valid Turtle labels.
+  The SHACL namespace gets the prefix `sh`. A bare string in object
+  position that starts with an IRI scheme and has no whitespace, control
+  character or other character IRIREF does not allow, such as `urn:x:y`
+  or `mailto:a@example.org`, is now written as an IRI (`<urn:x:y>`)
+  instead of as a string literal; a bare string without a scheme, such as
+  `"Alice"`, or with such a character, such as `"ID:<1>"` or
+  `"C:\\temp"`, is still written as a string literal, and a string
+  starting with `_:` is a blank node. A bare double float is now
   an `xsd:double` in both `export-turtle` and `export-ntriples` (it was
   an `xsd:decimal` in N-Triples), the datatype SPARQL `DATATYPE` gives
   it.
@@ -450,13 +465,34 @@ starts from 2026-12-29; changes before that are only in the git history
   two, and two `import-turtle` calls into the same graph that both used
   `[ ]` or `( )` shared `_:anon1` and merged their triples. A generated
   label now skips every number whose label the document writes or the
-  graph already has as a node or graph name. Without such a clash the
+  graph already has as a node or graph name, and its number is greater
+  than every number generated before for the graph, so numbering
+  continues across imports into one graph and an import does not probe
+  past the labels of earlier imports.
+  For the first import into a graph and without such a clash the
   generated labels are the same as before, and `:bnode-counter-start`
   still sets the first number. Importing the same document with `[ ]` or
   `( )` twice into one graph now adds its blank nodes twice, as merging
-  two RDF documents should. A label written in the document, such as
-  `_:x`, is still kept as written, so the same label in two imports into
-  one graph is still one node.
+  two RDF documents should. For labels written in the document see the
+  entry on `:reuse-bnode-labels` under Changed.
+- **`import-turtle :graph-name` puts every triple into the named graph.**
+  The triples of a `[ ]` after a comma or inside another `[ ]`, and all
+  triples of a `( )` collection, went into the default graph instead, so
+  `<a> <p> <o> , [ <q> 1 ] . <b> <p> ( 1 ) .` put only 3 of its 6 triples
+  into the named graph. As `export-turtle` now writes nested blank nodes
+  and lists in place, reading a SHACL validation report back into a
+  named graph lost most of it.
+- **`import-rdf-xml` keeps the link to a nested node element.** A node
+  element without `rdf:about` or `rdf:nodeID` inside a property element,
+  such as `<ex:p><rdf:Description><ex:q>1</ex:q></rdf:Description></ex:p>`,
+  got one blank node as the property's object and another as the subject
+  of its own properties and `rdf:type`, so the two were not connected.
+  It is now one node. A nested `rdf:about=""` is now resolved against
+  `:base-uri` like a top-level one. The blank nodes `import-rdf-xml`
+  generates (`_:rdfxmlN`) came from a counter shared by all graphs and
+  could equal a label the document writes with `rdf:nodeID` or a node
+  the graph already has (from another import or a graph loaded from
+  disk); they now skip such labels, and the numbers count per graph.
 - **`export-turtle` writes valid Turtle that reads back into the same
   graph.** It wrote every bare object string without `://` as a string
   literal, so blank-node objects became strings such as `"_:anon1"` (every
@@ -514,7 +550,13 @@ starts from 2026-12-29; changes before that are only in the git history
   value that conforms to a `sh:qualifiedValueShape` node that another
   property shape of the same parent reuses no longer excludes itself, so
   it now counts: `sh:qualifiedMinCount` results can go away there and
-  `sh:qualifiedMaxCount` results can appear.
+  `sh:qualifiedMaxCount` results can appear. Every value conforms to a
+  deactivated sibling shape, so it does not count (see the Changed entry
+  on shapes without `sh:path` inside `sh:and`, `sh:or` and the like); as
+  siblings now come from every parent shape and every path, one
+  deactivated `sh:qualifiedValueShape` stops values from counting for
+  more property shapes than before, and more `sh:qualifiedMinCount`
+  results can appear.
 - **Turtle: relative IRIs are resolved as RFC 3986 section 5.2 says.**
   They were appended to the base IRI as text, so `<../x>` kept the dot
   segment, `<x>` with a base such as `http://example.org/data.ttl` became

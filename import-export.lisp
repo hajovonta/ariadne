@@ -178,13 +178,22 @@ stays a distinct term (INTERN-LITERAL)."
   (and (stringp term) (>= (length term) 2)
        (char= #\_ (char term 0)) (char= #\: (char term 1))))
 
+(defun iriref-forbidden-char-p (c)
+  "True for the characters IRIREF of Turtle and N-Triples does not allow
+unescaped: #x00-#x20, < > \" { } | ^ ` and backslash."
+  (or (<= (char-code c) #x20) (find c "<>\"{}|^`\\")))
+
 (defun absolute-iri-string-p (s)
   "True when the string S starts with an IRI scheme (a letter, then letters,
-digits, +, - or ., then a colon) and contains no whitespace, e.g.
-http://example.org/a, urn:x:y, mailto:a@example.org."
+digits, +, - or ., then a colon) and contains no character IRIREF does not
+allow (IRIREF-FORBIDDEN-CHAR-P: whitespace, other characters up to #x20,
+< > \" { } | ^ ` and backslash) and no other control character (#x7F-#x9F),
+e.g. http://example.org/a, urn:x:y, mailto:a@example.org. The Turtle
+export writes such an object string as <S>; it writes a string such as
+ID:<1> or C:\\temp, which no IRI reader accepts, as a string literal."
   (and (stringp s)
        (cl-ppcre:scan "^[A-Za-z][A-Za-z0-9+.-]*:" s)
-       (notany (lambda (c) (member c '(#\Space #\Tab #\Newline #\Return #\Page))) s)))
+       (notany (lambda (c) (or (iriref-forbidden-char-p c) (<= #x7F (char-code c) #x9F))) s)))
 
 (defun turtle-pn-chars-base-p (c)
   "PN_CHARS_BASE of the Turtle grammar."
@@ -267,15 +276,17 @@ different nodes keep different labels)."
           (format nil "_:x~{~6,'0X~}" (map 'list #'char-code (subseq b 2))))))
 
 (defun escape-iri-string (iri)
-  "IRI with every character IRIREF does not allow (#x00-#x20, < > \" { }
-| ^ ` and backslash) written as a \\uXXXX escape. Such a string is not a
-valid IRI; strict parsers, import-turtle among them, reject the escaped
-form too, but the output stays well-formed up to that IRI."
-  (if (notany (lambda (c) (or (<= (char-code c) #x20) (find c "<>\"{}|^`\\"))) iri)
+  "IRI with every character IRIREF does not allow (IRIREF-FORBIDDEN-CHAR-P:
+#x00-#x20, < > \" { } | ^ ` and backslash) written as a \\uXXXX escape.
+Such a string is not a valid IRI. import-turtle rejects the escapes for a
+space, < and > (\\u0020, \\u003C, \\u003E) and reads the other escapes back
+as the character; other parsers may reject all of them. The output stays
+well-formed up to that IRI."
+  (if (notany #'iriref-forbidden-char-p iri)
       iri
       (with-output-to-string (out)
         (loop for c across iri
-              do (if (or (<= (char-code c) #x20) (find c "<>\"{}|^`\\"))
+              do (if (iriref-forbidden-char-p c)
                      (format out "\\u~4,'0X" (char-code c))
                      (write-char c out))))))
 
@@ -590,12 +601,24 @@ stores IRIs as strings; another value is an xsd:string literal."
 ;;; Turtle Import
 ;;; ==========================================================================
 
-(defun import-turtle (g data &key (bnode-counter-start 0) graph-name base-uri)
+(defun import-turtle (g data &key (bnode-counter-start 0) graph-name base-uri
+                                  reuse-bnode-labels)
   "Import Turtle format string into graph G.
-Tokenizes the entire input then processes token stream."
+Tokenizes the entire input then processes token stream.
+
+Blank nodes: a label the document writes (_:x) names one node throughout
+the document. It is kept as written unless G already has a node with that
+label; then it names a fresh _:anonN instead, since the blank nodes of two
+documents are different nodes. With REUSE-BNODE-LABELS true the label is
+always kept, so it names the node G already has (the behaviour of earlier
+versions). [ ] and ( ) nodes get labels _:anonN and _:listN, with n
+greater than BNODE-COUNTER-START and than every n generated before for G,
+skipping labels the document writes and nodes G has. GRAPH-NAME puts
+every triple of the document into that named graph."
   (let ((prefixes (make-hash-table :test 'equal))
         (tokens (turtle-tokenize data)))
-    (turtle-parse-tokens g tokens prefixes bnode-counter-start graph-name base-uri)))
+    (turtle-parse-tokens g tokens prefixes bnode-counter-start graph-name base-uri
+                         reuse-bnode-labels)))
 
 (defun turtle-tokenize (data)
   "Tokenize Turtle input into a flat list of tokens.
@@ -835,6 +858,40 @@ is true when import-turtle must not generate that label for a [ ] or ( )
 node: the document writes the label, or the target graph already has a
 node (or graph name) with it.")
 
+(defvar *turtle-target-graph* nil
+  "Bound by TURTLE-PARSE-TOKENS to the graph import-turtle adds to.")
+
+(defvar *turtle-graph-name* nil
+  "Bound by TURTLE-PARSE-TOKENS to the :graph-name of import-turtle, the
+named graph every triple of the document goes into (NIL for none).")
+
+(defvar *turtle-written-bnode-node* nil
+  "Bound by TURTLE-PARSE-TOKENS to a function from a blank node label the
+document writes (_:x) to the blank node it names in the target graph.")
+
+(defvar *bnode-high-water* (make-hash-table :test 'eq :weakness :key)
+  "Graph -> hash table from a label kind (\"anon\", \"list\", \"rdfxml\")
+to the last number an importer generated a _:KINDn label with for that
+graph. Accessed with *BNODE-HIGH-WATER-LOCK* held.")
+
+(defvar *bnode-high-water-lock* (bt:make-lock "bnode-high-water"))
+
+(defun reserve-bnode-number (g kind counter)
+  "The number n of the next blank node label _:KINDn an importer generates
+for the graph G: one more than COUNTER or than the last number reserved
+for G and KIND, whichever is higher. It is recorded as the last one, so
+later imports into G start after it instead of probing past every label
+earlier imports generated, and two threads never get the same n. With G
+NIL, (1+ COUNTER)."
+  (if (null g)
+      (1+ counter)
+      (bt:with-lock-held (*bnode-high-water-lock*)
+        (let* ((marks (or (gethash g *bnode-high-water*)
+                          (setf (gethash g *bnode-high-water*)
+                                (make-hash-table :test 'equal))))
+               (n (1+ (max counter (gethash kind marks 0)))))
+          (setf (gethash kind marks) n)))))
+
 (defun graph-has-term-p (g term &optional graph-name)
   "True when TERM is the subject, predicate or object of a triple of G, the
 name of a named graph of G, or GRAPH-NAME. Uses the indexes of G."
@@ -846,11 +903,13 @@ name of a named graph of G, or GRAPH-NAME. Uses the indexes of G."
            (nth-value 1 (gethash term (graph-graph-index g))))))
 
 (defun turtle-fresh-bnode-label (kind counter)
-  "Return the first label _:KINDn with n greater than COUNTER that
-*TURTLE-TAKEN-BNODE-LABEL-P* does not reject, and that n as the second value.
-Without clashes this is _:KIND(COUNTER+1), the label import-turtle always made."
+  "Return a label _:KINDn that *TURTLE-TAKEN-BNODE-LABEL-P* does not
+reject, and that n as the second value. n is greater than COUNTER and than
+every number generated before for *TURTLE-TARGET-GRAPH* and KIND
+(RESERVE-BNODE-NUMBER). For the first import into a graph and without
+clashes this is _:KIND(COUNTER+1), the label import-turtle always made."
   (loop
-    (incf counter)
+    (setf counter (reserve-bnode-number *turtle-target-graph* kind counter))
     (let ((label (format nil "_:~A~D" kind counter)))
       (unless (and *turtle-taken-bnode-label-p*
                    (funcall *turtle-taken-bnode-label-p* label))
@@ -890,7 +949,7 @@ COUNTER-PLACE to its n."
                  (when (and toks (string= "]" (car toks))) (pop toks))))))
         ;; Simple object
         (toks (setf bo (turtle-resolve (pop toks) prefixes base-uri))))
-      (when (and bp bo) (add-triple g bnode bp bo))
+      (when (and bp bo) (add-triple g bnode bp bo :graph-name *turtle-graph-name*))
       ;; Handle , for multiple objects
       (loop while (and toks (string= "," (car toks))) do
         (pop toks)
@@ -912,7 +971,7 @@ COUNTER-PLACE to its n."
                        (setf toks new-toks anon-counter new-ac))
                      (when (and toks (string= "]" (car toks))) (pop toks))))))
             (toks (setf extra (turtle-resolve (pop toks) prefixes base-uri))))
-          (when (and bp extra) (add-triple g bnode bp extra))))
+          (when (and bp extra) (add-triple g bnode bp extra :graph-name *turtle-graph-name*))))
       (when (and toks (string= ";" (car toks))) (pop toks))))
   (values toks anon-counter))
 
@@ -928,7 +987,7 @@ Returns (remaining-toks anon-counter list-head-node)."
       (let ((node (turtle-next-bnode-label "list" anon-counter))
             (item nil))
         (unless head (setf head node))
-        (when prev (add-triple g prev rdf-rest node))
+        (when prev (add-triple g prev rdf-rest node :graph-name *turtle-graph-name*))
         (cond
           ;; Nested collection
           ((string= "(" (car toks))
@@ -949,15 +1008,18 @@ Returns (remaining-toks anon-counter list-head-node)."
                    (when (and toks (string= "]" (car toks))) (pop toks))))))
           ;; Simple value
           (t (setf item (turtle-resolve (pop toks) prefixes base-uri))))
-        (add-triple g node rdf-first item)
+        (add-triple g node rdf-first item :graph-name *turtle-graph-name*)
         (setf prev node)))
-    (when prev (add-triple g prev rdf-rest rdf-nil))
+    (when prev (add-triple g prev rdf-rest rdf-nil :graph-name *turtle-graph-name*))
     (unless head (setf head rdf-nil))
     (when (and toks (string= ")" (car toks))) (pop toks))
     (list toks anon-counter head)))
 
-(defun turtle-parse-tokens (g tokens prefixes &optional (anon-start 0) graph-name initial-base-uri)
-  "Parse a token stream into triples. Uses a context stack for nested blank nodes."
+(defun turtle-parse-tokens (g tokens prefixes &optional (anon-start 0) graph-name initial-base-uri
+                                                    reuse-bnode-labels)
+  "Parse a token stream into triples. Uses a context stack for nested blank nodes.
+A blank node label the document writes names a node of its own (see
+IMPORT-TURTLE), or with REUSE-BNODE-LABELS the node of G with that label."
   (let ((toks tokens)
         (subject nil)
         (predicate nil)
@@ -968,8 +1030,12 @@ Returns (remaining-toks anon-counter list-head-node)."
         (bracket-depth 0)
         (context-stack nil)
         (document-bnode-labels (make-hash-table :test 'equal))
-        ;; Dynamic binding for this call, set below
-        (*turtle-taken-bnode-label-p* nil))
+        (written-nodes (make-hash-table :test 'equal))
+        ;; Dynamic bindings for this call, the function ones set below
+        (*turtle-taken-bnode-label-p* nil)
+        (*turtle-written-bnode-node* nil)
+        (*turtle-target-graph* g)
+        (*turtle-graph-name* graph-name))
     ;; Reject N3/TriG tokens at top level; collect the blank node labels
     ;; the document writes, which generated labels must not reuse
     (dolist (tok tokens)
@@ -987,6 +1053,18 @@ Returns (remaining-toks anon-counter list-head-node)."
           (lambda (label)
             (or (gethash label document-bnode-labels)
                 (graph-has-term-p g label graph-name))))
+    ;; A label the document writes names the same node everywhere in the
+    ;; document. The blank nodes of another document are other nodes, so
+    ;; when G already has the label (from an earlier import, say), the
+    ;; label stands for a fresh _:anonN, decided at its first occurrence,
+    ;; before this import adds anything with it.
+    (setf *turtle-written-bnode-node*
+          (lambda (label)
+            (or (gethash label written-nodes)
+                (setf (gethash label written-nodes)
+                      (if (and (not reuse-bnode-labels) (graph-has-term-p g label))
+                          (values (turtle-fresh-bnode-label "anon" anon-start))
+                          label)))))
     (loop while toks do
       (let ((tok (car toks)))
         (cond
@@ -1311,11 +1389,13 @@ relative IRI stays as it is written."
            (intern-literal token (if (find #\e token :test #'char-equal)
                                      +xsd-double+ +xsd-decimal+)
                            nil token))))
-    ;; Blank node _:...
+    ;; Blank node _:... (the node the document's label names in the graph)
     ((and (> (length token) 1)
           (char= #\_ (char token 0))
           (char= #\: (char token 1)))
-     token)
+     (if *turtle-written-bnode-node*
+         (funcall *turtle-written-bnode-node* token)
+         token))
     ;; Prefixed name
     ((position #\: token)
      (validate-pname token prefixes)
@@ -1513,8 +1593,10 @@ G are valid RDF terms.
 Terms (EXPORT-TERM-KIND): a string starting with _: is a blank node; any
 other string is an IRI, except in object position, where it is an IRI
 only when it starts with a scheme (http:, urn:, mailto:, ...) and has no
-whitespace, and else an xsd:string literal, so (add-triple g s p
-\"Alice\") writes \"Alice\". rdf-literals keep their lexical form,
+whitespace, control character or other character IRIREF does not allow
+(ABSOLUTE-IRI-STRING-P), and else an xsd:string literal, so (add-triple
+g s p \"Alice\") writes \"Alice\" and \"ID:<1>\" stays a string literal.
+rdf-literals keep their lexical form,
 datatype and language tag; bare Lisp values are literals too: T and NIL
 are true and false, an integer an xsd:integer, a double float an
 xsd:double (1.5 is \"1.5\"^^xsd:double), another float or a ratio an
@@ -1527,18 +1609,16 @@ order, with predicates (rdf:type first, written a) separated by ; and
 objects by , in sorted order. An IRI is a prefixed name with the longest
 matching prefix when the rest is a local name that needs no escapes
 (TURTLE-IRI-TEXT), else <IRI>. Characters IRIREF does not allow are
-written as \\u escapes (ESCAPE-IRI-STRING); such a string is not a valid
-IRI and import-turtle rejects the escaped form. A blank node that is the
+written as \\u escapes (ESCAPE-IRI-STRING); such a string, which can only
+be a subject or predicate here, is not a valid IRI, and import-turtle
+rejects the escapes for a space, < and >. A blank node that is the
 object of exactly one triple, is not a predicate and is not on a cycle
 of such nodes is written in place as [ ... ] (or [] without triples of
 its own), or as ( ... ) when it is the head of a well-formed collection
 (each node has exactly one rdf:first and one rdf:rest and nothing else,
 each rest node is such a node too, ending in rdf:nil). Other blank nodes
-are labelled: with their own label when it is a valid BLANK_NODE_LABEL
-and not of the form anonN or listN that import-turtle generates for [ ]
-and ( ), else with a fresh _:bN. (Older import-turtle versions merged such
-a label with the nodes they generated for [ ] and ( ); import-turtle no
-longer does, and the renaming stays so the output does not change.)"
+are labelled: with their own label when it is a valid BLANK_NODE_LABEL,
+else with a fresh _:bN."
   (let* ((triples (export-unique-triples (get-triples g)))
          (prefixes (prefix-table-alist (detect-prefixes g triples)))
          (used (make-hash-table :test 'equal))
@@ -1578,9 +1658,7 @@ longer does, and the renaming stays so the output does not change.)"
                            (setf in-cycle nil))))))))
     (let ((bnode-labels (make-export-bnode-labels
                    (loop for b in (export-triples-bnodes triples)
-                         unless (gethash b inlined) collect b)
-                   :keep-p (lambda (b) (and (blank-node-label-valid-p b)
-                                            (not (cl-ppcre:scan "^_:(anon|list)[0-9]+$" b)))))))
+                         unless (gethash b inlined) collect b))))
       (labels ((indent (depth) (make-string (* 4 depth) :initial-element #\Space))
                (resource-text (x)
                  (if (export-bnode-p x)
