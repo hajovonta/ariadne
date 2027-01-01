@@ -60,7 +60,13 @@ Import N-Triples from a file path.
 (export-ntriples g) → string
 ```
 
-Export all triples as an N-Triples format string.
+Export all triples as an N-Triples format string, one triple per line.
+
+- A string starting with `_:` is a blank node, written with its label when that is a valid N-Triples label, else with a fresh `_:bN` that no other node uses. Any other string is an IRI, in object position too (Ariadne stores IRIs as strings), so `(add-triple g s p "Al")` writes `<Al>`; use `intern-literal` for string literals.
+- IRIs are written as `<...>`, with the characters IRIREF does not allow (spaces, control characters, `<`, `>`, `"`, `{`, `}`, `|`, `^`, `` ` `` and backslash) as `\uXXXX` escapes. Such a string is not a valid IRI, and strict parsers reject the escaped form.
+- Literals keep their lexical form, datatype and language tag. Bare Lisp values are literals: `T` and `NIL` are `xsd:boolean` true and false, an integer an `xsd:integer`, a double float an `xsd:double` (`1.5d0` is `"1.5"^^xsd:double`), a single float or a ratio an `xsd:decimal` in decimal notation (`1/4` is `"0.25"`, `1.0e20` is `"100000000000000000000.0"`; a ratio with no finite decimal expansion, such as `1/3`, is rounded to 20 digits after the point). These are the datatypes SPARQL `DATATYPE` gives such values. A float infinity or NaN is the `xsd:double` `INF`, `-INF` or `NaN`. Strings are escaped: `\\`, `\"`, `\n`, `\r`, `\t`, and other control characters as `\uXXXX`.
+
+`import-ntriples` reads the output back into an isomorphic graph (checked for the 209 W3C Turtle syntax test files).
 
 ```lisp
 (add-triple g "http://example.org/alice" "http://example.org/knows" "http://example.org/bob")
@@ -97,13 +103,44 @@ Relative IRIs are resolved against `:base-uri`, then against the `@base` / `BASE
 (export-turtle g) → string
 ```
 
-Export all triples as Turtle format with automatic prefix detection, semicolon/comma shorthand, and `a` for rdf:type.
+Export all triples as Turtle. For a graph whose terms are valid RDF terms, `import-turtle` reads the output back into an isomorphic graph: the same IRIs, literals with the same lexical form, datatype and language tag, and blank nodes up to renaming. This is checked for the 209 W3C Turtle syntax test files and for the validation reports of the W3C SHACL tests (see [conformance](../conformance.md#turtle)).
+
+How terms are written:
+
+- A string starting with `_:` is a blank node. Any other string is an IRI in subject and predicate position. In object position a string is an IRI only when it starts with a scheme (letters, digits, `+`, `-` or `.` after a first letter, then `:`, as in `http:`, `urn:`, `mailto:`) and contains no whitespace; otherwise it is written as a plain string literal, so `(add-triple g s p "Al")` writes `"Al"` and reads back as an `xsd:string` literal. `export-ntriples` writes every such string as an IRI.
+- Literals keep their lexical form (`"01"^^xsd:integer` and `"none"^^xsd:boolean` stay as they are), language tag and datatype; `xsd:string` literals have no `^^`. The bare forms `1`, `1.5` and `1e3` are used only when the lexical form is a Turtle integer, decimal or double of exactly that datatype, so `"1.5"^^xsd:double` stays quoted. Bare Lisp values are written as `export-ntriples` writes them (`T` and `NIL` as `true` and `false`, a double float as an `xsd:double`, a single float or a ratio as an `xsd:decimal`). Strings are escaped as in `export-ntriples`.
+- IRIs are written as prefixed names or as `<...>`. `@prefix` lines are declared for IRI bases (up to the last `/` or `#`) that occur at least twice, datatype IRIs included, with well-known labels (`rdf`, `rdfs`, `owl`, `xsd`, `sh`, `foaf`, `dct`, `dc`, `schema`, `ex`) or `ns1`, `ns2`, ...; only the prefixes the output uses are declared. An IRI is written with the longest matching prefix when the rest is a local name that needs no escapes (a letter, digit or `_` first, then letters, digits, `_`, `-`, `.` or `·`, not ending in `.`); an IRI whose rest contains `/`, `#`, `%`, `~`, `:` or a trailing `.` is written in full. Characters IRIREF does not allow are written as `\uXXXX` escapes, as in `export-ntriples`; such a string is not a valid IRI and `import-turtle` rejects the escaped form.
+- A blank node that is the object of exactly one triple, is not a predicate and is not on a cycle of such nodes is written in place: as `( ... )` when it starts a well-formed collection (every node has exactly one `rdf:first` and one `rdf:rest` and nothing else, every rest node is such a node too, the last rest is `rdf:nil`), else as `[ ... ]`, or `[]` when it has no triples of its own. Other blank nodes are written with a label: their own when it is a valid Turtle label and not of the form `_:anonN` or `_:listN` (the labels `import-turtle` generates for `[ ]` and `( )`, which would collide on import), else a fresh `_:bN`.
+
+The output is deterministic: prefixes are sorted by label, subjects IRIs first then blank nodes, each in sorted order, with `rdf:type` (written `a`) first, then the other predicates and the objects sorted. Predicates of one subject are separated by `;` and objects of one predicate by `,`.
 
 ```lisp
+(import-turtle g "@prefix ex: <http://example.org/> .
+@prefix foaf: <http://xmlns.com/foaf/0.1/> .
+ex:alice a foaf:Person ;
+  foaf:name \"Alice\"@en ;
+  foaf:knows ex:bob , <urn:isbn:0451450523> ;
+  ex:address [ ex:city \"Paris\" ] ;
+  ex:tags ( \"a\" \"b\" ) ;
+  ex:page <http://example.org/a/b> .")
+(add-triple g "http://example.org/alice" "http://example.org/age" 30)
+(add-triple g "http://example.org/alice" "http://example.org/score" 1.5d0)
+(add-triple g "http://example.org/alice" "http://example.org/nick" "Al")
 (export-turtle g)
-;; => "@prefix foaf: <http://xmlns.com/foaf/0.1/> .
-;;     ex:alice foaf:name \"Alice\" ;
-;;             foaf:knows ex:bob , ex:charlie ."
+;; => "@prefix ex: <http://example.org/> .
+;;     @prefix foaf: <http://xmlns.com/foaf/0.1/> .
+;;     @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+;;
+;;     ex:alice a foaf:Person ;
+;;         ex:address [ ex:city \"Paris\" ] ;
+;;         ex:age 30 ;
+;;         ex:nick \"Al\" ;
+;;         ex:page <http://example.org/a/b> ;
+;;         ex:score \"1.5\"^^xsd:double ;
+;;         ex:tags ( \"a\" \"b\" ) ;
+;;         foaf:knows ex:bob, <urn:isbn:0451450523> ;
+;;         foaf:name \"Alice\"@en .
+;;     "
 ```
 
 ---
@@ -130,12 +167,16 @@ Import N-Quads from a string. Like N-Triples but with an optional fourth element
 (export-nquads g) → string
 ```
 
-Export all triples as N-Quads format. Triples with graph names include the fourth element; triples without graph names are exported as plain N-Triples lines.
+Export all triples as N-Quads format. Triples with graph names include the fourth element; triples without graph names are exported as plain N-Triples lines. Terms are written as `export-ntriples` writes them: subjects, predicates and graph names are IRIs or blank nodes (`_:label`), objects IRIs, blank nodes or literals.
 
 ```lisp
 (add-quad g "a" "b" "c" "http://example.org/g1")
 (export-nquads g)
 ;; => "<a> <b> <c> <http://example.org/g1> .\n"
+
+(add-quad g2 "_:s" "http://example.org/p" "_:o" "http://example.org/g1")
+(export-nquads g2)
+;; => "_:s <http://example.org/p> _:o <http://example.org/g1> .\n"
 ```
 
 ---

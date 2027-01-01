@@ -244,7 +244,12 @@ so both keep the same lexical forms. An
 `sht:Failure` test passes at both levels when `shacl-validate` signals an
 error; there are 7, all in `sparql/pre-binding`. The comparison is in
 `tests/shacl-report-compare.lisp`. The fiveam test `shacl-w3c-full-compliance`
-runs the same checks and lists the tests known to fail fully.
+runs the same checks and lists the tests known to fail fully. The fiveam
+test `shacl-w3c-report-export-round-trip` writes the report graph of each
+of the 114 tests that are not `sht:Failure` tests with `export-turtle`,
+reads the output back with `import-turtle` and checks that the result is
+isomorphic to the report graph (114/114; 4/114 before export-turtle
+wrote blank-node objects as blank nodes).
 
 | Suite | Partial (`sh:conforms`) | Full (validation report) |
 |-------|-------------------------|--------------------------|
@@ -346,6 +351,21 @@ the suite's `manifest.ttl`, read with Ariadne's own Turtle importer:
   (`*w3c-turtle-eval-known-failures*` in `tests/suite-w3c-turtle.lisp` is
   empty). The test prints `W3C Turtle evaluation: N/132 passed` and, for a
   failing test, the missing and extra triples.
+- Export round trip (`w3c-turtle-export-round-trip`): each of the 209
+  syntax files above is imported (with its retrieval IRI as base),
+  written with `export-turtle` and read back with `import-turtle`, and
+  written with `export-ntriples` and read back with `import-ntriples`;
+  the result must be isomorphic to the imported graph, compared as in the
+  evaluation tests. Result: 209/209 for both exporters, with no
+  exceptions (`*w3c-turtle-export-round-trip-exceptions*` is empty). The
+  test prints `W3C Turtle export round trip (export-turtle): N/209` and
+  the same for `export-ntriples`. Before the export fixes in the
+  changelog, 174 of the 209 files survived `export-turtle`; the
+  N-Triples round trip passed although `export-ntriples` wrote blank-node
+  objects as `<_:x>`, because `import-ntriples` reads `<_:x>` back as the
+  same blank node. The test also found that `import-turtle` read a number
+  starting with a dot (`.1`, in `turtle-syntax-number-05`) as a bare
+  string; it is a decimal now.
 
 Measured on the code before the fixes (commit 6e89eb0, reading the
 manifest with the directory as base IRI), 105 of the 132 tests passed. The

@@ -285,6 +285,20 @@ string), not read as Lisp ratios or radix numbers"
   (is (equal "#.(+ 40 2)" (rdf-literal-value (ariadne::convert-typed-literal "#.(+ 40 2)" +xsd-decimal+)))
       "the lexical form is not evaluated by the Lisp reader"))
 
+(test import-turtle-decimal-leading-dot
+  "A Turtle DECIMAL or DOUBLE that starts with a dot (.1, -.5, .5e1) is a
+number literal with its lexical form, not a bare string"
+  (let ((g (make-graph)))
+    (import-turtle g "<http://example.org/a> <http://example.org/p> .1 , -.5 , .5e1 .")
+    (let ((objs (lexical-objects g)))
+      (is (= 3 (length objs)))
+      (is (every #'rdf-literal-p objs))
+      (is (equal '("-.5" ".1" ".5e1") (sort (mapcar #'literal-lexical-form objs) #'string<)))
+      (is (equal (list +xsd-decimal+ +xsd-decimal+ +xsd-double+)
+                 (mapcar (lambda (lex) (rdf-literal-datatype
+                                        (find lex objs :key #'literal-lexical-form :test #'string=)))
+                         '("-.5" ".1" ".5e1")))))))
+
 (test export-ntriples-keeps-lexical-forms
   "N-Triples export writes the lexical form a literal was written with,
 and the Turtle keywords true / false as xsd:boolean literals"

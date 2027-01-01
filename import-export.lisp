@@ -169,26 +169,222 @@ stays a distinct term (INTERN-LITERAL)."
 ;;; N-Triples Export
 ;;; ==========================================================================
 
+;;; --------------------------------------------------------------------------
+;;; RDF terms as the exporters write them (N-Triples, N-Quads, Turtle)
+;;; --------------------------------------------------------------------------
+
+(defun export-bnode-p (term)
+  "True when TERM is a blank node: a string starting with _:."
+  (and (stringp term) (>= (length term) 2)
+       (char= #\_ (char term 0)) (char= #\: (char term 1))))
+
+(defun absolute-iri-string-p (s)
+  "True when the string S starts with an IRI scheme (a letter, then letters,
+digits, +, - or ., then a colon) and contains no whitespace, e.g.
+http://example.org/a, urn:x:y, mailto:a@example.org."
+  (and (stringp s)
+       (cl-ppcre:scan "^[A-Za-z][A-Za-z0-9+.-]*:" s)
+       (notany (lambda (c) (member c '(#\Space #\Tab #\Newline #\Return #\Page))) s)))
+
+(defun turtle-pn-chars-base-p (c)
+  "PN_CHARS_BASE of the Turtle grammar."
+  (let ((code (char-code c)))
+    (or (char<= #\A c #\Z) (char<= #\a c #\z)
+        (<= #xC0 code #xD6) (<= #xD8 code #xF6) (<= #xF8 code #x2FF)
+        (<= #x370 code #x37D) (<= #x37F code #x1FFF) (<= #x200C code #x200D)
+        (<= #x2070 code #x218F) (<= #x2C00 code #x2FEF) (<= #x3001 code #xD7FF)
+        (<= #xF900 code #xFDCF) (<= #xFDF0 code #xFFFD) (<= #x10000 code #xEFFFF))))
+
+(defun turtle-pn-chars-u-p (c)
+  "PN_CHARS_U of the Turtle grammar: PN_CHARS_BASE or _."
+  (or (char= c #\_) (turtle-pn-chars-base-p c)))
+
+(defun turtle-pn-chars-p (c)
+  "PN_CHARS of the Turtle grammar."
+  (let ((code (char-code c)))
+    (or (turtle-pn-chars-u-p c) (char= c #\-) (char<= #\0 c #\9) (= code #xB7)
+        (<= #x300 code #x36F) (<= #x203F code #x2040))))
+
+(defun pn-name-body-p (s start first-char-p)
+  "True when S from START is FIRST-CHAR-P of its first character, then
+PN_CHARS or dots, not ending in a dot. The common shape of PN_PREFIX,
+PN_LOCAL without escapes and BLANK_NODE_LABEL."
+  (and (< start (length s))
+       (funcall first-char-p (char s start))
+       (loop for i from (1+ start) below (length s)
+             always (or (turtle-pn-chars-p (char s i)) (char= #\. (char s i))))
+       (char/= #\. (char s (1- (length s))))))
+
+(defun blank-node-label-valid-p (label)
+  "True when LABEL (with its _:) is a BLANK_NODE_LABEL of Turtle and N-Triples."
+  (and (export-bnode-p label)
+       (pn-name-body-p label 2 (lambda (c) (or (turtle-pn-chars-u-p c) (char<= #\0 c #\9))))))
+
+(defun turtle-prefix-label-valid-p (label)
+  "True when LABEL is a PN_PREFIX (possibly empty)."
+  (or (zerop (length label)) (pn-name-body-p label 0 #'turtle-pn-chars-base-p)))
+
+(defun turtle-plain-local-name-p (local)
+  "True when LOCAL can be written as the local part of a prefixed name
+without escapes: empty, or a first character that is PN_CHARS_U or a
+digit, then PN_CHARS or dots, not ending in a dot. Characters such as
+: / # % ~ are not accepted, so such IRIs are written in full."
+  (or (zerop (length local))
+      (pn-name-body-p local 0 (lambda (c) (or (turtle-pn-chars-u-p c) (char<= #\0 c #\9))))))
+
+(defun make-export-bnode-labels (bnodes &key (keep-p #'blank-node-label-valid-p))
+  "Return a hash table mapping each blank node of the list BNODES to the
+label an exporter writes for it: the node itself when KEEP-P accepts it,
+else a generated _:bN that is no other node's label. Nodes are numbered
+in STRING< order, so the labels do not depend on the order of BNODES."
+  (let* ((nodes (sort (remove-duplicates (copy-list bnodes) :test #'string=) #'string<))
+         (table (make-hash-table :test 'equal))
+         (taken (make-hash-table :test 'equal))
+         (n 0))
+    (dolist (b nodes)
+      (when (funcall keep-p b)
+        (setf (gethash b table) b (gethash b taken) t)))
+    (dolist (b nodes)
+      (unless (gethash b table)
+        (let ((label (loop for l = (format nil "_:b~D" (incf n))
+                           unless (gethash l taken) return l)))
+          (setf (gethash b table) label (gethash label taken) t))))
+    table))
+
+(defvar *export-bnode-labels* nil
+  "While an exporter runs: the table from MAKE-EXPORT-BNODE-LABELS for
+its blank nodes. FORMAT-NT-TERM and FORMAT-NT-RESOURCE write blank nodes
+with these labels.")
+
+(defun export-bnode-label (b)
+  "The label written for the blank node B: from *EXPORT-BNODE-LABELS*
+when it has B, else B itself when it is a valid label, else _:x followed
+by the code of each character of B as six hex digits (one-to-one, so
+different nodes keep different labels)."
+  (or (and *export-bnode-labels* (gethash b *export-bnode-labels*))
+      (if (blank-node-label-valid-p b)
+          b
+          (format nil "_:x~{~6,'0X~}" (map 'list #'char-code (subseq b 2))))))
+
+(defun escape-iri-string (iri)
+  "IRI with every character IRIREF does not allow (#x00-#x20, < > \" { }
+| ^ ` and backslash) written as a \\uXXXX escape. Such a string is not a
+valid IRI; strict parsers, import-turtle among them, reject the escaped
+form too, but the output stays well-formed up to that IRI."
+  (if (notany (lambda (c) (or (<= (char-code c) #x20) (find c "<>\"{}|^`\\"))) iri)
+      iri
+      (with-output-to-string (out)
+        (loop for c across iri
+              do (if (or (<= (char-code c) #x20) (find c "<>\"{}|^`\\"))
+                     (format out "\\u~4,'0X" (char-code c))
+                     (write-char c out))))))
+
+(defun format-iri-ref (iri)
+  "IRI as <...>, escaped with ESCAPE-IRI-STRING."
+  (concatenate 'string "<" (escape-iri-string iri) ">"))
+
+(defun rational-decimal-string (r)
+  "xsd:decimal lexical form of the rational R: its exact decimal
+expansion when it has a finite one (1/4 is 0.25), else R rounded half up
+to 20 digits after the decimal point (1/3 is 0.33333333333333333333).
+Always with a decimal point and at least one digit on each side."
+  (let* ((den (denominator r))
+         (exact-digits (let ((twos 0) (fives 0) (d den))
+                         (loop while (evenp d) do (setf d (/ d 2)) (incf twos))
+                         (loop while (zerop (mod d 5)) do (setf d (/ d 5)) (incf fives))
+                         (and (= d 1) (max twos fives))))
+         (digits (or exact-digits 20))
+         (scaled (floor (+ (* (abs r) (expt 10 digits)) 1/2))))
+    (multiple-value-bind (int frac) (floor scaled (expt 10 digits))
+      (let ((frac-str (string-right-trim "0" (format nil "~v,'0D" digits frac))))
+        (format nil "~:[~;-~]~D.~A" (and (minusp r) (plusp scaled)) int
+                (if (zerop (length frac-str)) "0" frac-str))))))
+
+(defun float-decimal-string (x)
+  "xsd:decimal lexical form of the finite float X: the digits Lisp prints
+for it (the shortest that read back as X), without an exponent, e.g.
+100000000000000000000.0 for 1.0e20."
+  (let* ((printed (let ((*read-default-float-format* (type-of x)) (*print-base* 10))
+                    (princ-to-string (abs x))))
+         (e-pos (position-if (lambda (c) (find c "eEdDfFsSlL")) printed))
+         (mantissa (subseq printed 0 e-pos))
+         (exponent (if e-pos (parse-integer printed :start (1+ e-pos)) 0))
+         (point (or (position #\. mantissa) (length mantissa)))
+         (digits (remove #\. mantissa))
+         (r (* (parse-integer digits)
+               (expt 10 (- exponent (- (length digits) point))))))
+    (rational-decimal-string (if (minusp x) (- r) r))))
+
+(defun export-literal-parts (term)
+  "The literal TERM as (values lexical-form datatype language), TERM being
+an rdf-literal or a bare Lisp value: T and NIL are xsd:boolean true and
+false; an integer is xsd:integer; a double float is xsd:double with
+CANONICAL-LEXICAL-FORM (1.5, 1.0e40), and INF, -INF, NaN for infinities
+and NaN of any float type; another float or a ratio is xsd:decimal
+(FLOAT-DECIMAL-STRING, RATIONAL-DECIMAL-STRING), the datatypes SPARQL
+DATATYPE gives these values; a string is an xsd:string with itself as
+lexical form; any other value is the xsd:string PRINC writes for it. An
+rdf-literal keeps its lexical form (LITERAL-LEXICAL-FORM); one without a
+datatype is an xsd:string."
+  (cond ((rdf-literal-p term)
+         (values (literal-lexical-form term)
+                 (or (rdf-literal-datatype term) +xsd-string+)
+                 (rdf-literal-language term)))
+        ((eq term t) (values "true" +xsd-boolean+ nil))
+        ((null term) (values "false" +xsd-boolean+ nil))
+        ((integerp term) (values (canonical-lexical-form term) +xsd-integer+ nil))
+        ((floatp term)
+         (cond ((#+sbcl sb-ext:float-nan-p #-sbcl (lambda (x) (/= x x)) term)
+                (values "NaN" +xsd-double+ nil))
+               ((> (abs term) (if (typep term 'double-float)
+                                  most-positive-double-float
+                                  most-positive-single-float))
+                (values (if (plusp term) "INF" "-INF") +xsd-double+ nil))
+               ((typep term 'double-float)
+                (values (canonical-lexical-form term) +xsd-double+ nil))
+               (t (values (float-decimal-string term) +xsd-decimal+ nil))))
+        ((rationalp term) (values (rational-decimal-string term) +xsd-decimal+ nil))
+        ((stringp term) (values term +xsd-string+ nil))
+        (t (values (princ-to-string term) +xsd-string+ nil))))
+
 (defun export-ntriples (g)
-  "Export graph as N-Triples format string."
-  (with-output-to-string (s)
-    (dolist (tr (get-triples g))
-      (format s "~A ~A ~A .~%"
-              (format-nt-resource (triple-subject tr))
-              (format-nt-resource (triple-predicate tr))
-              (format-nt-term (triple-object tr))))))
+  "Export graph as N-Triples format string. Subjects and predicates are
+IRIs or blank nodes, objects as FORMAT-NT-TERM writes them; blank nodes
+keep their labels when they are valid N-Triples labels, others get a
+generated _:bN."
+  (let* ((triples (get-triples g))
+         (*export-bnode-labels* (make-export-bnode-labels (export-triples-bnodes triples))))
+    (with-output-to-string (s)
+      (dolist (tr triples)
+        (format s "~A ~A ~A .~%"
+                (format-nt-resource (triple-subject tr))
+                (format-nt-resource (triple-predicate tr))
+                (format-nt-term (triple-object tr)))))))
+
+(defun export-triples-bnodes (triples &optional graph-names)
+  "Blank nodes among the subjects, predicates and objects of TRIPLES and
+in the list GRAPH-NAMES."
+  (let ((seen (make-hash-table :test 'equal)))
+    (flet ((note (x) (when (export-bnode-p x) (setf (gethash x seen) t))))
+      (dolist (tr triples)
+        (note (triple-subject tr)) (note (triple-predicate tr)) (note (triple-object tr)))
+      (mapc #'note graph-names))
+    (loop for b being the hash-keys of seen collect b)))
 
 (defun format-nt-resource (term)
-  "Format a subject or predicate for N-Triples (always a URI or blank node)."
+  "Format a subject, predicate or graph name for N-Triples / N-Quads: a
+blank node as its label (EXPORT-BNODE-LABEL), anything else as an IRI
+<...> (ESCAPE-IRI-STRING; a non-string as PRINC writes it)."
   (cond
-    ((and (stringp term) (>= (length term) 2)
-          (char= #\_ (char term 0)) (char= #\: (char term 1)))
-     term) ; blank node as-is
-    ((stringp term) (format nil "<~A>" term))
-    (t (format nil "<~A>" term))))
+    ((export-bnode-p term) (export-bnode-label term))
+    ((stringp term) (format-iri-ref term))
+    (t (format-iri-ref (princ-to-string term)))))
 
 (defun escape-nt-string (s)
-  "Escape a string for N-Triples output."
+  "Escape a string for an N-Triples, Turtle or SPARQL string literal
+between double quotes: backslash, double quote, newline, return and tab
+as \\\\ \\\" \\n \\r \\t, other control characters (#x00-#x1F, #x7F) as
+\\uXXXX."
   (with-output-to-string (out)
     (loop for c across s do
       (case c
@@ -197,35 +393,25 @@ stays a distinct term (INTERN-LITERAL)."
         (#\Newline (write-string "\\n" out))
         (#\Return (write-string "\\r" out))
         (#\Tab (write-string "\\t" out))
-        (t (write-char c out))))))
+        (t (if (or (< (char-code c) #x20) (= (char-code c) #x7F))
+               (format out "\\u~4,'0X" (char-code c))
+               (write-char c out)))))))
 
 (defun format-nt-term (term)
-  "Format a term for N-Triples output."
+  "Format an object for N-Triples output. An rdf-literal, T, NIL or a
+number is a literal (EXPORT-LITERAL-PARTS: the lexical form, with @lang,
+or ^^<datatype> unless the datatype is xsd:string); a blank node is its
+label (EXPORT-BNODE-LABEL); any other string is an IRI, as Ariadne
+stores IRIs as strings; another value is an xsd:string literal."
   (cond
-    ((rdf-literal-p term)
-     (let ((val (escape-nt-string (literal-lexical-form term)))
-           (dt (rdf-literal-datatype term))
-           (lang (rdf-literal-language term)))
+    ((export-bnode-p term) (export-bnode-label term))
+    ((stringp term) (format-iri-ref term))
+    (t
+     (multiple-value-bind (lexical datatype language) (export-literal-parts term)
        (cond
-         (lang (format nil "\"~A\"@~A" val lang))
-         ((equal dt +xsd-string+) (format nil "\"~A\"" val))
-         (t (format nil "\"~A\"^^<~A>" val dt)))))
-    ;; Bare booleans, as the Turtle keywords true / false are stored
-    ((eq term t) (format nil "\"true\"^^<~A>" +xsd-boolean+))
-    ((null term) (format nil "\"false\"^^<~A>" +xsd-boolean+))
-    ((stringp term)
-     (if (and (> (length term) 0)
-              (or (search "://" term)
-                  (and (> (length term) 2)
-                       (char= #\_ (char term 0))
-                       (char= #\: (char term 1)))))
-         (format nil "<~A>" term)
-         ;; Plain strings without URI markers — treat as URI (literals are rdf-literal objects)
-         (format nil "<~A>" term)))
-    ((numberp term)
-     (format nil "\"~A\"^^<http://www.w3.org/2001/XMLSchema#~A>"
-             term (if (integerp term) "integer" "decimal")))
-    (t (format nil "<~A>" term))))
+         (language (format nil "\"~A\"@~A" (escape-nt-string lexical) language))
+         ((equal datatype +xsd-string+) (format nil "\"~A\"" (escape-nt-string lexical)))
+         (t (format nil "\"~A\"^^~A" (escape-nt-string lexical) (format-iri-ref datatype))))))))
 
 ;;; ==========================================================================
 ;;; Turtle Import (simplified)
@@ -1052,9 +1238,12 @@ relative IRI stays as it is written."
                 (intern-literal str +rdf-langstring+ (string-downcase (subseq rest 1))))
                (t (intern-literal str +xsd-string+))))
            token)))
-    ;; Number
+    ;; Number (DECIMAL and DOUBLE may start with a dot: .1, .5e3)
     ((and (> (length token) 0)
           (or (digit-char-p (char token 0))
+              (and (> (length token) 1)
+                   (char= #\. (char token 0))
+                   (digit-char-p (char token 1)))
               (and (> (length token) 1)
                    (member (char token 0) '(#\+ #\-))
                    (or (digit-char-p (char token 1))
@@ -1096,72 +1285,86 @@ relative IRI stays as it is written."
     (t token))))
 
 ;;; ==========================================================================
-;;; Turtle Export (simplified)
+;;; Turtle Export
 ;;; ==========================================================================
 
-(defun export-turtle (g)
-  "Export graph as Turtle format string with prefix detection and shorthand."
-  (let ((prefixes (detect-prefixes g))
-        (rdf-type "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"))
-    (with-output-to-string (s)
-      ;; Emit prefix declarations
-      (maphash (lambda (prefix uri)
-                 (format s "@prefix ~A: <~A> .~%" prefix uri))
-               prefixes)
-      (when (> (hash-table-count prefixes) 0)
-        (format s "~%"))
-      ;; Group triples by subject
-      (let ((by-subject (make-hash-table :test 'equal)))
-        (dolist (tr (get-triples g))
-          (push tr (gethash (triple-subject tr) by-subject)))
-        ;; Emit each subject group
-        (maphash
-         (lambda (subj triples)
-           ;; Group by predicate within subject
-           (let ((by-pred (make-hash-table :test 'equal)))
-             (dolist (tr triples)
-               (push (triple-object tr) (gethash (triple-predicate tr) by-pred)))
-             ;; Emit subject
-             (format s "~A" (shorten-uri subj prefixes))
-             (let ((first-pred t))
-               (maphash
-                (lambda (pred objects)
-                  (if first-pred
-                      (setf first-pred nil)
-                      (format s " ;~%   "))
-                  ;; Use 'a' for rdf:type
-                  (format s " ~A"
-                          (if (equal pred rdf-type) "a"
-                              (shorten-uri pred prefixes)))
-                  ;; Emit objects with comma shorthand
-                  (let ((first-obj t))
-                    (dolist (obj objects)
-                      (if first-obj
-                          (setf first-obj nil)
-                          (format s ","))
-                      (format s " ~A" (format-turtle-object obj prefixes)))))
-                by-pred))
-             (format s " .~%")))
-         by-subject)))))
+(defparameter +turtle-export-rdf-type+ "http://www.w3.org/1999/02/22-rdf-syntax-ns#type")
+(defparameter +turtle-export-rdf-first+ "http://www.w3.org/1999/02/22-rdf-syntax-ns#first")
+(defparameter +turtle-export-rdf-rest+ "http://www.w3.org/1999/02/22-rdf-syntax-ns#rest")
+(defparameter +turtle-export-rdf-nil+ "http://www.w3.org/1999/02/22-rdf-syntax-ns#nil")
 
-(defun detect-prefixes (g)
-  "Detect common URI prefixes in the graph."
+(defun export-term-kind (term &optional (position :object))
+  "How the Turtle export writes TERM in POSITION (:subject, :predicate or
+:object): :literal, :bnode or :iri. An rdf-literal, T, NIL, a number, or
+any value that is not a string, is a literal (EXPORT-LITERAL-PARTS); a
+string starting with _: is a blank node; another string is an IRI in
+subject and predicate position, and in object position only when it is
+an absolute IRI (ABSOLUTE-IRI-STRING-P, e.g. http://..., urn:x:y,
+mailto:a@b), else it is an xsd:string literal. A non-string subject or
+predicate is written as the IRI PRINC gives for it."
+  (cond ((export-bnode-p term) :bnode)
+        ((and (stringp term)
+              (or (not (eq position :object)) (absolute-iri-string-p term)))
+         :iri)
+        ((not (eq position :object)) :iri)
+        (t :literal)))
+
+(defun export-unique-triples (triples)
+  "TRIPLES without repeated (subject predicate object), first ones kept."
+  (let ((seen (make-hash-table :test 'equal)))
+    (loop for tr in triples
+          for key = (list (triple-subject tr) (triple-predicate tr) (triple-object tr))
+          unless (gethash key seen)
+            collect (setf (gethash key seen) tr))))
+
+(defun export-sort-key (term position)
+  "Sort key of TERM for the Turtle export: (rank . text), IRIs before blank
+nodes before literals, then by IRI, label, or lexical form, datatype and
+language."
+  (ecase (export-term-kind term position)
+    (:iri (cons 0 (if (stringp term) term (princ-to-string term))))
+    (:bnode (cons 1 term))
+    (:literal (multiple-value-bind (lexical datatype language) (export-literal-parts term)
+                (cons 2 (format nil "~A~C~A~C~A" lexical (code-char 0) datatype
+                                (code-char 0) (or language "")))))))
+
+(defun export-sort-key< (a b)
+  (or (< (car a) (car b))
+      (and (= (car a) (car b)) (string< (cdr a) (cdr b)) t)))
+
+(defun detect-prefixes (g &optional (triples (get-triples g)))
+  "Detect common IRI prefixes in the graph: each base (URI-BASE) of an
+IRI written in TRIPLES, the triples of G by default, that occurs at least
+twice, counting datatype IRIs of literals. Returns a hash table from
+prefix label to base. Bases are named in STRING< order; a base gets its
+well-known label (KNOWN-PREFIX) unless an earlier base took it, else the
+next free nsN."
   (let ((uri-counts (make-hash-table :test 'equal))
         (prefixes (make-hash-table :test 'equal))
         (prefix-id 0))
-    ;; Count URI bases
-    (dolist (tr (get-triples g))
-      (dolist (term (list (triple-subject tr) (triple-predicate tr) (triple-object tr)))
-        (when (and (stringp term) (search "://" term))
-          (let ((base (uri-base term)))
-            (when base (incf (gethash base uri-counts 0)))))))
-    ;; Assign prefixes to frequently used bases
-    (maphash (lambda (base count)
-               (when (>= count 2)
-                 (let ((name (or (known-prefix base)
-                                 (format nil "ns~A" (incf prefix-id)))))
-                   (setf (gethash name prefixes) base))))
-             uri-counts)
+    (flet ((note (iri)
+             (when (and (stringp iri) (search "://" iri))
+               (let ((base (uri-base iri)))
+                 (when base (incf (gethash base uri-counts 0)))))))
+      (dolist (tr triples)
+        (let ((s (triple-subject tr)) (p (triple-predicate tr)) (o (triple-object tr)))
+          (unless (export-bnode-p s) (note s))
+          (unless (export-bnode-p p) (note p))
+          (ecase (export-term-kind o)
+            (:iri (note o))
+            (:bnode nil)
+            (:literal (multiple-value-bind (lexical datatype language) (export-literal-parts o)
+                        (declare (ignore lexical))
+                        (unless (or language (equal datatype +xsd-string+))
+                          (note datatype))))))))
+    (dolist (base (sort (loop for base being the hash-keys of uri-counts using (hash-value count)
+                              when (>= count 2) collect base)
+                        #'string<))
+      (let ((name (known-prefix base)))
+        (when (or (null name) (gethash name prefixes))
+          (setf name (loop for label = (format nil "ns~A" (incf prefix-id))
+                           unless (gethash label prefixes) return label)))
+        (setf (gethash name prefixes) base)))
     prefixes))
 
 (defun uri-base (uri)
@@ -1179,6 +1382,7 @@ relative IRI stays as it is written."
     ((search "www.w3.org/2000/01/rdf-schema#" base) "rdfs")
     ((search "www.w3.org/2002/07/owl#" base) "owl")
     ((search "www.w3.org/2001/XMLSchema#" base) "xsd")
+    ((search "www.w3.org/ns/shacl#" base) "sh")
     ((search "xmlns.com/foaf/0.1/" base) "foaf")
     ((search "purl.org/dc/terms/" base) "dct")
     ((search "purl.org/dc/elements/1.1/" base) "dc")
@@ -1187,33 +1391,230 @@ relative IRI stays as it is written."
     ((search "example.com/" base) "ex")
     (t nil)))
 
+(defun turtle-iri-text (iri prefixes &optional used)
+  "IRI as Turtle writes it: a prefixed name with the longest base of the
+alist PREFIXES ((label . base) ...) for which the label is a PN_PREFIX
+and the rest of IRI a local name that needs no escapes
+(TURTLE-PLAIN-LOCAL-NAME-P), else <IRI> (FORMAT-IRI-REF). The label used
+is recorded in the hash table USED when given."
+  (let ((best nil))
+    (loop for entry in prefixes
+          for (label . base) = entry
+          when (and (> (length iri) 0)
+                    (<= (length base) (length iri))
+                    (string= base iri :end2 (length base))
+                    (or (null best) (> (length base) (length (cdr best))))
+                    (turtle-prefix-label-valid-p label)
+                    (turtle-plain-local-name-p (subseq iri (length base))))
+            do (setf best entry))
+    (if best
+        (progn (when used (setf (gethash (car best) used) t))
+               (concatenate 'string (car best) ":" (subseq iri (length (cdr best)))))
+        (format-iri-ref iri))))
+
+(defun prefix-table-alist (prefixes)
+  "The hash table PREFIXES (label -> base) as an alist sorted by label."
+  (sort (loop for label being the hash-keys of prefixes using (hash-value base)
+              collect (cons label base))
+        #'string< :key #'car))
+
 (defun shorten-uri (uri prefixes)
-  "Shorten a URI using known prefixes, or wrap in <...>."
-  (when (not (stringp uri))
-    (return-from shorten-uri (format nil "~A" uri)))
-  (maphash (lambda (prefix base)
-             (when (and (>= (length uri) (length base))
-                        (string= base (subseq uri 0 (length base))))
-               (return-from shorten-uri
-                 (format nil "~A:~A" prefix (subseq uri (length base))))))
-           prefixes)
-  (if (search "://" uri)
-      (format nil "<~A>" uri)
-      (format nil "~A" uri)))
+  "URI as Turtle writes it with the prefixes of the hash table PREFIXES
+(label -> base): see TURTLE-IRI-TEXT. A non-string is written as the IRI
+PRINC gives for it."
+  (turtle-iri-text (if (stringp uri) uri (princ-to-string uri)) (prefix-table-alist prefixes)))
+
+(defun turtle-literal-text (term prefixes &optional used)
+  "The literal TERM (see EXPORT-LITERAL-PARTS) as Turtle writes it: bare
+T and NIL as true and false; the lexical form bare when the datatype is
+xsd:integer, xsd:decimal or xsd:double and the lexical form is a Turtle
+INTEGER, DECIMAL or DOUBLE token of that datatype (so 01 stays 01 but
+\"1.5\"^^xsd:double stays quoted); else the lexical form quoted and
+escaped (ESCAPE-NT-STRING) with @lang, nothing for xsd:string, or ^^ and
+the datatype (TURTLE-IRI-TEXT with PREFIXES and USED)."
+  (multiple-value-bind (lexical datatype language) (export-literal-parts term)
+    (flet ((matches (regex) (cl-ppcre:scan regex lexical)))
+      (cond
+        (language (format nil "\"~A\"@~A" (escape-nt-string lexical) language))
+        ((or (eq term t) (null term)) lexical)
+        ((equal datatype +xsd-string+) (format nil "\"~A\"" (escape-nt-string lexical)))
+        ((or (and (equal datatype +xsd-integer+) (matches "^[+-]?[0-9]+$"))
+             (and (equal datatype +xsd-decimal+) (matches "^[+-]?[0-9]*\\.[0-9]+$"))
+             (and (equal datatype +xsd-double+)
+                  (matches "^[+-]?([0-9]+\\.[0-9]*|\\.[0-9]+|[0-9]+)[eE][+-]?[0-9]+$")))
+         lexical)
+        (t (format nil "\"~A\"^^~A" (escape-nt-string lexical)
+                   (turtle-iri-text datatype prefixes used)))))))
 
 (defun format-turtle-object (obj prefixes)
-  "Format an object for Turtle output."
-  (cond
-    ((rdf-literal-p obj) (format-nt-term obj))
-    ((stringp obj)
-     (if (search "://" obj)
-         (shorten-uri obj prefixes)
-         (format nil "\"~A\"" obj)))
-    ((integerp obj) (format nil "~A" obj))
-    ((floatp obj) (format nil "~A" obj))
-    ((eq obj t) "true")
-    ((null obj) "false")
-    (t (shorten-uri (princ-to-string obj) prefixes))))
+  "OBJ in object position as Turtle writes it with the prefixes of the
+hash table PREFIXES (label -> base), see EXPORT-TERM-KIND; a blank node
+is written with its label when it is a valid one (EXPORT-BNODE-LABEL)."
+  (let ((alist (prefix-table-alist prefixes)))
+    (ecase (export-term-kind obj)
+      (:iri (turtle-iri-text obj alist))
+      (:bnode (export-bnode-label obj))
+      (:literal (turtle-literal-text obj alist)))))
+
+(defun export-turtle (g)
+  "Export the triples of G as a Turtle string that import-turtle reads back
+into an isomorphic graph (same IRIs, literals with the same lexical form,
+datatype and language tag, blank nodes up to renaming), when the terms of
+G are valid RDF terms.
+
+Terms (EXPORT-TERM-KIND): a string starting with _: is a blank node; any
+other string is an IRI, except in object position, where it is an IRI
+only when it starts with a scheme (http:, urn:, mailto:, ...) and has no
+whitespace, and else an xsd:string literal, so (add-triple g s p
+\"Alice\") writes \"Alice\". rdf-literals keep their lexical form,
+datatype and language tag; bare Lisp values are literals too: T and NIL
+are true and false, an integer an xsd:integer, a double float an
+xsd:double (1.5 is \"1.5\"^^xsd:double), another float or a ratio an
+xsd:decimal with a decimal expansion, rounded to 20 fraction digits for
+a ratio such as 1/3 that has no finite one (EXPORT-LITERAL-PARTS).
+
+Layout: @prefix lines (DETECT-PREFIXES) for the prefixes used, sorted;
+then one statement per subject, IRIs before blank nodes, in sorted
+order, with predicates (rdf:type first, written a) separated by ; and
+objects by , in sorted order. An IRI is a prefixed name with the longest
+matching prefix when the rest is a local name that needs no escapes
+(TURTLE-IRI-TEXT), else <IRI>. Characters IRIREF does not allow are
+written as \\u escapes (ESCAPE-IRI-STRING); such a string is not a valid
+IRI and import-turtle rejects the escaped form. A blank node that is the
+object of exactly one triple, is not a predicate and is not on a cycle
+of such nodes is written in place as [ ... ] (or [] without triples of
+its own), or as ( ... ) when it is the head of a well-formed collection
+(each node has exactly one rdf:first and one rdf:rest and nothing else,
+each rest node is such a node too, ending in rdf:nil). Other blank nodes
+are labelled: with their own label when it is a valid BLANK_NODE_LABEL
+and not of the form anonN or listN that import-turtle generates for [ ]
+and ( ), else with a fresh _:bN."
+  (let* ((triples (export-unique-triples (get-triples g)))
+         (prefixes (prefix-table-alist (detect-prefixes g triples)))
+         (used (make-hash-table :test 'equal))
+         (by-subject (make-hash-table :test 'equal))
+         (subjects nil)
+         (obj-refs (make-hash-table :test 'equal))
+         (parent (make-hash-table :test 'equal))
+         (pred-bnodes (make-hash-table :test 'equal))
+         (inlined (make-hash-table :test 'equal))
+         (list-memo (make-hash-table :test 'equal)))
+    ;; Index the triples
+    (dolist (tr triples)
+      (let ((s (triple-subject tr)) (p (triple-predicate tr)) (o (triple-object tr)))
+        (unless (nth-value 1 (gethash s by-subject)) (push s subjects))
+        (push (cons p o) (gethash s by-subject))
+        (when (export-bnode-p p) (setf (gethash p pred-bnodes) t))
+        (when (export-bnode-p o)
+          (incf (gethash o obj-refs 0))
+          (setf (gethash o parent) s))))
+    ;; Blank nodes written in place: the object of exactly one triple, not
+    ;; a predicate, and not on a cycle of such nodes (following PARENT)
+    (flet ((candidate-p (b)
+             (and (eql 1 (gethash b obj-refs)) (not (gethash b pred-bnodes)))))
+      (let ((state (make-hash-table :test 'equal)))
+        (loop for b being the hash-keys of obj-refs
+              when (and (candidate-p b) (not (gethash b state)))
+                do (let ((path nil) (x b))
+                     (loop while (and (export-bnode-p x) (candidate-p x) (not (gethash x state)))
+                           do (setf (gethash x state) :active)
+                              (push x path)
+                              (setf x (gethash x parent)))
+                     (let ((in-cycle (and (eq (gethash x state) :active) x)))
+                       (dolist (y path)
+                         (setf (gethash y state) :done
+                               (gethash y inlined) (not in-cycle))
+                         (when (and in-cycle (equal y in-cycle))
+                           (setf in-cycle nil))))))))
+    (let ((bnode-labels (make-export-bnode-labels
+                   (loop for b in (export-triples-bnodes triples)
+                         unless (gethash b inlined) collect b)
+                   :keep-p (lambda (b) (and (blank-node-label-valid-p b)
+                                            (not (cl-ppcre:scan "^_:(anon|list)[0-9]+$" b)))))))
+      (labels ((indent (depth) (make-string (* 4 depth) :initial-element #\Space))
+               (resource-text (x)
+                 (if (export-bnode-p x)
+                     (gethash x bnode-labels)
+                     (turtle-iri-text (if (stringp x) x (princ-to-string x)) prefixes used)))
+               (list-items (head)
+                 ;; The items of the collection starting at HEAD, or :not
+                 (let ((path nil) (node head) (result nil))
+                   (loop
+                     (multiple-value-bind (memo found) (gethash node list-memo)
+                       (when found (setf result memo) (return)))
+                     (let* ((pos (gethash node by-subject))
+                            (first-po (find +turtle-export-rdf-first+ pos :key #'car :test #'equal))
+                            (rest-po (find +turtle-export-rdf-rest+ pos :key #'car :test #'equal)))
+                       (unless (and (gethash node inlined) (= 2 (length pos)) first-po rest-po)
+                         (setf result :not) (return))
+                       (push (cons node (cdr first-po)) path)
+                       (let ((next (cdr rest-po)))
+                         (cond ((equal next +turtle-export-rdf-nil+) (setf result nil) (return))
+                               ((and (export-bnode-p next) (gethash next inlined))
+                                (setf node next))
+                               (t (setf result :not) (return))))))
+                   (dolist (entry path)
+                     (unless (eq result :not) (setf result (cons (cdr entry) result)))
+                     (setf (gethash (car entry) list-memo) result))
+                   result))
+               (write-object (o depth s)
+                 (ecase (export-term-kind o)
+                   (:iri (write-string (turtle-iri-text o prefixes used) s))
+                   (:literal (write-string (turtle-literal-text o prefixes used) s))
+                   (:bnode
+                    (cond
+                      ((not (gethash o inlined)) (write-string (gethash o bnode-labels) s))
+                      ((not (eq (list-items o) :not))
+                       (write-string "(" s)
+                       (dolist (item (list-items o))
+                         (write-char #\Space s)
+                         (write-object item depth s))
+                       (write-string " )" s))
+                      ((gethash o by-subject)
+                       (let ((pos (gethash o by-subject)))
+                         (if (and (= 1 (length pos))
+                                  (not (and (export-bnode-p (cdar pos)) (gethash (cdar pos) inlined))))
+                             ;; One triple, no nested [ ] or ( ): on one line
+                             (progn (write-string "[ " s)
+                                    (write-po-list pos depth s)
+                                    (write-string " ]" s))
+                             (progn (format s "[~%~A" (indent (1+ depth)))
+                                    (write-po-list pos (1+ depth) s)
+                                    (format s "~%~A]" (indent depth))))))
+                      (t (write-string "[]" s))))))
+               (write-po-list (pos depth s)
+                 (let ((by-pred (make-hash-table :test 'equal)) (preds nil))
+                   (dolist (po pos)
+                     (unless (nth-value 1 (gethash (car po) by-pred)) (push (car po) preds))
+                     (push (cdr po) (gethash (car po) by-pred)))
+                   (setf preds (sort preds (lambda (a b)
+                                             (cond ((equal a +turtle-export-rdf-type+) (not (equal b a)))
+                                                   ((equal b +turtle-export-rdf-type+) nil)
+                                                   (t (export-sort-key< (export-sort-key a :predicate)
+                                                                        (export-sort-key b :predicate)))))))
+                   (loop for (p . more) on preds
+                         do (write-string (if (equal p +turtle-export-rdf-type+) "a" (resource-text p)) s)
+                            (loop for (o . more-objects)
+                                    on (sort (gethash p by-pred) #'export-sort-key<
+                                             :key (lambda (o) (export-sort-key o :object)))
+                                  do (write-char #\Space s)
+                                     (write-object o depth s)
+                                     (when more-objects (write-char #\, s)))
+                            (when more (format s " ;~%~A" (indent depth)))))))
+        (let ((body (with-output-to-string (s)
+                      (dolist (subj (sort (remove-if (lambda (x) (gethash x inlined)) subjects)
+                                          #'export-sort-key<
+                                          :key (lambda (x) (export-sort-key x :subject))))
+                        (write-string (resource-text subj) s)
+                        (write-char #\Space s)
+                        (write-po-list (gethash subj by-subject) 1 s)
+                        (format s " .~%")))))
+          (with-output-to-string (s)
+            (loop for (label . base) in prefixes
+                  when (gethash label used)
+                    do (format s "@prefix ~A: ~A .~%" label (format-iri-ref base)))
+            (when (plusp (hash-table-count used)) (terpri s))
+            (write-string body s)))))))
 
 ;;; ==========================================================================
 ;;; N-Quads Import
@@ -1239,21 +1640,30 @@ relative IRI stays as it is written."
 ;;; ==========================================================================
 
 (defun export-nquads (g)
-  "Export graph as N-Quads format string, including graph names."
-  (with-output-to-string (s)
-    ;; Triples with graph names
-    (maphash (lambda (graph-name triples)
-               (dolist (tr triples)
+  "Export graph as N-Quads format string, including graph names. Terms
+are written as EXPORT-NTRIPLES writes them; a graph name is an IRI or a
+blank node."
+  (let* ((named (let ((acc nil))
+                  (maphash (lambda (graph-name triples) (push (cons graph-name triples) acc))
+                           (graph-graph-index g))
+                  (nreverse acc)))
+         (default (remove-if #'triple-graph (get-triples g)))
+         (*export-bnode-labels*
+           (make-export-bnode-labels
+            (export-triples-bnodes (append default (loop for (nil . trs) in named append trs))
+                                   (mapcar #'car named)))))
+    (with-output-to-string (s)
+      ;; Triples with graph names
+      (loop for (graph-name . triples) in named
+            do (dolist (tr triples)
                  (format s "~A ~A ~A ~A .~%"
-                         (format-nt-term (triple-subject tr))
-                         (format-nt-term (triple-predicate tr))
+                         (format-nt-resource (triple-subject tr))
+                         (format-nt-resource (triple-predicate tr))
                          (format-nt-term (triple-object tr))
-                         (format-nt-term graph-name))))
-             (graph-graph-index g))
-    ;; Triples without graph names
-    (dolist (tr (get-triples g))
-      (unless (triple-graph tr)
+                         (format-nt-resource graph-name))))
+      ;; Triples without graph names
+      (dolist (tr default)
         (format s "~A ~A ~A .~%"
-                (format-nt-term (triple-subject tr))
-                (format-nt-term (triple-predicate tr))
+                (format-nt-resource (triple-subject tr))
+                (format-nt-resource (triple-predicate tr))
                 (format-nt-term (triple-object tr)))))))

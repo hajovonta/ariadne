@@ -39,6 +39,27 @@ Returns T, NIL, or :failure for sht:Failure tests."
           ((and (stringp val) (search "true" val)) t)
           (t nil))))))
 
+(defun load-shacl-w3c-test-graph (path)
+  "The graph of the W3C SHACL test PATH, with the files it names as
+sht:dataGraph and sht:shapesGraph loaded into the same graph."
+  (let* ((g (load-shacl-test-file path))
+         ;; Check for separate data/shapes graphs
+         (data-refs (mapcar #'triple-object
+                            (get-triples g :predicate "http://www.w3.org/ns/shacl-test#dataGraph")))
+         (shapes-refs (mapcar #'triple-object
+                              (get-triples g :predicate "http://www.w3.org/ns/shacl-test#shapesGraph"))))
+    ;; Load referenced files into the same graph
+    (dolist (ref (append data-refs shapes-refs))
+      (when (and (stringp ref) (> (length ref) 0) (not (string= ref "")))
+        (let ((ref-path (merge-pathnames ref (directory-namestring path))))
+          (when (probe-file ref-path)
+            (let ((content (with-open-file (s ref-path :direction :input :external-format :utf-8)
+                             (let ((buf (make-string (file-length s))))
+                               (read-sequence buf s) buf))))
+              (handler-case (import-turtle g content :bnode-counter-start 10000)
+                (error () nil)))))))
+    g))
+
 (defun run-shacl-w3c-test (path)
   "Run a single W3C SHACL test. Returns (values pass-p expected actual
 full-p reason). PASS-P is partial compliance (sh:conforms as expected).
@@ -47,22 +68,7 @@ shacl-report-graph from the same shacl-validate call, matches the expected
 mf:result report (see tests/shacl-report-compare.lisp); for sht:Failure
 tests it equals PASS-P. REASON is a short text when FULL-P is NIL."
   (handler-case
-      (let* ((g (load-shacl-test-file path))
-             ;; Check for separate data/shapes graphs
-             (data-refs (mapcar #'triple-object
-                                (get-triples g :predicate "http://www.w3.org/ns/shacl-test#dataGraph")))
-             (shapes-refs (mapcar #'triple-object
-                                  (get-triples g :predicate "http://www.w3.org/ns/shacl-test#shapesGraph"))))
-        ;; Load referenced files into the same graph
-        (dolist (ref (append data-refs shapes-refs))
-          (when (and (stringp ref) (> (length ref) 0) (not (string= ref "")))
-            (let ((ref-path (merge-pathnames ref (directory-namestring path))))
-              (when (probe-file ref-path)
-                (let ((content (with-open-file (s ref-path :direction :input :external-format :utf-8)
-                                 (let ((buf (make-string (file-length s))))
-                                   (read-sequence buf s) buf))))
-                  (handler-case (import-turtle g content :bnode-counter-start 10000)
-                    (error () nil)))))))
+      (let* ((g (load-shacl-w3c-test-graph path)))
         (let* ((expected (extract-expected-conforms g))
                (report (if (eq expected :failure)
                            ;; sht:Failure — test passes if validation signals error
@@ -171,3 +177,40 @@ report), except the known failures listed in *shacl-w3c-full-known-failures*"
         (if (member (car f) *shacl-w3c-full-known-failures* :test #'string=)
             (is-false full-p "~A passes fully now: remove it from the known failures" (car f))
             (is-true full-p "~A: ~A" (car f) reason))))))
+
+;;; Validation reports survive an export-turtle round trip
+
+(test shacl-w3c-report-export-round-trip
+  "For every W3C SHACL Core and SHACL-SPARQL test (except sht:Failure
+tests, which have no report), the validation report graph exported with
+export-turtle imports again into an isomorphic graph: nested blank
+nodes, complex sh:resultPath paths with lists, typed and
+language-tagged literals and the boolean sh:conforms"
+  (let ((files (shacl-w3c-test-files
+                '("core/targets/" "core/node/" "core/property/" "core/misc/" "core/complex/"
+                  "core/path/" "core/validation-reports/"
+                  "sparql/component/" "sparql/node/" "sparql/property/" "sparql/pre-binding/")))
+        (passed 0) (tried 0) (failed nil))
+    (dolist (f files)
+      (let ((g (load-shacl-w3c-test-graph (cdr f))))
+        (unless (eq :failure (extract-expected-conforms g))
+          (incf tried)
+          (multiple-value-bind (ok detail)
+              (handler-case
+                  (let* ((rg (shacl-report-graph g (shacl-validate g)))
+                         (ttl (export-turtle rg))
+                         (g2 (make-graph)))
+                    (import-turtle g2 ttl)
+                    (let ((iso (rdf-graphs-isomorphic-p (rdf-graph-term-triples g2)
+                                                        (rdf-graph-term-triples rg))))
+                      (if (eq iso t)
+                          (values t nil)
+                          (values nil (format nil "~:[not isomorphic~;search gave up~]:~%~A"
+                                              (eq iso :too-hard) ttl)))))
+                (error (e) (values nil (format nil "error: ~A" e))))
+            (if ok (incf passed) (push (car f) failed))
+            (is-true ok "~A: ~A" (car f) detail)))))
+    (is (< 100 tried))
+    (format t "~%SHACL report export round trip: ~A/~A~%" passed tried)
+    (dolist (name (reverse failed))
+      (format t "  ~A~%" name))))

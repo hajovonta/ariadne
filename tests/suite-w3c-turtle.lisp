@@ -231,6 +231,64 @@ in *w3c-turtle-eval-known-failures*"
       (format t "  ~A: ~A~%" (car f) (cdr f)))))
 
 ;;; ==========================================================================
+;;; Export round trip: every evaluation and positive syntax test file,
+;;; exported and imported again, gives an isomorphic graph
+;;; ==========================================================================
+
+(defparameter *w3c-turtle-export-round-trip-exceptions*
+  '()
+  "Files (manifest actions) of the W3C Turtle suite that are known not to
+survive an export round trip, with the reason in a comment next to each.")
+
+(defun w3c-export-round-trip (file exporter importer)
+  "Import the W3C Turtle test FILE with its retrieval IRI as base, export
+it with EXPORTER, import the output with IMPORTER into a fresh graph and
+compare. Returns (values passed-p detail)."
+  (handler-case
+      (let ((g (make-graph))
+            (g2 (make-graph)))
+        (import-turtle g (uiop:read-file-string (merge-pathnames file (w3c-test-dir)))
+                       :base-uri (concatenate 'string *w3c-turtle-base* file))
+        (let ((out (funcall exporter g)))
+          (handler-case (funcall importer g2 out)
+            (error (e) (return-from w3c-export-round-trip
+                         (values nil (format nil "re-import error: ~A" e)))))
+          (let ((iso (rdf-graphs-isomorphic-p (rdf-graph-term-triples g2)
+                                              (rdf-graph-term-triples g))))
+            (if (eq iso t)
+                (values t nil)
+                (values nil (format nil "~:[not isomorphic~;search gave up~]; ~A vs ~A triples"
+                                    (eq iso :too-hard) (triple-count g2) (triple-count g)))))))
+    (error (e) (values nil (format nil "error: ~A" e)))))
+
+(test w3c-turtle-export-round-trip
+  "Every rdft:TestTurtleEval action and rdft:TestTurtlePositiveSyntax file,
+exported with export-turtle (export-ntriples) and imported again with
+import-turtle (import-ntriples), gives a graph isomorphic to the
+original"
+  (let* ((mg (w3c-turtle-manifest-graph))
+         (files (sort (remove-duplicates
+                       (mapcar (lambda (e) (getf e :action))
+                               (append (w3c-turtle-manifest-tests mg "TestTurtleEval")
+                                       (w3c-turtle-manifest-tests mg "TestTurtlePositiveSyntax")))
+                       :test #'equal)
+                      #'string<)))
+    (is (< 200 (length files)))
+    (loop for (name exporter importer) in (list (list "export-turtle" #'export-turtle #'import-turtle)
+                                                (list "export-ntriples" #'export-ntriples #'import-ntriples))
+          do (let ((passed 0) (failed nil))
+               (dolist (file files)
+                 (multiple-value-bind (ok detail) (w3c-export-round-trip file exporter importer)
+                   (if ok (incf passed) (push (cons file detail) failed))
+                   (if (member file *w3c-turtle-export-round-trip-exceptions* :test #'string=)
+                       (is-false ok "~A ~A round-trips now: remove it from the exceptions" name file)
+                       (is-true ok "~A ~A: ~A" name file detail))))
+               (format t "~%W3C Turtle export round trip (~A): ~A/~A~%" name passed (length files))
+               (loop for (file . detail) in (reverse failed)
+                     repeat 10
+                     do (format t "  ~A: ~A~%" file detail))))))
+
+;;; ==========================================================================
 ;;; Per-category negative tests for targeted development
 ;;; ==========================================================================
 

@@ -79,6 +79,21 @@ starts from 2026-12-29; changes before that are only in the git history
 
 ### Added
 
+- Export round-trip tests. The fiveam test `w3c-turtle-export-round-trip`
+  (suite `:w3c-turtle`) imports each of the 209 files of the W3C Turtle
+  `rdft:TestTurtleEval` and `rdft:TestTurtlePositiveSyntax` entries,
+  writes it with `export-turtle` and with `export-ntriples`, reads the
+  output back with `import-turtle` and `import-ntriples`, and checks that
+  the result is isomorphic to the imported graph; it prints `W3C Turtle
+  export round trip (export-turtle): N/209` and the same for
+  `export-ntriples` (209/209 for both). The test
+  `shacl-w3c-report-export-round-trip` (suite `:shacl-w3c`) does the same
+  with `export-turtle` for the validation report graph of each of the 114
+  W3C SHACL Core and SHACL-SPARQL tests that are not `sht:Failure` tests
+  (114/114). The `:turtle-export` suite has a test for each export bug
+  fixed below, each checking that the output imports without error into
+  an isomorphic graph.
+
 - The fiveam suite `:w3c-turtle` runs the W3C Turtle evaluation tests
   (new test `w3c-turtle-evaluation`): for each of the 132
   `rdft:TestTurtleEval` entries of the suite's manifest, the graph
@@ -118,6 +133,26 @@ starts from 2026-12-29; changes before that are only in the git history
   known failure.
 
 ### Changed
+
+- **`export-turtle` output looks different.** The output is now
+  deterministic: `@prefix` lines are sorted and only the prefixes the
+  output uses are declared, subjects are sorted (IRIs before blank
+  nodes), `rdf:type` comes first as `a`, and the other predicates and
+  the objects are sorted. A blank node that is the object of exactly one
+  triple is written in place as `[ ... ]` (or `[]`), and a well-formed
+  RDF collection as `( ... )`, instead of as a separate labelled subject.
+  Blank nodes with labels of the form `_:anonN` or `_:listN`, which
+  `import-turtle` itself generates for `[ ]` and `( )`, are written with
+  a fresh `_:bN` label so they cannot collide with those on import. The
+  SHACL namespace gets the prefix `sh`. A bare string in object position
+  that starts with an IRI scheme and has no whitespace, such as
+  `urn:x:y` or `mailto:a@example.org`, is now written as an IRI
+  (`<urn:x:y>`) instead of as a string literal; a bare string without a
+  scheme, such as `"Alice"`, is still written as a string literal, and a
+  string starting with `_:` is a blank node. A bare double float is now
+  an `xsd:double` in both `export-turtle` and `export-ntriples` (it was
+  an `xsd:decimal` in N-Triples), the datatype SPARQL `DATATYPE` gives
+  it.
 
 - **Literals keep a lexical form that is not the canonical one, and are
   then distinct RDF terms.** `rdf-literal` has a new slot, read with the
@@ -406,6 +441,45 @@ starts from 2026-12-29; changes before that are only in the git history
   well.
 
 ### Fixed
+
+- **`export-turtle` writes valid Turtle that reads back into the same
+  graph.** It wrote every bare object string without `://` as a string
+  literal, so blank-node objects became strings such as `"_:anon1"` (every
+  `sh:result` and nested node of a SHACL validation report, every
+  `rdf:rest` link of a list) and IRIs such as `urn:x:y` became
+  `"urn:x:y"`. It wrote prefixed names without checking the local name,
+  giving invalid or different names such as `ex:a/b`, `ex:x.` and
+  `ex:a#b` (reading such output back failed with "Blank nodes cannot be
+  predicates"), and took the first matching prefix instead of the
+  longest. It wrote IRIs without escaping the characters IRIREF does not
+  allow, a subject or predicate without `://` without angle brackets, and
+  bare Lisp floats and ratios with PRINC (`1.5d0`, `1/3`), which are not
+  Turtle. Now, for a graph whose terms are valid RDF terms,
+  `import-turtle` reads the output back into an isomorphic graph: IRIs
+  are written as prefixed names only when the local name needs no
+  escapes, else as `<...>` with `\u` escapes for characters IRIREF does
+  not allow; literals keep their lexical form, datatype and language tag,
+  and use the bare number forms only when these read back as the same
+  literal; control characters in strings are written as `\u` escapes;
+  blank nodes are written as blank nodes with valid labels; bare floats
+  and ratios are written with valid lexical forms (a ratio with no finite
+  decimal expansion, such as 1/3, is rounded to 20 digits after the
+  point). SHACL validation reports (`shacl-report-graph`) now survive the
+  round trip for all 114 W3C SHACL tests that have one (4 did before),
+  and the 209 W3C Turtle syntax test files do too (174 did before).
+- **`export-ntriples` and `export-nquads` write blank nodes as blank
+  nodes.** `export-ntriples` wrote a blank-node object as the IRI
+  `<_:x>`, and `export-nquads` wrote blank-node subjects, objects and
+  graph names that way. Both now write `_:x`, with a fresh `_:bN` when the
+  label is not a valid N-Triples label. Both escape the characters
+  IRIREF does not allow in IRIs and control characters in strings, and
+  write bare floats and ratios with valid lexical forms (`1.5d0` was
+  written `"1.5d0"^^xsd:decimal`, `1/3` as `"1/3"^^xsd:decimal`).
+- **`import-turtle` reads a number that starts with a dot.** `.1` and
+  `.5e1` were stored as the bare strings `".1"` and `".5e1"`, that is as
+  IRIs; they are now the `xsd:decimal` and `xsd:double` literals the
+  Turtle grammar defines, with their lexical forms. Found by the export
+  round trip of the W3C test `turtle-syntax-number-05`.
 
 - **SHACL: `sh:qualifiedValueShapesDisjoint` takes its sibling shapes
   as SHACL 4.7.3 defines them.** The sibling shapes of a property shape
