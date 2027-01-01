@@ -951,7 +951,7 @@ Execute standard SPARQL 1.1 query strings directly. W3C SPARQL 1.1 query test su
 
 ## 13. SHACL Validation
 
-W3C Shapes Constraint Language for validating RDF graphs against shape definitions. On the W3C SHACL test suite the full validation report matches on 97/98 core and 23/23 SPARQL tests, and `sh:conforms` is correct on 98/98 and 23/23 (see [conformance.md](conformance.md#shacl)).
+W3C Shapes Constraint Language for validating RDF graphs against shape definitions. On the W3C SHACL test suite the full validation report matches on 98/98 core and 23/23 SPARQL tests, and `sh:conforms` is correct on 98/98 and 23/23 (see [conformance.md](conformance.md#shacl)).
 
 ```lisp
 ;; Validate a graph containing both data and shapes
@@ -986,7 +986,7 @@ Supported constraint types:
 - **Logical**: `sh:not`, `sh:and`, `sh:or`, `sh:xone`
 - **Shape-based**: `sh:node`, `sh:property`, `sh:qualifiedValueShape`
 - **Other**: `sh:in`, `sh:hasValue`, `sh:closed`, `sh:ignoredProperties`, `sh:languageIn`, `sh:uniqueLang`
-- **SPARQL-based**: `sh:sparql` constraints (`sh:select`), custom `sh:ConstraintComponent` with SELECT or ASK validators and parameter binding per spec B.3.4.2. An `sh:sparql` node with only `sh:ask` is ignored (see `docs/api/shacl.md`)
+- **SPARQL-based**: `sh:sparql` constraints (`sh:select`), custom `sh:ConstraintComponent` with SELECT or ASK validators and parameter binding per spec B.3.4.2. They run on every shape a focus node is validated against, at any depth. An `sh:sparql` node without `sh:select` (only `sh:ask`, say) gives no results and signals `shacl-ill-formed-shape-warning` (see `docs/api/shacl.md`)
 
 ---
 

@@ -1159,3 +1159,51 @@ ex:a ex:p \"07\"^^xsd:integer .")))
   (is (= 1 (length (shacl-results-of "
 ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:property [ sh:path ex:p ; sh:maxLength 1 ] .
 ex:a ex:p \"07\"^^xsd:integer .")))))
+
+;;; ==========================================================================
+;;; Nested complex paths and recursive shapes
+;;; ==========================================================================
+
+(test shacl-nested-complex-paths
+  "sh:inversePath, sh:zeroOrMorePath, sh:oneOrMorePath and sh:zeroOrOnePath
+of a path that is not a single IRI follow that path"
+  (flet ((values-of (path focus)
+           (sort (mapcar (lambda (r) (getf r :value))
+                         (shacl-results-of (format nil "
+ex:S a sh:NodeShape ; sh:targetNode ~A ;
+  sh:property [ sh:path ~A ; sh:nodeKind sh:Literal ] .
+ex:a ex:p ex:b . ex:b ex:q ex:c . ex:c ex:p ex:d . ex:d ex:q ex:e ." focus path)))
+                 #'string<)))
+    ;; ex:a reaches ex:c through ex:p / ex:q
+    (is (equal (list (ex "a")) (values-of "[ sh:inversePath ( ex:p ex:q ) ]" "ex:c")))
+    (is (equal (list (ex "a") (ex "c") (ex "e"))
+               (values-of "[ sh:zeroOrMorePath ( ex:p ex:q ) ]" "ex:a")))
+    (is (equal (list (ex "c") (ex "e"))
+               (values-of "[ sh:oneOrMorePath ( ex:p ex:q ) ]" "ex:a")))
+    (is (equal (list (ex "a") (ex "c"))
+               (values-of "[ sh:oneOrMorePath [ sh:inversePath ( ex:p ex:q ) ] ]" "ex:e")))
+    (is (equal (list (ex "a") (ex "b"))
+               (values-of "[ sh:zeroOrOnePath [ sh:alternativePath ( ex:p ex:r ) ] ]" "ex:a")))))
+
+(test shacl-recursive-shapes-terminate
+  "A shape reached again for the same focus node while it is being
+validated (a sh:node cycle, or sh:property through cyclic data) conforms
+there, so validation ends; results outside the cycle are kept"
+  (is (null (shacl-results-of "
+ex:A a sh:NodeShape ; sh:targetNode ex:x ; sh:node ex:A .")))
+  (is (null (shacl-results-of "
+ex:P a sh:NodeShape ; sh:targetNode ex:a ; sh:property [ sh:path ex:knows ; sh:node ex:P ] .
+ex:a ex:knows ex:b . ex:b ex:knows ex:a .")))
+  (is (null (shacl-results-of "
+ex:P a sh:NodeShape ; sh:targetNode ex:a ; sh:property ex:PS .
+ex:PS sh:path ex:knows ; sh:property ex:PS .
+ex:a ex:knows ex:b . ex:b ex:knows ex:a .")))
+  (let ((results (shacl-results-of "
+ex:P a sh:NodeShape ; sh:targetNode ex:a ;
+  sh:property [ sh:path ex:knows ; sh:node ex:P ] ;
+  sh:property [ sh:path ex:name ; sh:minCount 1 ] .
+ex:a ex:knows ex:b ; ex:name \"a\" . ex:b ex:knows ex:a .")))
+    ;; ex:b has no ex:name, so it does not conform to ex:P
+    (is (= 1 (length results)))
+    (is (equal (sh "NodeConstraintComponent") (getf (first results) :source-constraint-component)))
+    (is (equal (ex "b") (getf (first results) :value)))))

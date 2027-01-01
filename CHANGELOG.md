@@ -69,6 +69,9 @@ starts from 2026-12-29; changes before that are only in the git history
   otherwise (0 tests). A test that signalled an unexpected
   error used to be written as `earl:passed` too; it is now
   `earl:failed`. The file has been regenerated.
+- `docs/api-reference.md` and `docs/query-language.md` still gave 97/98
+  for full compliance on SHACL Core. It is 98/98, as
+  `docs/conformance.md` says; both now say so.
 - Turtle: the W3C syntax tests were run (209/209 positive, 82/82
   negative), but the 132 evaluation tests only had to parse; the parsed
   triples were not compared with the expected N-Triples. They are now
@@ -131,6 +134,17 @@ starts from 2026-12-29; changes before that are only in the git history
   condition. The new fiveam test `shacl-w3c-full-compliance` checks
   partial compliance on all 121 tests and full compliance on all but the
   known failure.
+- New exported condition class `shacl-ill-formed-shape-warning`, a
+  subclass of `warning`, with the readers
+  `shacl-ill-formed-shape-warning-shape`,
+  `shacl-ill-formed-shape-warning-constraint` and
+  `shacl-ill-formed-shape-warning-reason`. `shacl-validate` signals it
+  for a `sh:sparql` node without `sh:select`, for example one with only
+  `sh:ask`, once per constraint node and call. SHACL 5.1 defines
+  SPARQL-based constraints by exactly one `sh:select`, so such a node is
+  ill-formed; it gives no results, as before, but used to be ignored
+  without a word. Validation goes on after the warning; code that
+  treats warnings as errors sees it.
 
 ### Changed
 
@@ -569,6 +583,65 @@ starts from 2026-12-29; changes before that are only in the git history
   callbacks run with the graph lock held, so a callback that writes to
   its own graph fails and two graphs whose callbacks write to each other
   can deadlock. The README feature line says the same in short.
+- **SHACL: `sh:sparql` constraints and custom constraint components run
+  on every shape a focus node is validated against.** They ran only on
+  shapes with targets, and components also on the direct `sh:property`
+  shapes of such a shape. A `sh:sparql` constraint on any `sh:property`
+  shape, a component on a `sh:property` shape below the first level, and
+  either of them in a shape reached through `sh:node`, `sh:not`,
+  `sh:and`, `sh:or`, `sh:xone` or `sh:qualifiedValueShape` were silently
+  ignored. Now each focus node is validated against a shape
+  in one way at any depth (built-in constraints, `sh:sparql`, components,
+  `sh:property` shapes), and conformance checking for `sh:node`, the
+  logical constraints and qualified value shapes uses the same
+  validation. This changes validation outcomes for shapes graphs that
+  have such constraints: there can be new results (for example a
+  `sh:node` result for a value that fails a `sh:sparql` of the shape it
+  refers to, or a `sh:qualifiedMinCount` result because fewer values
+  conform), and a `sh:not` of such a shape can give fewer results. The
+  order of results in `:results` is now the order of validation: the
+  results of a shape's built-in constraints, then those of its
+  `sh:property` shapes, then those of its `sh:sparql` constraints and
+  components.
+- **SHACL: recursive shapes no longer exhaust the control stack.** A
+  shape that refers to itself through `sh:node` or `sh:property`, or a
+  shape such as `sh:property [ sh:path ex:knows ; sh:node ex:Person ]`
+  inside `ex:Person` on data where two people know each other, made
+  `shacl-validate` recurse until SBCL signalled control stack
+  exhaustion. SHACL leaves recursive shapes undefined. When validation
+  now reaches the same shape for the same focus node again, the focus
+  node conforms to it there, so validation ends and the other
+  constraints still give their results.
+- **SHACL: complex paths nested in `sh:inversePath`, `sh:zeroOrMorePath`,
+  `sh:oneOrMorePath` and `sh:zeroOrOnePath` are followed.** These
+  operators used their operand as a predicate IRI, so the inverse of a
+  sequence path such as `sh:inversePath ( ex:p ex:q )` reached no values,
+  and `sh:zeroOrMorePath` of a sequence reached only the focus node. They
+  now follow any path, so validation outcomes change for shapes with
+  such paths. Paths with an IRI operand give the same values as before.
+- **SHACL-SPARQL: `$PATH` works for every path.** `$PATH` was replaced by
+  `<...>` around the path node, so for a path that is not a single IRI
+  a `sh:sparql` query failed to parse (an error) and a component's
+  SELECT validator gave no results. It is now replaced by the SPARQL
+  property path of the `sh:path` (SHACL 2.3.1), such as
+  `(<p>/<q>)`, `(^<p>)`, `(<p>|<q>)` or `(<p>*)`, nested as the path is.
+- **SHACL-SPARQL: ASK validators of property shapes follow the path.**
+  An ASK validator checked the objects of the triples whose predicate is
+  the `sh:path` node, so for a path that is not a single IRI it checked
+  no value nodes and gave no results. It now checks the value nodes of
+  the path, the same ones the built-in constraints use.
+- **SHACL-SPARQL: `sh:message` templates are filled in.** `{?name}` and
+  `{$name}` in the `sh:message` of a `sh:sparql` constraint, of a
+  component's validator or of a component (SHACL 5.3.2) were reported as
+  written. They are now replaced by the value of that variable: a
+  variable of the SELECT solution, `$this`, `$currentShape`,
+  `$shapesGraph`, an ASK validator's `$value`, or a parameter of the
+  component. An IRI or blank node is written as it is, a literal as its
+  lexical form; the message keeps its language tag, and a placeholder
+  without a value stays as written. A component result without
+  `?message` and without `sh:message` on the shape or the validator now
+  takes the component's `sh:message`, the last rule of SHACL 5.3.2. A
+  shape's own `sh:message` is still copied as written (SHACL 2.1.5).
 
 - **`import-turtle` no longer merges the blank nodes of `[ ]` and `( )`
   with other blank nodes.** It named these nodes `_:anon1`, `_:list2`, ...

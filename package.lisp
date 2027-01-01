@@ -189,4 +189,8 @@
    #:graph-partitions
    ;; SHACL validation
    #:shacl-validate
-   #:shacl-report-graph))
+   #:shacl-report-graph
+   #:shacl-ill-formed-shape-warning
+   #:shacl-ill-formed-shape-warning-shape
+   #:shacl-ill-formed-shape-warning-constraint
+   #:shacl-ill-formed-shape-warning-reason))

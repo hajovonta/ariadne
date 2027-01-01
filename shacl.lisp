@@ -118,76 +118,113 @@ without within 14 hours). Lisp timestamps compare as timestamps."
   (let ((tr (first (get-triples g :subject ps :predicate (sh-uri "path")))))
     (when tr (triple-object tr))))
 
-(defun resolve-path-values (g focus-node path)
+(defun resolve-path-values (g focus-node path &optional inverse)
   "Resolve values for a SHACL property path from focus-node.
-PATH can be a simple URI or a blank node with path operators."
-  (cond
-    ;; Simple predicate path
-    ((and (stringp path) (not (eql 0 (search "_:" path))))
-     (mapcar #'triple-object (get-triples g :subject focus-node :predicate path)))
-    ;; Complex path (blank node)
-    ((stringp path)
-     (let ((has-first (first (get-triples g :subject path :predicate "http://www.w3.org/1999/02/22-rdf-syntax-ns#first")))
-           (inverse (first (get-triples g :subject path :predicate (sh-uri "inversePath"))))
-           (alt-list (first (get-triples g :subject path :predicate (sh-uri "alternativePath"))))
-           (zero-more (first (get-triples g :subject path :predicate (sh-uri "zeroOrMorePath"))))
-           (one-more (first (get-triples g :subject path :predicate (sh-uri "oneOrMorePath"))))
-           (zero-one (first (get-triples g :subject path :predicate (sh-uri "zeroOrOnePath")))))
-       (cond
-         ;; Sequence path (RDF list) — check first, takes priority
-         (has-first
-          (let ((steps (rdf-list-to-list g path)))
-            (sequence-path-values g (list focus-node) steps)))
-         ;; sh:inversePath
-         (inverse
-          (let ((pred (triple-object inverse)))
-            (mapcar #'triple-subject (get-triples g :predicate pred :object focus-node))))
-         ;; sh:alternativePath (RDF list of paths)
-         (alt-list
-          (let ((paths (rdf-list-to-list g (triple-object alt-list)))
-                (results nil))
-            (dolist (p paths)
-              (setf results (nconc results (resolve-path-values g focus-node p))))
-            results))
-         ;; sh:zeroOrMorePath
-         (zero-more
-          (let ((pred (triple-object zero-more)))
-            (transitive-path-values g focus-node pred t)))
-         ;; sh:oneOrMorePath
-         (one-more
-          (let ((pred (triple-object one-more)))
-            (transitive-path-values g focus-node pred nil)))
-         ;; sh:zeroOrOnePath
-         (zero-one
-          (let ((pred (triple-object zero-one)))
-            (cons focus-node (mapcar #'triple-object (get-triples g :subject focus-node :predicate pred)))))
-         ;; Unknown — treat as simple
-         (t (mapcar #'triple-object (get-triples g :subject focus-node :predicate path))))))
-    (t nil)))
+PATH can be a simple URI or a blank node with path operators, nested to
+any depth (SHACL 2.3.1). With INVERSE, PATH is followed backwards: the
+result is the nodes from which PATH reaches FOCUS-NODE, which is how
+sh:inversePath of any path is evaluated."
+  (flet ((predicate-values (node pred)
+           (if inverse
+               (mapcar #'triple-subject (get-triples g :predicate pred :object node))
+               (mapcar #'triple-object (get-triples g :subject node :predicate pred)))))
+    (cond
+      ;; Simple predicate path
+      ((and (stringp path) (not (eql 0 (search "_:" path))))
+       (predicate-values focus-node path))
+      ;; Complex path (blank node)
+      ((stringp path)
+       (let ((has-first (first (get-triples g :subject path :predicate "http://www.w3.org/1999/02/22-rdf-syntax-ns#first")))
+             (inverse-of (first (get-triples g :subject path :predicate (sh-uri "inversePath"))))
+             (alt-list (first (get-triples g :subject path :predicate (sh-uri "alternativePath"))))
+             (zero-more (first (get-triples g :subject path :predicate (sh-uri "zeroOrMorePath"))))
+             (one-more (first (get-triples g :subject path :predicate (sh-uri "oneOrMorePath"))))
+             (zero-one (first (get-triples g :subject path :predicate (sh-uri "zeroOrOnePath")))))
+         (cond
+           ;; Sequence path (RDF list), checked first; backwards, the
+           ;; steps are followed in reverse order
+           (has-first
+            (let ((steps (rdf-list-to-list g path)))
+              (sequence-path-values g (list focus-node) (if inverse (reverse steps) steps)
+                                    inverse)))
+           ;; sh:inversePath
+           (inverse-of
+            (resolve-path-values g focus-node (triple-object inverse-of) (not inverse)))
+           ;; sh:alternativePath (RDF list of paths)
+           (alt-list
+            (let ((paths (rdf-list-to-list g (triple-object alt-list)))
+                  (results nil))
+              (dolist (p paths)
+                (setf results (nconc results (resolve-path-values g focus-node p inverse))))
+              results))
+           ;; sh:zeroOrMorePath
+           (zero-more
+            (transitive-path-values g focus-node (triple-object zero-more) t inverse))
+           ;; sh:oneOrMorePath
+           (one-more
+            (transitive-path-values g focus-node (triple-object one-more) nil inverse))
+           ;; sh:zeroOrOnePath
+           (zero-one
+            (cons focus-node (resolve-path-values g focus-node (triple-object zero-one) inverse)))
+           ;; Unknown: treat as simple
+           (t (predicate-values focus-node path)))))
+      (t nil))))
 
-(defun transitive-path-values (g start pred include-self)
-  "Follow predicate transitively. If INCLUDE-SELF, include the start node."
+(defun transitive-path-values (g start path include-self &optional inverse)
+  "Follow PATH (a SHACL path) transitively from START, backwards with
+INVERSE. If INCLUDE-SELF, include the start node."
   (let ((visited (make-hash-table :test 'equal))
         (result nil))
     (when include-self (push start result) (setf (gethash start visited) t))
     (labels ((walk (node)
-               (dolist (tr (get-triples g :subject node :predicate pred))
-                 (let ((obj (triple-object tr)))
-                   (unless (gethash obj visited)
-                     (setf (gethash obj visited) t)
-                     (push obj result)
-                     (walk obj))))))
+               (dolist (obj (resolve-path-values g node path inverse))
+                 (unless (gethash obj visited)
+                   (setf (gethash obj visited) t)
+                   (push obj result)
+                   (walk obj)))))
       (walk start))
     result))
 
-(defun sequence-path-values (g nodes steps)
-  "Follow a sequence of path steps."
+(defun sequence-path-values (g nodes steps &optional inverse)
+  "Follow a sequence of path steps, each one backwards with INVERSE."
   (dolist (step steps)
     (let ((next nil))
       (dolist (node nodes)
-        (setf next (nconc next (resolve-path-values g node step))))
+        (setf next (nconc next (resolve-path-values g node step inverse))))
       (setf nodes next)))
   nodes)
+
+(defun shacl-path-sparql (g path)
+  "The SPARQL property path (SPARQL 1.1 section 9) for the SHACL path PATH
+in G (SHACL 2.3.1), as query text: an IRI as <iri>, a sequence as
+(p1/p2/...), sh:alternativePath as (p1|p2|...), sh:inversePath as (^p),
+sh:zeroOrMorePath as (p*), sh:oneOrMorePath as (p+) and sh:zeroOrOnePath
+as (p?), nested to any depth. The path node is read the way
+RESOLVE-PATH-VALUES reads it. Signals an error for a node that is no
+SHACL path (a literal, or a blank node with none of the path
+properties)."
+  (let ((rdf-first "http://www.w3.org/1999/02/22-rdf-syntax-ns#first"))
+    (labels ((render (p)
+               (cond ((and (stringp p) (not (blank-node-p p)))
+                      (format nil "<~A>" p))
+                     ((and (stringp p) (get-triples g :subject p :predicate rdf-first))
+                      (format nil "(~{~A~^/~})" (mapcar #'render (rdf-list-to-list g p))))
+                     ((stringp p)
+                      (let ((op (find-if (lambda (name) (prop-shape-value g p name))
+                                         '("inversePath" "alternativePath" "zeroOrMorePath"
+                                           "oneOrMorePath" "zeroOrOnePath"))))
+                        (unless op
+                          (error "SHACL: ~A is not a well-formed property path" p))
+                        (let ((inner (prop-shape-value g p op)))
+                          (if (equal op "alternativePath")
+                              (format nil "(~{~A~^|~})" (mapcar #'render (rdf-list-to-list g inner)))
+                              (format nil (cond ((equal op "inversePath") "(^~A)")
+                                                ((equal op "zeroOrMorePath") "(~A*)")
+                                                ((equal op "oneOrMorePath") "(~A+)")
+                                                (t "(~A?)"))
+                                      (render inner))))))
+                     (t (error "SHACL: ~S is not a well-formed property path" p)))))
+      (render path))))
 
 (defun prop-shape-value (g ps pred)
   (let ((tr (first (get-triples g :subject ps :predicate (sh-uri pred)))))
@@ -226,8 +263,12 @@ PATH can be a simple URI or a blank node with path operators."
 ;;; ==========================================================================
 
 (defun check-property-shape (g focus-node prop-shape shape)
-  "Check the property shape PROP-SHAPE against FOCUS-NODE. Returns list of
-violations; their sh:sourceShape is PROP-SHAPE (SHACL 3.6.2). SHAPE is
+  "Check the built-in constraints of the property shape PROP-SHAPE against
+FOCUS-NODE, and validate its value nodes against its sh:property shapes
+(VALIDATE-AGAINST-SHAPE). Returns list of violations; their
+sh:sourceShape is PROP-SHAPE (SHACL 3.6.2), or the nested shape that
+produced them. The sh:sparql constraints and custom components of
+PROP-SHAPE itself are run by VALIDATE-AGAINST-SHAPE. SHAPE is
 the shape that has PROP-SHAPE as an sh:property value (PROP-SHAPE itself
 when it is validated on its own). It is not used for the sibling shapes
 of sh:qualifiedValueShapesDisjoint: SHACL 4.7.3 takes them from every
@@ -486,14 +527,14 @@ does not depend on which parent led to PROP-SHAPE."
             (push (viol "Node" (format nil "does not conform to ~A" node-shape) :value val)
                   violations)))))
     ;; Nested sh:property (SHACL 4.7.2): each value node is a focus node of
-    ;; the nested property shape, which reports its own results
+    ;; the nested property shape, which reports its own results, those of
+    ;; its sh:sparql constraints and custom components included
     (let ((nested-props (shape-property-shapes g prop-shape)))
       (when nested-props
         (dolist (val values)
           (dolist (nps nested-props)
-            (unless (shape-deactivated-p g nps)
-              (let ((nested-violations (check-property-shape g val nps prop-shape)))
-                (setf violations (nconc violations nested-violations))))))))
+            (setf violations (nconc violations
+                                    (validate-against-shape g val nps prop-shape)))))))
     violations)))
 
 (defun shape-deactivated-p (g shape)
@@ -651,25 +692,71 @@ number, boolean, timestamp) is a literal."
 ;;; Sub-shape checking (for logical operators)
 ;;; ==========================================================================
 
+(defvar *shacl-components* :unset
+  "The custom constraint components (FIND-CONSTRAINT-COMPONENTS) of the
+graph SHACL-VALIDATE is validating, or :UNSET outside SHACL-VALIDATE.")
+
+(defvar *shacl-shape-stack* nil
+  "The (shape . focus-node) pairs VALIDATE-AGAINST-SHAPE is validating on
+the current path, innermost first, to stop recursive shapes.")
+
+(defvar *shacl-warned-constraints* nil
+  "Within SHACL-VALIDATE, a hash table of the constraint nodes already
+warned about, so each ill-formed constraint warns once per call.")
+
+(defun shacl-graph-components (g)
+  "The custom constraint components of G, computed once per SHACL-VALIDATE."
+  (if (eq *shacl-components* :unset)
+      (find-constraint-components g)
+      *shacl-components*))
+
+(defun validate-against-shape (g focus-node shape &optional (parent shape))
+  "All validation results of validating FOCUS-NODE against SHAPE: the
+built-in constraints of SHAPE (CHECK-NODE-CONSTRAINTS for a node shape,
+CHECK-PROPERTY-SHAPE for a property shape), its sh:sparql constraints,
+the custom constraint components whose mandatory parameters SHAPE has,
+and its sh:property shapes, validated with FOCUS-NODE for a node shape
+and with each value node for a property shape (SHACL 4.7.2). PARENT is
+the shape that has SHAPE as an sh:property value, passed on to
+CHECK-PROPERTY-SHAPE. A deactivated SHAPE gives no results (SHACL 2.1.6).
+SHACL leaves validation with recursive shapes undefined; when SHAPE is
+reached again for the same FOCUS-NODE while it is being validated (e.g.
+a sh:node cycle, or sh:property through cyclic data), the inner
+validation gives no results, so FOCUS-NODE conforms to it there."
+  (let ((key (cons shape focus-node)))
+    (when (or (shape-deactivated-p g shape)
+              (member key *shacl-shape-stack* :test #'equal))
+      (return-from validate-against-shape nil))
+    (let* ((*shacl-shape-stack* (cons key *shacl-shape-stack*))
+           (path (prop-shape-path g shape))
+           (results (if path
+                        (check-property-shape g focus-node shape parent)
+                        (let ((node-results (check-node-constraints g focus-node shape)))
+                          (dolist (ps (shape-property-shapes g shape) node-results)
+                            (setf node-results
+                                  (nconc node-results
+                                         (validate-against-shape g focus-node ps shape))))))))
+      (dolist (sc (prop-shape-values g shape "sparql"))
+        (setf results (nconc results (check-sparql-constraint g focus-node sc shape :path path))))
+      (dolist (comp (shacl-graph-components g))
+        (multiple-value-bind (bindings present-p) (component-parameter-bindings g comp shape)
+          (when present-p
+            (setf results (nconc results
+                                 (check-component-constraint g focus-node comp shape
+                                                             :path path
+                                                             :param-bindings bindings))))))
+      results)))
+
 (defun check-value-against-subshape (g val sub-shape)
-  "Check a single value against a sub-shape's constraints. Returns T if valid.
-Per SHACL 4.6 and 4.7.1, a member of sh:and/sh:or/sh:not/sh:xone/sh:node is itself a
-shape; VAL conforms to it as a focus node. If SUB-SHAPE has sh:path, it is a
-property shape, so conformance is checked by resolving the path from VAL,
-not by applying its value constraints to VAL directly. Otherwise VAL
-conforms when the node-level checks of a top-level node shape
-(CHECK-NODE-CONSTRAINTS) and its non-deactivated sh:property shapes give
-no result. Every value conforms to a deactivated SUB-SHAPE (SHACL 2.1.6)."
-  (when (shape-deactivated-p g sub-shape)
-    (return-from check-value-against-subshape t))
-  (when (prop-shape-path g sub-shape)
-    (return-from check-value-against-subshape
-      (null (check-property-shape g val sub-shape sub-shape))))
-  (and (null (check-node-constraints g val sub-shape))
-       (every (lambda (ps)
-                (or (shape-deactivated-p g ps)
-                    (null (check-property-shape g val ps sub-shape))))
-              (shape-property-shapes g sub-shape))))
+  "Check a single value against a sub-shape. Returns T if valid.
+Per SHACL 4.6 and 4.7.1, a member of sh:and/sh:or/sh:not/sh:xone/sh:node
+(and a sh:qualifiedValueShape) is itself a shape; VAL conforms to it as a
+focus node when validating VAL against it (VALIDATE-AGAINST-SHAPE) gives
+no result. So a SUB-SHAPE with sh:path is checked on the values of its
+path from VAL, one without on VAL itself, and its sh:property shapes,
+sh:sparql constraints and custom components count at every depth. Every
+value conforms to a deactivated SUB-SHAPE (SHACL 2.1.6)."
+  (null (validate-against-shape g val sub-shape)))
 
 ;;; ==========================================================================
 ;;; Node-level constraint checking
@@ -843,92 +930,21 @@ constraints have it as sh:value."
 
 (defun shacl-validate (g)
   "Validate graph G against all SHACL shapes defined within it.
-Returns a plist with :conforms (boolean) and :results (list of violations)."
-  (let ((shapes (find-shapes g))
-        (components (find-constraint-components g))
+Returns a plist with :conforms (boolean) and :results (list of violations).
+Each focus node of each shape with targets is validated against the shape
+with VALIDATE-AGAINST-SHAPE, so sh:sparql constraints and custom
+constraint components apply at every depth: in sh:property shapes, and in
+shapes reached through sh:node, sh:not, sh:and, sh:or, sh:xone and
+sh:qualifiedValueShape (conformance checking). An sh:sparql constraint
+without sh:select signals a SHACL-ILL-FORMED-SHAPE-WARNING once per call."
+  (let ((*shacl-components* (find-constraint-components g))
+        (*shacl-warned-constraints* (make-hash-table :test 'equal))
+        (*shacl-shape-stack* nil)
         (all-violations nil))
-    (dolist (shape shapes)
+    (dolist (shape (find-shapes g))
       (unless (shape-deactivated-p g shape)
-          (let ((targets (shape-targets g shape))
-                (prop-shapes (shape-property-shapes g shape))
-                ;; A shape with sh:path is a property shape (SHACL 2.3): its
-                ;; constraints apply to the path's values, not to the focus node
-                (is-prop-shape (prop-shape-path g shape))
-                (sparql-constraints (mapcar #'triple-object
-                                            (get-triples g :subject shape :predicate (sh-uri "sparql")))))
-            (dolist (focus targets)
-              (if is-prop-shape
-                  (let ((violations (check-property-shape g focus shape shape)))
-                    (setf all-violations (nconc all-violations violations)))
-                  (let ((node-violations (check-node-constraints g focus shape)))
-                    (setf all-violations (nconc all-violations node-violations))
-                    (dolist (ps prop-shapes)
-                      (unless (shape-deactivated-p g ps)
-                        (let ((violations (check-property-shape g focus ps shape)))
-                          (setf all-violations (nconc all-violations violations)))))))
-              ;; SPARQL constraints
-              (dolist (sc sparql-constraints)
-                (let* ((path-uri (prop-shape-path g shape))
-                       (violations (check-sparql-constraint g focus sc shape :path path-uri)))
-                  (setf all-violations (nconc all-violations violations))))
-              ;; Custom constraint components on the shape itself
-              (dolist (comp components)
-                (let ((params (component-parameters g comp))
-                      (bindings nil)
-                      (all-present t))
-                  ;; Check if shape has values for all required parameters
-                  (dolist (p params)
-                    (let* ((path-uri (second p))
-                           (optional-p (third p))
-                           (val (when path-uri
-                                  (let ((tr (first (get-triples g :subject shape :predicate path-uri))))
-                                    (when tr (triple-object tr))))))
-                      (if val
-                          (let ((local (let ((h (position #\# path-uri)))
-                                         (if h (subseq path-uri (1+ h))
-                                             (let ((s (position #\/ path-uri :from-end t)))
-                                               (if s (subseq path-uri (1+ s)) path-uri))))))
-                            (push (cons local val) bindings))
-                          (unless optional-p (setf all-present nil)))))
-                  (when all-present
-                    (let ((v (check-component-constraint g focus comp shape
-                                                         :path is-prop-shape
-                                                         :param-bindings bindings)))
-                      (setf all-violations (nconc all-violations v))))))
-              ;; Custom constraint components on property shapes. The
-              ;; sh:property shapes of a property shape apply to its value
-              ;; nodes (SHACL 4.7.2), those of a node shape to the focus node.
-              ;; A deactivated property shape gives no results (SHACL 2.1.6)
-              (dolist (ps (remove-if (lambda (ps) (shape-deactivated-p g ps))
-                                     prop-shapes))
-                (dolist (comp components)
-                  (let ((params (component-parameters g comp))
-                        (bindings nil)
-                        (all-present t))
-                    (dolist (p params)
-                      (let* ((path-uri (second p))
-                             (optional-p (third p))
-                             (val (when path-uri
-                                    (let ((tr (first (get-triples g :subject ps :predicate path-uri))))
-                                      (when tr (triple-object tr))))))
-                        (if val
-                            (let ((local (let ((h (position #\# path-uri)))
-                                           (if h (subseq path-uri (1+ h))
-                                               (let ((s (position #\/ path-uri :from-end t)))
-                                                 (if s (subseq path-uri (1+ s)) path-uri))))))
-                              (push (cons local val) bindings))
-                            (unless optional-p (setf all-present nil)))))
-                    (when all-present
-                      (dolist (ps-focus (if is-prop-shape
-                                            (remove-duplicates
-                                             (resolve-path-values g focus is-prop-shape)
-                                             :test #'equal :from-end t)
-                                            (list focus)))
-                        (let* ((ps-path (prop-shape-path g ps))
-                               (v (check-component-constraint g ps-focus comp ps
-                                                              :path ps-path
-                                                              :param-bindings bindings)))
-                          (setf all-violations (nconc all-violations v))))))))))))
+        (dolist (focus (shape-targets g shape))
+          (setf all-violations (nconc all-violations (validate-against-shape g focus shape))))))
     (list :conforms (null all-violations)
           :results all-violations)))
 
@@ -1062,6 +1078,35 @@ fresh and do not occur in G."
               (list param path (shacl-true-p opt))))
           (get-triples g :subject component :predicate (sh-uri "parameter"))))
 
+(defun shacl-parameter-name (path-uri)
+  "The parameter name of a parameter whose sh:path is PATH-URI (SHACL
+6.2.1): the part after the last # or, without #, after the last /."
+  (let ((h (position #\# path-uri)))
+    (if h
+        (subseq path-uri (1+ h))
+        (let ((s (position #\/ path-uri :from-end t)))
+          (if s (subseq path-uri (1+ s)) path-uri)))))
+
+(defun component-parameter-bindings (g component shape)
+  "The parameter values of COMPONENT in SHAPE, as a list of
+(parameter-name . value), and as second value whether SHAPE has a value
+for every mandatory parameter, so that the values declare a constraint
+of COMPONENT (SHACL 6.2)."
+  (let ((bindings nil)
+        (all-present t))
+    (dolist (p (component-parameters g component))
+      (destructuring-bind (param path-uri optional-p) p
+        (declare (ignore param))
+        (let ((val (when path-uri (prop-shape-value-any g shape path-uri))))
+          (cond (val (push (cons (shacl-parameter-name path-uri) val) bindings))
+                ((not optional-p) (setf all-present nil))))))
+    (values bindings all-present)))
+
+(defun prop-shape-value-any (g shape predicate)
+  "The first value of the full predicate IRI PREDICATE on SHAPE, or NIL."
+  (let ((tr (first (get-triples g :subject shape :predicate predicate))))
+    (when tr (triple-object tr))))
+
 (defun component-validator (g component kind)
   "Get validator node for component. KIND is :node, :property, or :any."
   (let ((predicates (case kind
@@ -1073,24 +1118,44 @@ fresh and do not occur in G."
         (when tr (return-from component-validator (triple-object tr)))))))
 
 (defun check-component-constraint (g focus-node component shape &key path param-bindings)
-  "Check a custom constraint component against a focus node."
+  "Check a custom constraint component against a focus node. PATH is the
+sh:path of SHAPE when it is a property shape; $PATH becomes its SPARQL
+property path. An ASK validator of a property shape checks each value
+node of PATH. Result messages (SHACL 5.3.2, 6.3): ?message, else the
+sh:message values of SHAPE (SHACL 2.1.5, as written), else those of the
+validator, else those of COMPONENT, with {?name} and {$name} filled in
+from $this, the ASK validator's $value, the parameter values
+PARAM-BINDINGS and the SELECT solution."
   (let* ((kind (if path :property :node))
          (validator (component-validator g component kind))
          (violations nil))
     (when validator
-      (let ((select-q (lit-val (prop-shape-value g validator "select")))
-            (ask-q (lit-val (prop-shape-value g validator "ask")))
-            (message (or (lit-val (prop-shape-value g validator "message"))
-                         "Custom constraint violation"))
-            ;; sh:message of the shape (SHACL 2.1.5), else of the validator,
-            ;; as in the validator examples of SHACL 6.2.3
-            (messages (or (shape-messages g shape) (shape-messages g validator))))
-        ;; Collect prefixes from validator
+      (let* ((select-q (lit-val (prop-shape-value g validator "select")))
+             (ask-q (lit-val (prop-shape-value g validator "ask")))
+             (message "Custom constraint violation")
+             (shape-msgs (shape-messages g shape))
+             ;; Messages with templates: of the validator, else of the
+             ;; component (SHACL 5.3.2)
+             (template-msgs (unless shape-msgs
+                              (or (shape-messages g validator)
+                                  (shape-messages g component)))))
+        (flet ((messages-for (lookup)
+                 (or shape-msgs
+                     (mapcar (lambda (m) (shacl-fill-message-template m lookup))
+                             template-msgs)))
+               (prebound (name value-node)
+                 ;; The value of a pre-bound variable NAME, and whether
+                 ;; it is one
+                 (cond ((string= name "this") (values focus-node t))
+                       ((and value-node (string= name "value")) (values value-node t))
+                       (t (let ((pb (assoc name param-bindings :test #'string=)))
+                            (if pb (values (cdr pb) t) (values nil nil)))))))
         ;; Check for BIND reassigning pre-bound variables (spec 6.3.3)
         (let ((raw-q (or select-q ask-q "")))
           (when (cl-ppcre:scan "(?i)\\bBIND\\b[^)]*\\bAS\\b\\s*[?$](value|this|PATH)\\b" raw-q)
             (error "SHACL-SPARQL: BIND reassigns pre-bound variable in validator")))
-        (let ((prefix-str (collect-shacl-prefixes g validator)))
+        (let ((prefix-str (collect-shacl-prefixes g validator))
+              (path-text (when path (shacl-path-sparql g path))))
           (flet ((substitute-params (q)
                    (let ((result (remove #\Return q)))
                      ;; Replace $this with value (SHACL B.3.4.2)
@@ -1099,10 +1164,9 @@ fresh and do not occur in G."
                      ;; Substituted terms can't be projected or grouped by
                      (setf result (shacl-project-focus-term
                                    result (shacl-sparql-term focus-node)))
-                     ;; Replace $PATH
-                     (when path
-                       (setf result (cl-ppcre:regex-replace-all
-                                     "\\$PATH" result (format nil "<~A>" path))))
+                     ;; Replace $PATH with the SPARQL property path (SHACL 6.3)
+                     (when path-text
+                       (setf result (shacl-replace-var "\\$PATH\\b" result path-text)))
                      ;; Replace parameter variables ($name and ?name)
                      (dolist (pb param-bindings)
                        (let ((name (car pb))
@@ -1126,27 +1190,34 @@ fresh and do not occur in G."
                       (let ((path-binding (shacl-solution-binding mu vars "path"))
                             (value-binding (shacl-solution-binding mu vars "value"))
                             (message-binding (shacl-solution-binding mu vars "message")))
-                        (push (make-violation focus-node
-                                              (if (and (stringp path-binding)
-                                                       (not (blank-node-p path-binding)))
-                                                  path-binding
-                                                  path)
-                                              shape
-                                              (if message-binding
-                                                  (princ-to-string (lit-val message-binding))
-                                                  message)
-                                              :value (or value-binding (unless path focus-node))
-                                              :component component
-                                              :severity (shape-severity g shape)
-                                              :messages (if message-binding
-                                                            (list message-binding)
-                                                            messages))
-                              violations)))))))
+                        (flet ((lookup (name)
+                                 (multiple-value-bind (v found) (prebound name nil)
+                                   (if found
+                                       (values v t)
+                                       (shacl-solution-binding mu vars name)))))
+                          (let ((messages (if message-binding
+                                              (list message-binding)
+                                              (messages-for #'lookup))))
+                            (push (make-violation focus-node
+                                                  (if (and (stringp path-binding)
+                                                           (not (blank-node-p path-binding)))
+                                                      path-binding
+                                                      path)
+                                                  shape
+                                                  (if message-binding
+                                                      (princ-to-string (lit-val message-binding))
+                                                      message)
+                                                  :value (or value-binding (unless path focus-node))
+                                                  :component component
+                                                  :severity (shape-severity g shape)
+                                                  :messages messages)
+                                  violations)))))))))
             (when ask-q
               (let* ((values-to-check
+                       ;; The value nodes (SHACL 3.7), reached through any path
                        (if path
-                           (mapcar #'triple-object
-                                   (get-triples g :subject focus-node :predicate path))
+                           (remove-duplicates (resolve-path-values g focus-node path)
+                                              :test #'equal :from-end t)
                            (list focus-node)))
                      (q-template (substitute-params ask-q)))
                 (dolist (val values-to-check)
@@ -1154,14 +1225,15 @@ fresh and do not occur in G."
                              "[?$]value\\b" q-template (shacl-sparql-term val)))
                          (result (handler-case (sparql-via-algebra g q) (error () t))))
                     (unless result
-                      (push (make-violation focus-node
-                                            (when path path)
-                                            shape message
-                                            :value val
-                                            :component component
-                                            :severity (shape-severity g shape)
-                                            :messages messages)
-                            violations))))))))))
+                      (flet ((lookup (name) (prebound name val)))
+                        (push (make-violation focus-node
+                                              (when path path)
+                                              shape message
+                                              :value val
+                                              :component component
+                                              :severity (shape-severity g shape)
+                                              :messages (messages-for #'lookup))
+                              violations))))))))))))
     violations))
 
 ;;; ==========================================================================
@@ -1314,7 +1386,8 @@ the constant would."
 (defun shacl-solution-binding (mu vars name)
   "The value of the variable NAME (without ? or $, compared without case)
 in the solution MU of a SELECT query that projects VARS, or NIL when it
-is not projected or not bound."
+is not projected or not bound. The second value is true when it is bound,
+so a bound false (NIL) can be told from no binding."
   (let ((cell (find-if (lambda (b)
                          (and (symbolp (car b))
                               (let ((n (symbol-name (car b))))
@@ -1324,17 +1397,76 @@ is not projected or not bound."
                               (or (not (listp vars)) (equal vars '("*"))
                                   (member (car b) vars))))
                        mu)))
-    (cdr cell)))
+    (values (cdr cell) (and cell t))))
+
+(defun shacl-template-text (value)
+  "The text that replaces a {?name} or {$name} placeholder of a sh:message
+for VALUE: an IRI or blank node as written, a literal as its lexical form."
+  (if (rdf-literal-p value)
+      (literal-lexical-form value)
+      (if (stringp value) value (canonical-lexical-form value))))
+
+(defun shacl-fill-message-template (message lookup)
+  "MESSAGE, a sh:message literal, with each {?name} and {$name} replaced
+by the text of the value LOOKUP gives for name (a function returning the
+value and whether it has one, SHACL 5.3.2). A placeholder without a value
+is left as written. The result is a literal with MESSAGE's datatype and
+language tag; MESSAGE itself when nothing was replaced."
+  (let ((text (when (rdf-literal-p message) (rdf-literal-value message))))
+    (if (not (stringp text))
+        message
+        (let ((filled (cl-ppcre:regex-replace-all
+                       "\\{[?$]([^{}?$\\s]+)\\}" text
+                       (lambda (match name)
+                         (multiple-value-bind (value found) (funcall lookup name)
+                           (if found (shacl-template-text value) match)))
+                       :simple-calls t)))
+          (if (string= filled text)
+              message
+              (intern-literal filled (rdf-literal-datatype message)
+                              (rdf-literal-language message)))))))
+
+(define-condition shacl-ill-formed-shape-warning (warning)
+  ((shape :initarg :shape :initform nil :reader shacl-ill-formed-shape-warning-shape)
+   (constraint :initarg :constraint :initform nil
+               :reader shacl-ill-formed-shape-warning-constraint)
+   (reason :initarg :reason :initform "it is ill-formed"
+           :reader shacl-ill-formed-shape-warning-reason))
+  (:report (lambda (c stream)
+             (format stream "SHACL: constraint ~A of shape ~A is ignored: ~A"
+                     (shacl-ill-formed-shape-warning-constraint c)
+                     (shacl-ill-formed-shape-warning-shape c)
+                     (shacl-ill-formed-shape-warning-reason c))))
+  (:documentation "Signalled by SHACL-VALIDATE for a constraint in the shapes
+graph that is ill-formed and so gives no validation results, such as an
+sh:sparql constraint without sh:select. SHAPE is the shape that has the
+constraint, CONSTRAINT the constraint node, REASON a text saying what is
+wrong."))
+
+(defun shacl-warn-ill-formed (shape constraint reason)
+  "Signal a SHACL-ILL-FORMED-SHAPE-WARNING for CONSTRAINT of SHAPE, once
+per CONSTRAINT within a SHACL-VALIDATE call."
+  (unless (and *shacl-warned-constraints*
+               (gethash constraint *shacl-warned-constraints*))
+    (when *shacl-warned-constraints*
+      (setf (gethash constraint *shacl-warned-constraints*) t))
+    (warn 'shacl-ill-formed-shape-warning
+          :shape shape :constraint constraint :reason reason)))
 
 (defun check-sparql-constraint (g focus-node constraint shape &key path)
   "Execute the sh:sparql constraint CONSTRAINT of SHAPE against FOCUS-NODE.
-Returns list of violations. A SELECT query gives one result per solution,
+Returns list of violations. PATH is the sh:path of SHAPE when it is a
+property shape; $PATH becomes its SPARQL property path (SHACL 5.3). A
+SELECT query gives one result per solution,
 mapped as SHACL 5.3.2 says: sh:resultPath is ?path when that is an IRI,
-else PATH (the sh:path of a property shape); sh:value is ?value, else the
+else PATH; sh:value is ?value, else the
 focus node for a node shape; sh:resultMessage is ?message, else the
-constraint's sh:message values. A solution with ?failure true signals an
-error. A deactivated constraint gives no results, and so does one without
-sh:select (sh:ask is for validators of constraint components, SHACL 6.2.3)."
+constraint's sh:message values with {?name} and {$name} filled in from
+the solution and from $this, $currentShape and $shapesGraph. A solution
+with ?failure true signals an error. A deactivated constraint gives no
+results. A constraint without sh:select is ill-formed (SHACL 5.1; sh:ask
+is for validators of constraint components, SHACL 6.2.3.2): it gives no
+results and signals a SHACL-ILL-FORMED-SHAPE-WARNING."
   (when (shape-deactivated-p g constraint)
     (return-from check-sparql-constraint nil))
   (let* ((select-query (lit-val (prop-shape-value g constraint "select")))
@@ -1346,25 +1478,32 @@ sh:select (sh:ask is for validators of constraint components, SHACL 6.2.3)."
          (component (sh-uri "SPARQLConstraintComponent"))
          (prefix-str (let ((p (collect-shacl-prefixes g constraint)))
                        (if (string= p "") (collect-shacl-prefixes g shape) p)))
+         (shapes-graph-uri (or (graph-name g) "urn:ariadne:default"))
          (violations nil))
-    (when select-query
-      (let ((clean-query (remove #\Return select-query)))
-        (check-shacl-sparql-allowed clean-query)
+    (unless select-query
+      (shacl-warn-ill-formed
+       shape constraint
+       (format nil "the sh:sparql node has no sh:select, so it is not a SPARQL-based ~
+                    constraint (SHACL 5.1) and gives no results~:[~;; sh:ask is for ~
+                    validators of constraint components (SHACL 6.2.3.2)~]"
+               (prop-shape-value g constraint "ask")))
+      (return-from check-sparql-constraint nil))
+    (let ((clean-query (remove #\Return select-query)))
+      (check-shacl-sparql-allowed clean-query)
       ;; Pre-binding per SHACL B.3.4.2: substitute variables with values
       (let ((fixed-query (shacl-replace-var
-                           "\\$this\\b" clean-query (shacl-sparql-term focus-node))))
+                          "\\$this\\b" clean-query (shacl-sparql-term focus-node))))
         (when path
-          (setf fixed-query (cl-ppcre:regex-replace-all
-                              "\\$PATH" fixed-query (format nil "<~A>" path))))
+          (setf fixed-query (shacl-replace-var "\\$PATH\\b" fixed-query
+                                               (shacl-path-sparql g path))))
         (setf fixed-query (cl-ppcre:regex-replace-all
-                            "\\$shapesGraph" fixed-query
-                            (format nil "<~A>" (or (graph-name g) "urn:ariadne:default"))))
+                           "\\$shapesGraph" fixed-query
+                           (format nil "<~A>" shapes-graph-uri)))
         (setf fixed-query (cl-ppcre:regex-replace-all
-                            "\\$currentShape" fixed-query (format nil "<~A>" shape)))
+                           "\\$currentShape" fixed-query (format nil "<~A>" shape)))
         ;; Substituted terms can't be projected or grouped by: use ?SHACLthis
         (let* ((patched (shacl-project-focus-term fixed-query (shacl-sparql-term focus-node)))
-               (full-query (concatenate 'string prefix-str patched))
-               (shapes-graph-uri (or (graph-name g) "urn:ariadne:default")))
+               (full-query (concatenate 'string prefix-str patched)))
           (multiple-value-bind (solutions form vars)
               (let ((*package* (find-package :ariadne)))
                 (sparql-solutions g full-query (list (cons shapes-graph-uri g))))
@@ -1379,16 +1518,25 @@ sh:select (sh:ask is for validators of constraint components, SHACL 6.2.3)."
                                              (not (blank-node-p path-binding)))
                                         path-binding
                                         path)))
-                  (push (make-violation focus-node result-path shape
-                                        (if message-binding
-                                            (princ-to-string (lit-val message-binding))
-                                            message)
-                                        :value (or value-binding (unless path focus-node))
-                                        :component component
-                                        :source-constraint constraint
-                                        :severity severity
-                                        :messages (if message-binding
-                                                      (list message-binding)
-                                                      messages))
-                        violations)))))))))
+                  (flet ((lookup (name)
+                           ;; Pre-bound variables, then the solution
+                           (cond ((string= name "this") (values focus-node t))
+                                 ((string= name "currentShape") (values shape t))
+                                 ((string= name "shapesGraph") (values shapes-graph-uri t))
+                                 (t (shacl-solution-binding mu vars name)))))
+                    (push (make-violation focus-node result-path shape
+                                          (if message-binding
+                                              (princ-to-string (lit-val message-binding))
+                                              message)
+                                          :value (or value-binding (unless path focus-node))
+                                          :component component
+                                          :source-constraint constraint
+                                          :severity severity
+                                          :messages (if message-binding
+                                                        (list message-binding)
+                                                        (mapcar (lambda (m)
+                                                                  (shacl-fill-message-template
+                                                                   m #'lookup))
+                                                                messages)))
+                          violations)))))))))
     violations))

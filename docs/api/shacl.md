@@ -20,7 +20,7 @@ The boolean parameters `sh:uniqueLang`, `sh:closed`, `sh:deactivated`, `sh:quali
 
 **`sh:qualifiedValueShapesDisjoint`:** the sibling shapes are those SHACL 4.7.3 defines: the `sh:qualifiedValueShape` values of all `sh:property` shapes of every shape in the graph that has the property shape as an `sh:property` value, whatever their `sh:path`, minus the property shape's own `sh:qualifiedValueShape` node. A parent shape counts even when it does not target the focus node, and a property shape that no shape has as an `sh:property` value has no sibling shapes. A value that conforms to any sibling shape does not count toward `sh:qualifiedMinCount` and `sh:qualifiedMaxCount`. Every value conforms to a deactivated sibling shape, so one deactivated `sh:qualifiedValueShape` under any parent stops all values from counting for the other property shapes of that parent.
 
-**Shape properties:** `sh:severity` (any IRI; the default is `sh:Violation`) and `sh:message` (one or more literals, language tags kept) apply to every result of the shape's constraints. Message templates such as `{?value}` are not filled in.
+**Shape properties:** `sh:severity` (any IRI; the default is `sh:Violation`) and `sh:message` (one or more literals, language tags kept) apply to every result of the shape's constraints, copied as written (SHACL 2.1.5). Message templates such as `{?value}` are filled in only in the messages of SPARQL-based constraints and components (see below).
 
 **`sh:closed`:** only the paths of the shape's `sh:property` shapes and the `sh:ignoredProperties` are allowed. `rdf:type` is not allowed implicitly; list it in `sh:ignoredProperties` if the shape's focus nodes have types.
 
@@ -28,21 +28,21 @@ The boolean parameters `sh:uniqueLang`, `sh:closed`, `sh:deactivated`, `sh:quali
 
 **Values added with `add-triple`:** a bare Lisp string (not an `rdf-literal`) is a plain `xsd:string` literal only when it does not start with an IRI scheme and a colon, the rule the SPARQL engine uses; otherwise it is an IRI. So `"plain text"` matches `sh:datatype xsd:string`, but `"Note: call back"` does not; store such text as `(intern-literal "Note: call back" +xsd-string+)`. A bare Lisp number matches `xsd:decimal`, `xsd:float` and `xsd:double`, and a Lisp integer also `xsd:integer`; for `xsd:int`, `xsd:nonNegativeInteger` and other datatypes, use an `rdf-literal` with that datatype. Turtle import stores literals as `rdf-literal`s, so this does not concern imported data, except the shorthand booleans `true` and `false`, which are stored as T and NIL and match only `xsd:boolean`.
 
-**Logical:** `sh:not`, `sh:and`, `sh:or`, `sh:xone`. A member shape without `sh:path` (also a `sh:node` or `sh:qualifiedValueShape` shape) is checked like a top-level node shape, including its `sh:property` shapes, except that `sh:sparql` constraints and custom constraint components in it are ignored. As at top level, a deactivated member shape (`sh:deactivated true`) is one every value conforms to, so `sh:not` of it gives a result for each value, and a deactivated `sh:property` shape in a member is skipped.
+**Logical:** `sh:not`, `sh:and`, `sh:or`, `sh:xone`. A member shape without `sh:path` (also a `sh:node` or `sh:qualifiedValueShape` shape) is checked like a top-level node shape, including its `sh:property` shapes, `sh:sparql` constraints and custom constraint components; a member with `sh:path` is checked on the values of its path. As at top level, a deactivated member shape (`sh:deactivated true`) is one every value conforms to, so `sh:not` of it gives a result for each value, and a deactivated `sh:property` shape in a member is skipped.
 
-**Shapes:** `sh:NodeShape`, `sh:PropertyShape`, `sh:node` (nested shape reference), nested `sh:property`
+**Shapes:** `sh:NodeShape`, `sh:PropertyShape`, `sh:node` (nested shape reference), nested `sh:property`. A focus node is validated against a shape in the same way at any depth: built-in constraints, `sh:sparql` constraints, custom constraint components and `sh:property` shapes. SHACL leaves recursive shapes undefined; when validation reaches the same shape for the same focus node again (a `sh:node` cycle, or `sh:property` through cyclic data), the focus node conforms to it there.
 
-**Paths:** `sh:inversePath`, `sh:alternativePath`, `sh:zeroOrMorePath`, `sh:oneOrMorePath`, `sh:zeroOrOnePath`, sequence paths
+**Paths:** `sh:inversePath`, `sh:alternativePath`, `sh:zeroOrMorePath`, `sh:oneOrMorePath`, `sh:zeroOrOnePath`, sequence paths, nested to any depth (for example `sh:inversePath` of a sequence)
 
 **Value types:** Numbers, strings, booleans, language-tagged strings, `xsd:dateTime` (via local-time), `xsd:byte`/`short`/`int` range validation
 
 ### SPARQL-based Constraints (SHACL-SPARQL)
 
-**`sh:sparql`:** each constraint runs its `sh:select` query once per focus node of the shape that has it; the shape must have targets (a `sh:sparql` on a `sh:property` shape of another shape is not run, see [../conformance.md](../conformance.md#shacl)). Every solution is a result, read by variable name (SHACL 5.3.2): `?path`, when it is bound to an IRI, is the result path, else the `sh:path` of the property shape; `?value` is the value, else the focus node for a node shape; `?message` is the message, else the constraint's `sh:message`. A solution with `?failure` true signals an error. The result's `:source-constraint` is the `sh:sparql` node. A deactivated constraint (`sh:deactivated true`) is skipped.
+**`sh:sparql`:** each constraint runs its `sh:select` query once per focus node validated against the shape that has it: a focus node of a shape with targets, a value node for a `sh:property` shape, or a node checked against a shape reached through `sh:node`, `sh:not`, `sh:and`, `sh:or`, `sh:xone` or `sh:qualifiedValueShape`. Every solution is a result, read by variable name (SHACL 5.3.2): `?path`, when it is bound to an IRI, is the result path, else the `sh:path` of the property shape; `?value` is the value, else the focus node for a node shape; `?message` is the message, else the constraint's `sh:message`, with `{?name}` and `{$name}` replaced by the solution's value of that variable or by `$this`, `$currentShape` or `$shapesGraph`. An IRI or blank node is written as it is, a literal as its lexical form; the language tag of the message is kept, and a placeholder without a value stays as written. A solution with `?failure` true signals an error. The result's `:source-constraint` is the `sh:sparql` node. A deactivated constraint (`sh:deactivated true`) is skipped.
 
-**Custom constraint components:** `sh:ConstraintComponent` with `sh:parameter`, and `sh:validator`, `sh:nodeValidator` or `sh:propertyValidator` using `sh:select` or `sh:ask`. A component runs on a shape that has targets and on that shape's `sh:property` shapes; when the shape with targets is a property shape, its `sh:property` shapes are run with each of its value nodes as focus node. Components on a deactivated shape or a deactivated `sh:property` shape do not run.
+**Custom constraint components:** `sh:ConstraintComponent` with `sh:parameter`, and `sh:validator`, `sh:nodeValidator` or `sh:propertyValidator` using `sh:select` or `sh:ask`. A component runs on every shape that has values for all its mandatory parameters, wherever the shape is validated, as for `sh:sparql` above. An ASK validator of a property shape checks each value node of the shape's path, whatever the path. The messages of a result are `?message`, else the shape's `sh:message` (as written), else the validator's, else the component's, with `{?name}` and `{$name}` filled in from `$this`, the ASK validator's `$value`, the parameter values and the SELECT solution. Components on a deactivated shape or a deactivated `sh:property` shape do not run.
 
-**Pre-bound variables:** `$this`, `$PATH`, `$shapesGraph` and `$currentShape` are replaced in the query text before it runs. In component validators, so are `$value` and the parameter variables. `$PATH` is replaced correctly only when the path is a single IRI. A node becomes a SPARQL term according to its type, not its spelling:
+**Pre-bound variables:** `$this`, `$PATH`, `$shapesGraph` and `$currentShape` are replaced in the query text before it runs. In component validators, so are `$value` and the parameter variables. `$PATH` becomes the SPARQL property path of the shape's `sh:path`: `<iri>`, a sequence `(p1/p2)`, `(p1|p2)` for `sh:alternativePath`, `(^p)`, `(p*)`, `(p+)` and `(p?)`, nested as the path is. A node becomes a SPARQL term according to its type, not its spelling:
 - A plain string becomes an IRI, `<...>`. For example, `urn:x:y`, `mailto:a@b` and `_:b1` all become IRIs.
 - An `rdf-literal` becomes a literal that keeps its datatype, language tag and escaped characters.
 - Lisp numbers and booleans become bare SPARQL numbers and `true`/`false`.
@@ -51,7 +51,7 @@ The boolean parameters `sh:uniqueLang`, `sh:closed`, `sh:deactivated`, `sh:quali
 
 **Rejected queries:** `MINUS`, `VALUES`, `SERVICE`, SPARQL Update keywords, and `BIND(... AS $this)` (or `?this`, `$PATH`, `$shapesGraph`, `$currentShape`) signal an error.
 
-**`sh:ask` on `sh:sparql` is not a constraint.** SHACL defines SPARQL-based constraints by `sh:select` only. `sh:ask` belongs to validators of constraint components. An `sh:sparql` node that has `sh:ask` but no `sh:select` is ignored, so it never reports a violation, and Ariadne does not warn about it. To use an ASK query, define a constraint component with an `sh:ask` validator.
+**`sh:ask` on `sh:sparql` is not a constraint.** SHACL defines SPARQL-based constraints by `sh:select` only. `sh:ask` belongs to validators of constraint components. An `sh:sparql` node without `sh:select` (for example one with only `sh:ask`) is ill-formed and gives no results; `shacl-validate` signals a `shacl-ill-formed-shape-warning` for it, once per call (see [below](#shacl-ill-formed-shape-warning)). To use an ASK query, define a constraint component with an `sh:ask` validator.
 
 ### Example
 
@@ -121,3 +121,17 @@ Return a new graph holding REPORT, the result of `(shacl-validate graph)`, as a 
 ```
 
 `sh:conforms` is stored as T or NIL, the values Ariadne uses for the booleans true and false. For the same reason, a `:value` that is the boolean false is not written as `sh:value`. The numbers in the blank node labels come from a counter shared by all calls, so they differ from call to call.
+
+## `shacl-ill-formed-shape-warning`
+
+A condition class, a subclass of `warning`. `shacl-validate` signals it with `warn` for a constraint in the shapes graph that is ill-formed and so gives no results; today that is an `sh:sparql` node without `sh:select` (SHACL 5.1). It is signalled once per constraint node per `shacl-validate` call, and validation goes on after it. Readers: `shacl-ill-formed-shape-warning-shape` (the shape that has the constraint), `shacl-ill-formed-shape-warning-constraint` (the constraint node) and `shacl-ill-formed-shape-warning-reason` (a text saying what is wrong).
+
+```lisp
+;; Collect the warnings instead of printing them
+(let ((ill-formed nil))
+  (handler-bind ((shacl-ill-formed-shape-warning
+                   (lambda (w)
+                     (push (shacl-ill-formed-shape-warning-constraint w) ill-formed)
+                     (muffle-warning w))))
+    (values (shacl-validate g) ill-formed)))
+```

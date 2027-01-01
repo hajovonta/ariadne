@@ -250,17 +250,30 @@ ex:shape a sh:NodeShape ;
 ;;; sh:ask on sh:sparql
 ;;; ==========================================================================
 
-(test shacl-sparql-ask-only-constraint-ignored
-  "An sh:sparql constraint with sh:ask but no sh:select is ignored.
-SPARQL-based constraints are defined by sh:select (SHACL 5.1); sh:ask belongs
-to validators of constraint components. Ariadne does not warn about this."
-  (let ((g (make-graph :name "shsp-ask-only")))
+(test shacl-sparql-ask-only-constraint-warns
+  "An sh:sparql constraint with sh:ask but no sh:select gives no results
+and signals a shacl-ill-formed-shape-warning, once per shacl-validate call
+although two focus nodes reach it. SPARQL-based constraints are defined
+by exactly one sh:select (SHACL 5.1); sh:ask belongs to validators of
+constraint components."
+  (let ((g (make-graph :name "shsp-ask-only"))
+        (warnings nil))
     (add-triple g (ex "n") (ex "p") (ex "o"))
+    (add-triple g (ex "m") (ex "p") (ex "o"))
     (shacl-sparql-shapes g "
 ex:shape a sh:NodeShape ;
   sh:targetSubjectsOf ex:p ;
-  sh:sparql [ sh:message \"always fails\" ; sh:ask \"ASK { FILTER(false) }\" ] .")
-    (is-true (getf (shacl-validate g) :conforms))))
+  sh:sparql ex:askOnly .
+ex:askOnly sh:message \"always fails\" ; sh:ask \"ASK { FILTER(false) }\" .")
+    (let ((report (handler-bind ((shacl-ill-formed-shape-warning
+                                   (lambda (w) (push w warnings) (muffle-warning w))))
+                    (shacl-validate g))))
+      (is-true (getf report :conforms))
+      (is (= 1 (length warnings)))
+      (is (typep (first warnings) 'warning))
+      (is (equal (ex "shape") (shacl-ill-formed-shape-warning-shape (first warnings))))
+      (is (equal (ex "askOnly") (shacl-ill-formed-shape-warning-constraint (first warnings))))
+      (is (search "sh:select" (princ-to-string (first warnings)))))))
 
 ;;; ==========================================================================
 ;;; Regression: forbidden-keyword scan must not match inside string literals,
@@ -491,3 +504,275 @@ ex:Q sh:path ex:q ; ex:forbidden ex:bad ; sh:deactivated true .
                "ex:P a sh:PropertyShape ; sh:targetNode ex:a ; sh:path ex:p ; sh:property ex:Q .")))
     (is (null (results-for
                "ex:P a sh:NodeShape ; sh:targetNode ex:b ; sh:property ex:Q .")))))
+
+;;; ==========================================================================
+;;; sh:sparql and custom components on every shape a focus node is
+;;; validated against: nested sh:property shapes, sh:node, logical members
+;;; and sh:qualifiedValueShape (SHACL 4.6, 4.7)
+;;; ==========================================================================
+
+(defparameter *shsp-forbid-bad-property*
+  "sh:sparql [ sh:message \"bad value\" ; sh:select \"\"\"SELECT $this ?value
+    WHERE { $this $PATH ?value . FILTER(?value = <http://example.org/bad>) }\"\"\" ]"
+  "A sh:sparql constraint for a property shape: a result for the value
+node ex:bad.")
+
+(defparameter *shsp-bad-node-shape*
+  "ex:NotBad a sh:NodeShape ;
+  sh:sparql [ sh:message \"bad node\" ;
+    sh:select \"SELECT $this WHERE { FILTER($this = <http://example.org/bad>) }\" ] ."
+  "A node shape whose only constraint is a sh:sparql: ex:bad does not
+conform, every other node does.")
+
+(defun shsp-validate (turtle)
+  "The result plists of validating TURTLE (sh: and ex: prefixes predeclared)."
+  (let ((g (make-graph :name "shsp-depth")))
+    (shacl-sparql-shapes g turtle)
+    (getf (shacl-validate g) :results)))
+
+(defun shsp-component-results (results name)
+  "The results in RESULTS whose component is sh:<NAME>ConstraintComponent."
+  (remove-if-not (lambda (r) (equal (getf r :source-constraint-component)
+                                    (sh (concatenate 'string name "ConstraintComponent"))))
+                 results))
+
+(test shacl-sparql-on-property-shape-of-node-shape
+  "A sh:sparql on a sh:property shape of a targeted node shape runs with
+the focus node as $this and the property shape's path as $PATH"
+  (let ((results (shsp-validate (format nil "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:property ex:P .
+ex:P sh:path ex:p ; ~A .
+ex:a ex:p ex:bad , ex:good ." *shsp-forbid-bad-property*))))
+    (is (= 1 (length results)))
+    (let ((r (first results)))
+      (is (equal (ex "a") (getf r :focus-node)))
+      (is (equal (ex "bad") (getf r :value)))
+      (is (equal (ex "p") (getf r :result-path)))
+      (is (equal (ex "P") (getf r :source-shape)))
+      (is (equal (sh "SPARQLConstraintComponent") (getf r :source-constraint-component))))))
+
+(test shacl-sparql-on-deeply-nested-property-shape
+  "A sh:sparql on a property shape three sh:property levels down runs on
+the value nodes of the shape above it"
+  (let ((results (shsp-validate (format nil "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ;
+  sh:property [ sh:path ex:p ; sh:property [ sh:path ex:q ; sh:property ex:R ] ] .
+ex:R sh:path ex:r ; ~A .
+ex:a ex:p ex:b . ex:b ex:q ex:c . ex:c ex:r ex:bad , ex:good ." *shsp-forbid-bad-property*))))
+    (is (= 1 (length results)))
+    (is (equal (ex "c") (getf (first results) :focus-node)))
+    (is (equal (ex "bad") (getf (first results) :value)))
+    (is (equal (ex "R") (getf (first results) :source-shape)))))
+
+(test shacl-sparql-in-shape-reached-through-node
+  "A sh:sparql of a shape reached through sh:node decides conformance:
+only the value that fails it gets a sh:node result"
+  (let ((results (shsp-validate (format nil "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:property [ sh:path ex:p ; sh:node ex:NotBad ] .
+~A
+ex:a ex:p ex:bad , ex:good ." *shsp-bad-node-shape*))))
+    (is (= 1 (length results)))
+    (is (equal (sh "NodeConstraintComponent") (getf (first results) :source-constraint-component)))
+    (is (equal (ex "bad") (getf (first results) :value)))))
+
+(defun getf-focus (result) (getf result :focus-node))
+
+(test shacl-sparql-in-logical-members
+  "A sh:sparql in a member of sh:not, sh:and, sh:or and sh:xone decides
+whether a value conforms to the member, for members without and with
+sh:path"
+  (flet ((foci (constraint &optional (targets "ex:bad , ex:good"))
+           (sort (mapcar #'getf-focus
+                         (shsp-validate (format nil "
+ex:S a sh:NodeShape ; sh:targetNode ~A ; ~A .
+~A
+ex:a ex:p ex:bad . ex:c ex:p ex:good ." targets constraint *shsp-bad-node-shape*)))
+                 #'string<)))
+    ;; ex:bad does not conform to ex:NotBad, ex:good does
+    (is (equal (list (ex "good")) (foci "sh:not ex:NotBad")))
+    (is (equal (list (ex "bad")) (foci "sh:and ( ex:NotBad )")))
+    (is (equal (list (ex "bad")) (foci "sh:or ( ex:NotBad )")))
+    (is (equal (list (ex "bad")) (foci "sh:xone ( ex:NotBad )")))
+    ;; A member with sh:path: ex:a has the value ex:bad, ex:c does not
+    (is (equal (list (ex "c"))
+               (foci (format nil "sh:not [ sh:path ex:p ; ~A ]" *shsp-forbid-bad-property*)
+                     "ex:a , ex:c")))
+    (is (equal (list (ex "a"))
+               (foci (format nil "sh:or ( [ sh:path ex:p ; ~A ] )" *shsp-forbid-bad-property*)
+                     "ex:a , ex:c")))))
+
+
+(test shacl-sparql-in-qualified-value-shape
+  "A sh:sparql of a sh:qualifiedValueShape decides which values count"
+  (let ((results (shsp-validate (format nil "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ;
+  sh:property [ sh:path ex:p ; sh:qualifiedValueShape ex:NotBad ; sh:qualifiedMinCount 2 ] .
+~A
+ex:a ex:p ex:bad , ex:good ." *shsp-bad-node-shape*))))
+    (is (= 1 (length results)))
+    (is (equal (sh "QualifiedMinCountConstraintComponent")
+               (getf (first results) :source-constraint-component)))))
+
+(defparameter *shsp-forbid-components*
+  "ex:ForbidSelect a sh:ConstraintComponent ;
+  sh:parameter [ sh:path ex:forbidSelect ] ;
+  sh:propertyValidator [ sh:select \"\"\"SELECT DISTINCT $this ?value
+    WHERE { $this $PATH ?value . FILTER(?value = $forbidSelect) }\"\"\" ] ;
+  sh:nodeValidator [ sh:select \"SELECT $this WHERE { FILTER($this = $forbidSelect) }\" ] .
+ex:ForbidAsk a sh:ConstraintComponent ;
+  sh:parameter [ sh:path ex:forbidAsk ] ;
+  sh:validator [ sh:ask \"ASK { FILTER($value != $forbidAsk) }\" ] ."
+  "A component with SELECT validators and one with an ASK validator, each
+reporting the value given as its parameter.")
+
+(defun shsp-component-results-by (results local-name)
+  "The results in RESULTS whose component is ex:LOCAL-NAME."
+  (remove-if-not (lambda (r) (equal (getf r :source-constraint-component) (ex local-name)))
+                 results))
+
+(test shacl-sparql-components-on-nested-property-shape
+  "SELECT and ASK component validators run on a property shape two
+sh:property levels below a targeted node shape"
+  (let ((results (shsp-validate (format nil "~A
+ex:S a sh:NodeShape ; sh:targetNode ex:a ;
+  sh:property [ sh:path ex:p ;
+    sh:property ex:Q ] .
+ex:Q sh:path ex:q ; ex:forbidSelect ex:bad ; ex:forbidAsk ex:bad2 .
+ex:a ex:p ex:b . ex:b ex:q ex:bad , ex:bad2 , ex:good ." *shsp-forbid-components*))))
+    (is (= 2 (length results)))
+    (is (every (lambda (r) (and (equal (ex "b") (getf r :focus-node))
+                                (equal (ex "Q") (getf r :source-shape))
+                                (equal (ex "q") (getf r :result-path))))
+               results))
+    (is (equal (list (ex "bad")) (mapcar (lambda (r) (getf r :value))
+                                         (shsp-component-results-by results "ForbidSelect"))))
+    (is (equal (list (ex "bad2")) (mapcar (lambda (r) (getf r :value))
+                                          (shsp-component-results-by results "ForbidAsk"))))))
+
+(test shacl-sparql-components-in-shape-reached-through-node
+  "SELECT and ASK component validators of a node shape reached through
+sh:node decide conformance"
+  (let ((results (shsp-validate (format nil "~A
+ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:property [ sh:path ex:p ; sh:node ex:N ] .
+ex:N a sh:NodeShape ; ex:forbidSelect ex:bad ; ex:forbidAsk ex:bad2 .
+ex:a ex:p ex:bad , ex:bad2 , ex:good ." *shsp-forbid-components*))))
+    (is (= 2 (length (shsp-component-results results "Node"))))
+    (is (equal (list (ex "bad") (ex "bad2"))
+               (sort (mapcar (lambda (r) (getf r :value)) results) #'string<)))))
+
+;;; ==========================================================================
+;;; $PATH for complex paths (SHACL 2.3.1, 5.3, 6.3)
+;;; ==========================================================================
+
+(defun shsp-path-values (path &key (focus "ex:a"))
+  "The sh:value of each result of a targeted property shape with sh:path
+PATH whose sh:sparql reports every value reached through $PATH, sorted,
+and the result paths."
+  (let* ((g (make-graph :name "shsp-path"))
+         (results (progn
+                    (shacl-sparql-shapes g (format nil "
+ex:P a sh:PropertyShape ; sh:targetNode ~A ; sh:path ~A ;
+  sh:sparql [ sh:select \"SELECT $this ?value WHERE { $this $PATH ?value }\" ] .
+ex:a ex:p ex:b . ex:b ex:q ex:c . ex:x ex:p ex:a . ex:b ex:p ex:d ." focus path))
+                    (getf (shacl-validate g) :results))))
+    (values (sort (mapcar (lambda (r) (getf r :value)) results) #'string<)
+            (mapcar (lambda (r) (getf r :result-path)) results)
+            (ariadne::prop-shape-path g (ex "P")))))
+
+(test shacl-sparql-path-complex
+  "$PATH becomes the SPARQL property path of a sequence, inverse,
+alternative, zero-or-more and nested path, giving the value nodes the
+SHACL path reaches; the result path is the path node"
+  (dolist (case `(("( ex:p ex:q )" ,(ex "c"))
+                  ("[ sh:inversePath ex:p ]" ,(ex "x"))
+                  ("[ sh:alternativePath ( ex:q [ sh:inversePath ex:p ] ) ]" ,(ex "x"))
+                  ("[ sh:alternativePath ( ex:p [ sh:inversePath ex:p ] ) ]" ,(ex "b") ,(ex "x"))
+                  ("[ sh:zeroOrMorePath ex:p ]" ,(ex "a") ,(ex "b") ,(ex "d"))
+                  ("[ sh:oneOrMorePath ex:p ]" ,(ex "b") ,(ex "d"))
+                  ("[ sh:zeroOrOnePath ( ex:p ex:q ) ]" ,(ex "a") ,(ex "c"))))
+    (multiple-value-bind (vals paths path) (shsp-path-values (first case))
+      (is (equal (rest case) vals) "path ~A" (first case))
+      (is (every (lambda (p) (equal path p)) paths) "result path of ~A" (first case))))
+  ;; The inverse of a sequence, from ex:c: ex:a reaches ex:c through ex:p / ex:q
+  (is (equal (list (ex "a"))
+             (shsp-path-values "[ sh:inversePath ( ex:p ex:q ) ]" :focus "ex:c"))))
+
+(test shacl-sparql-component-path-sequence
+  "A SELECT property validator's $PATH and an ASK property validator's
+value nodes follow a sequence path"
+  (let ((results (shsp-validate (format nil "~A
+ex:S a sh:NodeShape ; sh:targetNode ex:a ;
+  sh:property ex:P .
+ex:P sh:path ( ex:p ex:q ) ; ex:forbidSelect ex:c ; ex:forbidAsk ex:e .
+ex:a ex:p ex:b . ex:b ex:q ex:c , ex:e . ex:a ex:q ex:c ." *shsp-forbid-components*))))
+    (is (equal (list (ex "c")) (mapcar (lambda (r) (getf r :value))
+                                       (shsp-component-results-by results "ForbidSelect"))))
+    (is (equal (list (ex "e")) (mapcar (lambda (r) (getf r :value))
+                                       (shsp-component-results-by results "ForbidAsk"))))
+    (is (every (lambda (r) (ariadne::blank-node-p (getf r :result-path))) results))))
+
+;;; ==========================================================================
+;;; sh:message templates (SHACL 5.3.2, 6.3)
+;;; ==========================================================================
+
+(defun shsp-messages (turtle)
+  "The :result-messages of the results of validating TURTLE, as (text
+. language) pairs, sorted."
+  (sort (loop for r in (shsp-validate turtle)
+              append (mapcar (lambda (m) (cons (ariadne::rdf-literal-value m)
+                                               (ariadne::rdf-literal-language m)))
+                             (getf r :result-messages)))
+        #'string< :key #'car))
+
+(test shacl-sparql-message-template-constraint
+  "{?value} and {$this} in the sh:message of a sh:sparql constraint are
+filled in from the solution and the focus node; language tags are kept,
+a placeholder without a value stays as written, and :result-message is
+the first filled message"
+  (let ((turtle "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ;
+  sh:sparql [ sh:message \"{$this} has {?value} ({?missing})\"@en ,
+                         \"{?value} bei {$this}\"@de ;
+    sh:select \"SELECT $this ?value WHERE { $this <http://example.org/p> ?value }\" ] .
+ex:a ex:p \"x\"@fr ."))
+    (is (equal '(("http://example.org/a has x ({?missing})" . "en")
+                 ("x bei http://example.org/a" . "de"))
+               (sort (shsp-messages turtle) #'string> :key #'cdr)))
+    (let ((r (first (shsp-validate turtle))))
+      (is (member (getf r :result-message)
+                  '("http://example.org/a has x ({?missing})" "x bei http://example.org/a")
+                  :test #'equal)))))
+
+(test shacl-sparql-message-template-components
+  "{$param}, {$this} and {?value} in the sh:message of a SELECT validator
+and {$value} in that of an ASK validator are filled in; a number is
+written in its lexical form"
+  (is (equal '(("http://example.org/a: http://example.org/bad is forbidden (http://example.org/bad)" . "en"))
+             (shsp-messages "
+ex:C a sh:ConstraintComponent ;
+  sh:parameter [ sh:path ex:forbid ] ;
+  sh:propertyValidator [
+    sh:message \"{$this}: {?value} is forbidden ({$forbid})\"@en ;
+    sh:select \"\"\"SELECT DISTINCT $this ?value
+      WHERE { $this $PATH ?value . FILTER(?value = $forbid) }\"\"\" ] .
+ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:property [ sh:path ex:p ; ex:forbid ex:bad ] .
+ex:a ex:p ex:bad , ex:good .")))
+  (is (equal '(("42 exceeds 10" . nil))
+             (shsp-messages "
+ex:Max a sh:ConstraintComponent ;
+  sh:parameter [ sh:path ex:max ] ;
+  sh:validator [ sh:message \"{$value} exceeds {$max}\" ;
+    sh:ask \"ASK { FILTER($value <= $max) }\" ] .
+ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:property [ sh:path ex:n ; ex:max 10 ] .
+ex:a ex:n 42 , 7 ."))))
+
+(test shacl-sparql-message-from-component
+  "Without sh:message on the shape or the validator, a component result
+takes the component's sh:message (SHACL 5.3.2), with templates filled in"
+  (is (equal '(("not ok: http://example.org/a" . nil))
+             (shsp-messages "
+ex:C a sh:ConstraintComponent ;
+  sh:message \"not ok: {$this}\" ;
+  sh:parameter [ sh:path ex:fail ] ;
+  sh:validator [ sh:ask \"ASK { FILTER(false) }\" ] .
+ex:S a sh:NodeShape ; sh:targetNode ex:a ; ex:fail true ."))))

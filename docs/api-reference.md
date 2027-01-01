@@ -278,5 +278,6 @@ Complete function reference for the Ariadne graph database. Click section header
 
 | Function | Signature | Description |
 |----------|-----------|-------------|
-| [`shacl-validate`](api/shacl.md#shacl-validate) | `(g)` | Validate graph against SHACL shapes (W3C tests: full report 97/98 core, 23/23 SPARQL) |
+| [`shacl-validate`](api/shacl.md#shacl-validate) | `(g)` | Validate graph against SHACL shapes (W3C tests: full report 98/98 core, 23/23 SPARQL) |
 | [`shacl-report-graph`](api/shacl.md#shacl-report-graph) | `(g report)` | Validation result as a `sh:ValidationReport` graph |
+| [`shacl-ill-formed-shape-warning`](api/shacl.md#shacl-ill-formed-shape-warning) | condition | Warning for an ill-formed constraint, e.g. `sh:sparql` without `sh:select` |
