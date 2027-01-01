@@ -279,24 +279,50 @@ the constraint on.
 The test suite passing does not mean SHACL is fully implemented. Known
 gaps that no test of the suite exercises:
 
-- When a shape has two values for a parameter that takes one value, for
-  example two `sh:datatype`, `sh:pattern` or `sh:minCount` values, only
-  one of them is checked. `sh:class`, and `sh:node` at node level, check
-  every value.
-- `sh:pattern`, `sh:minLength` and `sh:maxLength` check an imported
-  literal in its lexical form, but a number added with `add-triple` as a
-  bare Lisp value in its printed form: a Lisp single float 1234567.25 is
-  checked as `"1234567.3"`.
-- A value node that is the boolean false stored as a bare NIL (the Turtle
-  keyword `false`) has no `sh:value` in the report, because a `:value` of
-  NIL means "no value".
-- A bare Lisp number added with `add-triple` matches `sh:datatype`
-  `xsd:decimal`, `xsd:float` and `xsd:double` whatever its Lisp type,
-  where SHACL compares the literal's datatype IRI exactly. Turtle import
-  stores numbers as typed `rdf-literal`s, whose datatype is compared
-  exactly.
-- `sh:lessThan` / `sh:lessThanOrEquals` can give the same result twice
-  when a value fails against two values of the other property.
+- `sh:flags` is used only for `i` (case-insensitive). The other flags
+  SHACL takes from XPath `fn:matches`, `s`, `m`, `x` and `q`, are
+  ignored, so `sh:pattern "^a.b$" ; sh:flags "s"` does not match
+  `"a\nb"`.
+- `sh:or ()` and `sh:xone ()` with an empty list give no result, where
+  SHACL requires a value node to conform to one of the listed shapes, so
+  every value node should fail them.
+- An ASK validator of a constraint component whose query signals an
+  error counts as passed; SHACL asks for a failure to be reported.
+
+Notes on results the suite does not check:
+
+- When a shape has two values for a parameter that takes one value (two
+  `sh:datatype`, `sh:pattern` or `sh:minCount` values, two `sh:in`
+  lists, two `sh:not` shapes ...), each value is checked as a constraint
+  of its own, at node and at property level. SHACL calls such a shape
+  ill-formed for most of these parameters ("A shape has at most one
+  value for sh:datatype"); checking every value is what SHACL does for
+  a component with one parameter, and it hides no violation.
+  `sh:pattern` uses the first `sh:flags` of the shape with each pattern.
+  Components with several parameters use one value of each parameter:
+  with two `sh:qualifiedValueShape` values, only one of them (with the
+  first `sh:qualifiedMinCount` / `sh:qualifiedMaxCount`) is checked, and
+  custom constraint components bind one value per parameter.
+- `sh:pattern`, `sh:minLength` and `sh:maxLength` check the string
+  SPARQL `STR` gives: a literal in its lexical form, and a number added
+  with `add-triple` as a bare Lisp value in the lexical form the
+  exporters write for it (`2.5` for the double 2.5d0,
+  `100000000000000000000.0` for the single float 1.0e20, `3.5` for the
+  ratio 7/2).
+- A bare Lisp value added with `add-triple` has the datatype SPARQL
+  `DATATYPE` and the exporters give it, and `sh:datatype` compares it
+  exactly: an integer is `xsd:integer` only, a double float
+  `xsd:double`, a single float or ratio `xsd:decimal`, T and NIL
+  `xsd:boolean`.
+- A value node that is the boolean false stored as a bare NIL (the
+  Turtle keyword `false`) is the `:value` of its results as the literal
+  `(intern-literal nil +xsd-boolean+)`, so the report has `sh:value
+  false`; a `:value` of NIL means "no value".
+- `sh:lessThan` / `sh:lessThanOrEquals` give one result for each pair of
+  a value node and a value of the other property that fail, so one value
+  node can have several results with the same `sh:value`. SHACL 4.5.3
+  and 4.5.4 ask for this ("For each pair of value nodes and the values
+  of the property $lessThan ... there is a validation result").
 
 Behaviour where SHACL leaves the outcome open or the shapes graph is
 ill-formed:

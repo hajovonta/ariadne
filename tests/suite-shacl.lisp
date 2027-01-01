@@ -1106,11 +1106,11 @@ text that starts with a word and a colon must be an rdf-literal"
     (is (equal "Note: call back" (getf (first results) :value)))))
 
 (test shacl-datatype-bare-lisp-number
-  "A bare Lisp integer matches xsd:integer (and, as before, xsd:decimal,
-xsd:float and xsd:double), not the derived integer types or xsd:string"
-  (dolist (dt '("integer" "decimal" "float" "double"))
-    (is (null (shacl-datatype-results (xsd dt) 5)) "~A" dt))
-  (dolist (dt '("nonNegativeInteger" "int" "long" "string"))
+  "A bare Lisp integer matches xsd:integer only, the datatype SPARQL
+DATATYPE gives it, not xsd:decimal, xsd:float, xsd:double, the derived
+integer types or xsd:string"
+  (is (null (shacl-datatype-results (xsd "integer") 5)))
+  (dolist (dt '("decimal" "float" "double" "nonNegativeInteger" "int" "long" "string"))
     (is (= 1 (length (shacl-datatype-results (xsd dt) 5))) "~A" dt))
   (is (null (shacl-datatype-results (xsd "nonNegativeInteger")
                                     (intern-literal "5" (xsd "nonNegativeInteger"))))))
@@ -1207,3 +1207,224 @@ ex:a ex:knows ex:b ; ex:name \"a\" . ex:b ex:knows ex:a .")))
     (is (= 1 (length results)))
     (is (equal (sh "NodeConstraintComponent") (getf (first results) :source-constraint-component)))
     (is (equal (ex "b") (getf (first results) :value)))))
+
+;;; ==========================================================================
+;;; Several values for a parameter that takes one
+;;; ==========================================================================
+
+(defun shacl-component-count (turtle component)
+  "The number of results of validating TURTLE whose component is
+sh:<COMPONENT>ConstraintComponent."
+  (length (results-with-component (shacl-results-of turtle) component)))
+
+(test shacl-property-parameter-values-each-checked
+  "A property shape with two values for a parameter that takes one checks
+each value as its own constraint; in each case below, each value gives one
+result on its own, so checking only one of them gives one result, not two"
+  (dolist (case
+           '(("Datatype" 2 "sh:datatype xsd:string ; sh:datatype xsd:integer" "ex:p \"x\" , 5")
+             ("MinCount" 2 "sh:minCount 3 ; sh:minCount 4" "ex:p 1 , 2")
+             ("MaxCount" 2 "sh:maxCount 0 ; sh:maxCount 1" "ex:p 1 , 2")
+             ("NodeKind" 2 "sh:nodeKind sh:IRI ; sh:nodeKind sh:Literal" "ex:p ex:v , \"x\"")
+             ("In" 2 "sh:in ( ex:a ex:b ) ; sh:in ( ex:b ex:c )" "ex:p ex:a , ex:b , ex:c")
+             ("HasValue" 2 "sh:hasValue ex:a ; sh:hasValue ex:b" "ex:p ex:c")
+             ("MinInclusive" 2 "sh:minInclusive 5 ; sh:minInclusive 10" "ex:p 3")
+             ("MaxInclusive" 2 "sh:maxInclusive 1 ; sh:maxInclusive 2" "ex:p 3")
+             ("MinExclusive" 2 "sh:minExclusive 3 ; sh:minExclusive 10" "ex:p 3")
+             ("MaxExclusive" 2 "sh:maxExclusive 1 ; sh:maxExclusive 3" "ex:p 3")
+             ("MinLength" 2 "sh:minLength 3 ; sh:minLength 4" "ex:p \"ab\"")
+             ("MaxLength" 2 "sh:maxLength 0 ; sh:maxLength 1" "ex:p \"ab\"")
+             ("Not" 2 "sh:not [ sh:datatype xsd:integer ] ; sh:not [ sh:datatype xsd:string ]"
+              "ex:p 5 , \"x\"")
+             ("And" 2 "sh:and ( [ sh:datatype xsd:integer ] ) ; sh:and ( [ sh:datatype xsd:string ] )"
+              "ex:p 5 , \"x\"")
+             ("Or" 2 "sh:or ( [ sh:datatype xsd:integer ] ) ; sh:or ( [ sh:datatype xsd:string ] )"
+              "ex:p 5 , \"x\"")
+             ("Xone" 2 "sh:xone ( [ sh:datatype xsd:integer ] ) ; sh:xone ( [ sh:datatype xsd:string ] )"
+              "ex:p 5 , \"x\"")
+             ("Node" 2 "sh:node ex:N1 ; sh:node ex:N2"
+              "ex:p ex:v1 , ex:v2 . ex:v1 a ex:C1 . ex:v2 a ex:C2 .
+ex:N1 a sh:NodeShape ; sh:class ex:C1 . ex:N2 a sh:NodeShape ; sh:class ex:C2")
+             ("LanguageIn" 2 "sh:languageIn ( \"en\" ) ; sh:languageIn ( \"de\" )"
+              "ex:p \"x\"@en , \"y\"@de")
+             ("Equals" 4 "sh:equals ex:q ; sh:equals ex:r" "ex:p ex:v ; ex:q ex:w1 ; ex:r ex:w2")
+             ("Disjoint" 2 "sh:disjoint ex:q ; sh:disjoint ex:r" "ex:p ex:v ; ex:q ex:v ; ex:r ex:v")
+             ("LessThan" 2 "sh:lessThan ex:q ; sh:lessThan ex:r" "ex:p 5 ; ex:q 3 ; ex:r 4")
+             ("LessThanOrEquals" 2 "sh:lessThanOrEquals ex:q ; sh:lessThanOrEquals ex:r"
+              "ex:p 5 ; ex:q 3 ; ex:r 4")))
+    (destructuring-bind (component expected constraints data) case
+      (is (= expected
+             (shacl-component-count
+              (format nil "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:property [ sh:path ex:p ; ~A ] .
+ex:a ~A ." constraints data)
+              component))
+          "~A: ~A" component constraints)))
+  ;; sh:uniqueLang false and true: the true one applies
+  (is (= 1 (shacl-component-count "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ;
+  sh:property [ sh:path ex:p ; sh:uniqueLang false ; sh:uniqueLang true ] .
+ex:a ex:p \"x\"@en , \"y\"@en ." "UniqueLang"))))
+
+(test shacl-pattern-values-each-checked-with-flags
+  "Each sh:pattern value is checked, each with the shape's sh:flags"
+  (let ((results (shacl-results-of "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ;
+  sh:property [ sh:path ex:p ; sh:pattern \"^a\" ; sh:pattern \"b$\" ; sh:flags \"i\" ] .
+ex:a ex:p \"Ax\" , \"xB\" , \"AB\" .")))
+    ;; \"Ax\" fails b$, \"xB\" fails ^a, \"AB\" matches both without case
+    (is (= 2 (length results)))
+    (is (equal '("Ax" "xB")
+               (sort (mapcar (lambda (r) (ariadne::lit-val (getf r :value))) results) #'string<))))
+  (is (= 2 (shacl-component-count "
+ex:S a sh:NodeShape ; sh:targetNode \"x\" ; sh:pattern \"^a\" ; sh:pattern \"b$\" ." "Pattern"))))
+
+(test shacl-node-parameter-values-each-checked
+  "A node shape with two values for a parameter that takes one checks each
+value as its own constraint"
+  (dolist (case
+           '(("Datatype" 2 "ex:a" "sh:datatype xsd:string ; sh:datatype xsd:integer")
+             ("NodeKind" 2 "ex:a" "sh:nodeKind sh:Literal ; sh:nodeKind sh:BlankNode")
+             ("In" 2 "ex:a" "sh:in ( ex:b ) ; sh:in ( ex:c )")
+             ("HasValue" 2 "ex:a" "sh:hasValue ex:b ; sh:hasValue ex:c")
+             ("MinInclusive" 2 "3" "sh:minInclusive 5 ; sh:minInclusive 10")
+             ("MaxExclusive" 2 "3" "sh:maxExclusive 1 ; sh:maxExclusive 3")
+             ("MinLength" 2 "\"ab\"" "sh:minLength 5 ; sh:minLength 6")
+             ("MaxLength" 2 "\"ab\"" "sh:maxLength 0 ; sh:maxLength 1")
+             ("Not" 2 "ex:a" "sh:not [ sh:nodeKind sh:IRI ] ; sh:not [ sh:nodeKind sh:BlankNodeOrIRI ]")
+             ("Or" 2 "ex:a" "sh:or ( [ sh:nodeKind sh:BlankNode ] ) ; sh:or ( [ sh:nodeKind sh:Literal ] )")
+             ("LanguageIn" 2 "\"x\"" "sh:languageIn ( \"en\" ) ; sh:languageIn ( \"de\" )")
+             ("Equals" 2 "ex:a" "sh:equals ex:q ; sh:equals ex:r")))
+    (destructuring-bind (component expected focus constraints) case
+      (is (= expected
+             (shacl-component-count
+              (format nil "
+ex:S a sh:NodeShape ; sh:targetNode ~A ; ~A ." focus constraints)
+              component))
+          "~A: ~A" component constraints)))
+  (is (= 2 (shacl-component-count "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:disjoint ex:q ; sh:disjoint ex:r .
+ex:a ex:q ex:a ; ex:r ex:a ." "Disjoint"))))
+
+(test shacl-less-than-gives-one-result-per-pair
+  "sh:lessThan gives a result for each pair of a value node and a value of
+the other property that fail (SHACL 4.5.3), so one value node can have two
+results with the same sh:value"
+  (let ((results (shacl-results-of "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:property [ sh:path ex:p ; sh:lessThan ex:q ] .
+ex:a ex:p 5 ; ex:q 3 , 4 , 6 .")))
+    (is (= 2 (length results)))
+    (is (every (lambda (r) (eql 5 (ariadne::lit-val (getf r :value)))) results))))
+
+;;; ==========================================================================
+;;; Bare Lisp numbers: string form and datatype
+;;; ==========================================================================
+
+(defun bare-value-graph (value shape-turtle)
+  "A graph with SHAPE-TURTLE (which names its property shape ex:PS, path
+ex:p, focus node ex:a) and VALUE added as the ex:p value of ex:a with
+ADD-TRIPLE, as it is."
+  (let ((g (shacl-result-graph shape-turtle)))
+    (add-triple g (ex "a") (ex "p") value)
+    g))
+
+(defun sparql-str-of (g)
+  "STR of the ex:p value of ex:a in G, as a Lisp string."
+  (ariadne::lit-val
+   (first (first (sparql g "SELECT (STR(?o) AS ?s) WHERE { <http://example.org/a> <http://example.org/p> ?o }")))))
+
+(test shacl-string-of-bare-numbers
+  "sh:pattern, sh:minLength and sh:maxLength see a bare Lisp number as the
+string SPARQL STR gives, which is its lexical form in the exports and
+after re-import"
+  (dolist (case '((1.0e20 "100000000000000000000.0") (1.5 "1.5") (2.5d0 "2.5")
+                  (1.0d40 "1.0e40") (7/2 "3.5") (1/3 "0.33333333333333333333") (42 "42")))
+    (destructuring-bind (value expected) case
+      (let* ((shape "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:property ex:PS . ex:PS sh:path ex:p .")
+             (g (bare-value-graph value shape)))
+        (is (equal expected (sparql-str-of g)) "STR of ~S" value)
+        ;; The same string after export and re-import
+        (let ((g2 (make-graph :name "bare-reimport")))
+          (import-ntriples g2 (export-ntriples g))
+          (is (equal expected (sparql-str-of g2)) "STR of ~S after re-import" value))
+        (add-triple g (ex "PS") (sh "pattern")
+                    (intern-literal (format nil "^~A$" (cl-ppcre:quote-meta-chars expected))
+                                    +xsd-string+))
+        (add-triple g (ex "PS") (sh "minLength") (length expected))
+        (add-triple g (ex "PS") (sh "maxLength") (length expected))
+        (is (null (getf (shacl-validate g) :results)) "sh:pattern / length of ~S" value)))))
+
+(test shacl-datatype-of-bare-values
+  "sh:datatype matches a bare Lisp value exactly against the datatype
+SPARQL DATATYPE gives it, the datatype it has after export and re-import"
+  (let ((datatypes (mapcar #'xsd '("integer" "decimal" "float" "double" "boolean"
+                                   "positiveInteger" "string"))))
+    (dolist (case '((5 "integer") (1.5 "decimal") (2.5d0 "double") (7/2 "decimal")
+                    (t "boolean") (nil "boolean")))
+      (destructuring-bind (value matching) case
+        (let ((g (bare-value-graph value "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:property ex:PS . ex:PS sh:path ex:p .")))
+          (is (equal (xsd matching)
+                     (first (first (sparql g "SELECT (DATATYPE(?o) AS ?d) WHERE { <http://example.org/a> <http://example.org/p> ?o }"))))
+              "DATATYPE of ~S" value)
+          (dolist (dt datatypes)
+            (is (eq (equal dt (xsd matching))
+                    (null (shacl-datatype-results dt value)))
+                "~S against ~A" value dt)))))))
+
+;;; ==========================================================================
+;;; A value node that is the boolean false
+;;; ==========================================================================
+
+(defun false-value-p (v)
+  "Is V the xsd:boolean literal false, the :value of a result for a
+value node that is a bare NIL?"
+  (and v (ariadne::rdf-literal-p v) (null (ariadne::lit-val v))
+       (equal (xsd "boolean") (ariadne::rdf-literal-datatype v))))
+
+(test shacl-false-value-node-has-value
+  "A result whose value node is the boolean false (a bare NIL) has the
+xsd:boolean literal false as :value, and the report graph has sh:value
+false"
+  (let* ((g (shacl-result-graph "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ;
+  sh:property [ sh:path ex:p ; sh:in ( true ) ; sh:datatype xsd:string ; sh:hasValue true ] .
+ex:N a sh:NodeShape ; sh:targetNode false ; sh:datatype xsd:string .
+ex:a ex:p false ."))
+         (report (shacl-validate g))
+         (results (getf report :results)))
+    (is (= 4 (length results)))
+    (dolist (component '("In" "Datatype"))
+      (is (every (lambda (r) (false-value-p (getf r :value)))
+                 (results-with-component results component))
+          "~A" component))
+    ;; sh:hasValue gives no sh:value
+    (is (null (getf (first (results-with-component results "HasValue")) :value)))
+    ;; Node level: the focus node false is the value
+    (let ((node-result (find (ex "N") results :key (lambda (r) (getf r :source-shape)) :test #'equal)))
+      (is (false-value-p (getf node-result :value))))
+    (let* ((rg (shacl-report-graph g report))
+           (values (remove nil (mapcar (lambda (n) (first (get-triples rg :subject n :predicate (sh "value"))))
+                                       (report-results rg)))))
+      (is (= 3 (length values)))
+      (is (every (lambda (tr) (null (ariadne::lit-val (triple-object tr)))) values))
+      (is (search "sh:value \"false\"^^xsd:boolean" (export-turtle rg))))))
+
+(test shacl-sparql-false-value-has-value
+  "A SPARQL-based result whose ?value is false (SPARQL gives it as the
+literal false), and an ASK validator's result for the value node false,
+have the xsd:boolean literal false as :value"
+  (let ((results (shacl-results-of "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ;
+  sh:sparql [ sh:select \"SELECT $this ?value WHERE { $this <http://example.org/p> ?value }\" ] .
+ex:a ex:p false .")))
+    (is (= 1 (length results)))
+    (is (false-value-p (getf (first results) :value))))
+  (let ((results (shacl-results-of "
+ex:TrueComponent a sh:ConstraintComponent ; sh:parameter [ sh:path ex:mustBeTrue ] ;
+  sh:propertyValidator [ a sh:SPARQLAskValidator ; sh:ask \"ASK { FILTER ($value = true) }\" ] .
+ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:property [ sh:path ex:p ; ex:mustBeTrue true ] .
+ex:a ex:p false .")))
+    (is (= 1 (length results)))
+    (is (false-value-p (getf (first results) :value)))))

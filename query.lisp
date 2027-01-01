@@ -505,8 +505,13 @@ group N, \$ and \\ are a literal $ and \."
 (defun sparql-lexical-form (v)
   "Lexical form of a value, for STR: IRIs and strings as they are, a
 literal with the lexical form it was written with (LITERAL-LEXICAL-FORM),
-booleans as true / false, numbers without Lisp float markers."
-  (literal-lexical-form v))
+booleans as true / false, and a bare Lisp number in the lexical form the
+exporters write for it (EXPORT-LITERAL-PARTS): an integer or double float
+in its canonical form, a single float or ratio as an xsd:decimal without
+an exponent (100000000000000000000.0 for 1.0e20, 3.5 for 7/2)."
+  (if (realp v)
+      (values (export-literal-parts v))
+      (literal-lexical-form v)))
 
 (defparameter +xsd-integer-derived+
   (mapcar (lambda (n) (concatenate 'string "http://www.w3.org/2001/XMLSchema#" n))
@@ -1046,13 +1051,13 @@ solution (17.4.2.9).")
            ((sym-name-equal op "DATATYPE")
             (let ((v (first args)))
               (cond ((rdf-literal-p v) (or (rdf-literal-datatype v) +xsd-string+))
-                    ((integerp v) +xsd-integer+)
-                    ;; a bare double is an xsd:double; a bare single float
-                    ;; or ratio is a decimal, as SPARQL-NUMERIC-TYPE and the
-                    ;; N-Triples export take it (2.0 in a query)
-                    ((typep v 'double-float) +xsd-double+)
-                    ((realp v) +xsd-decimal+)
-                    ((member v '(t nil)) +xsd-boolean+)
+                    ;; a bare number or boolean has the datatype the
+                    ;; exporters write (EXPORT-LITERAL-PARTS): an integer is
+                    ;; an xsd:integer, a double an xsd:double, a finite
+                    ;; single float or ratio a decimal, as
+                    ;; SPARQL-NUMERIC-TYPE takes it (2.0 in a query), an
+                    ;; infinite or NaN float an xsd:double
+                    ((or (realp v) (member v '(t nil))) (nth-value 1 (export-literal-parts v)))
                     (*sparql-semantics* (sparql-type-error "DATATYPE of a non-literal ~S" v))
                     ((stringp v) +xsd-string+)
                     (t ""))))

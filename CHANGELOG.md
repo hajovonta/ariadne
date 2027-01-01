@@ -308,6 +308,29 @@ starts from 2026-12-29; changes before that are only in the git history
   export already took it. This is the value of a decimal written in a
   query (`2.0`) and of a Lisp float added with `add-triple`. A Lisp
   double float is still `xsd:double`.
+- **SHACL: `sh:datatype` compares the datatype of a bare Lisp value
+  exactly.** A value added with `add-triple` as a bare Lisp number was
+  matched against the datatype IRI by substring: a datatype whose IRI
+  contains `integer` (in XSD only `xsd:integer`) took any integer, and
+  one whose IRI contains `decimal`, `float` or `double` took any number.
+  A timestamp matched every IRI containing `dateTime`. A bare value now
+  has the one datatype SPARQL `DATATYPE` gives it and the exporters
+  write for it, compared exactly as for `rdf-literal`s (SHACL 4.1.2): an
+  integer is `xsd:integer`, a double float `xsd:double`, a single float
+  or ratio `xsd:decimal` (an infinite or NaN float `xsd:double`), T and
+  NIL `xsd:boolean`, a local-time timestamp `xsd:dateTime`. This changes
+  validation outcomes: a bare integer now fails `sh:datatype
+  xsd:decimal`, `xsd:float` and `xsd:double` (before: passed; derived
+  integer types such as `xsd:positiveInteger` failed before and still
+  fail); a bare single float or ratio fails `xsd:float` and `xsd:double`
+  (before: passed); a bare double float fails `xsd:decimal` and
+  `xsd:float` (before: passed); a bare timestamp fails
+  `xsd:dateTimeStamp` (before: passed). For numbers, these are the
+  results the same data already gave after `export-ntriples` or
+  `export-turtle` and re-import. To keep a value matching another
+  datatype, add it as a typed literal, for example `(intern-literal 5
+  "http://www.w3.org/2001/XMLSchema#positiveInteger")` or
+  `(intern-literal 1.5 +xsd-double+)`.
 
 - **`sparql-update` runs all of SPARQL 1.1 Update.** It used to match
   the start of the string against `INSERT DATA`, `DELETE DATA` and
@@ -642,6 +665,53 @@ starts from 2026-12-29; changes before that are only in the git history
   `?message` and without `sh:message` on the shape or the validator now
   takes the component's `sh:message`, the last rule of SHACL 5.3.2. A
   shape's own `sh:message` is still copied as written (SHACL 2.1.5).
+- **SHACL: every value of a one-parameter constraint is checked.** When
+  a shape had two values for `sh:datatype`, `sh:nodeKind`,
+  `sh:minCount`, `sh:maxCount`, `sh:minLength`, `sh:maxLength`,
+  `sh:minInclusive`, `sh:maxInclusive`, `sh:minExclusive`,
+  `sh:maxExclusive`, `sh:hasValue`, `sh:in`, `sh:pattern`, `sh:not`,
+  `sh:and`, `sh:or`, `sh:xone`, `sh:languageIn`, `sh:equals`,
+  `sh:disjoint`, `sh:lessThan`, `sh:lessThanOrEquals`, `sh:uniqueLang`
+  or (on a property shape) `sh:node`, only one of the values was
+  checked, whichever the store returned first. SHACL calls such a shape
+  ill-formed for most of these parameters, but checking each value as a
+  constraint of its own is what SHACL does for a component with one
+  parameter, and it hides no violation. Each value is now checked, at
+  node and at property level; `sh:pattern` uses the shape's `sh:flags`
+  with each pattern. Shapes with two such values can now give more
+  results than before: `sh:datatype xsd:string ; sh:datatype xsd:integer`
+  on the values `"x"` and `5` gave one result and now gives two.
+  `sh:qualifiedValueShape`, which has several parameters, still uses one
+  value of each of its parameters, and so do custom constraint
+  components.
+- **SHACL and SPARQL `STR`: a bare Lisp number has its exported lexical
+  form.** `sh:pattern`, `sh:minLength` and `sh:maxLength` checked a
+  number added with `add-triple` as a bare Lisp value in its Lisp printed
+  form: the double float 2.5d0 as `"2.5d0"`, the ratio 7/2 as `"7/2"`,
+  the single float 1.0e20 as `"1.0e20"`. SPARQL `STR` gave `"7/2"` and
+  `"1.0e20"` for the last two. Both now give the lexical form the
+  exporters write for the value, which it also has after export and
+  re-import: an integer or double float in its canonical form (`2.5`,
+  `1.0e40`), a single float or ratio as an `xsd:decimal` without an
+  exponent (`100000000000000000000.0`, `3.5`, and 20 digits after the
+  point for a ratio without a finite decimal expansion). So
+  `sh:pattern` sees the same string as a SPARQL-based constraint that
+  uses `STR`. Numbers in `rdf-literal`s, which the importers make, are
+  checked in their lexical form as before. SPARQL `DATATYPE` of a bare
+  infinite or NaN single float is now `xsd:double`, the datatype the
+  exporters write for it, instead of `xsd:decimal`.
+- **SHACL: a value node that is the boolean false has a value in the
+  result.** Turtle `false` is stored as a bare NIL, and a result's
+  `:value` of NIL means "no value", so a result for such a value node
+  had no `sh:value` in the report and could not be told apart from a
+  result without a value. Its `:value` is now the interned literal
+  `(intern-literal nil +xsd-boolean+)`: not NIL, with `lit-val` NIL, and
+  `shacl-report-graph` writes it as `sh:value false`. This holds for the
+  core constraints, at node and property level, and for ASK validators
+  of constraint components. The `?value` of `sh:sparql` constraints and
+  SELECT validators was already that literal, because SPARQL results
+  give false as a literal. `lit-val` of the new `:value` is NIL, the
+  value code that unwraps literals saw before.
 
 - **`import-turtle` no longer merges the blank nodes of `[ ]` and `( )`
   with other blank nodes.** It named these nodes `_:anon1`, `_:list2`, ...
