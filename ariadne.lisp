@@ -34,25 +34,62 @@ rarely needed; GC reclaims dead entries on its own."
 (defstruct (triple (:constructor %make-triple (subject predicate object &optional graph)))
   subject predicate object graph)
 
-(defstruct (rdf-literal (:constructor %make-rdf-literal (value datatype &optional language)))
-  value datatype language)
+(defstruct (rdf-literal (:constructor %make-rdf-literal (value datatype &optional language lexical)))
+  value datatype language
+  ;; The lexical form the literal was written with, when it is not the
+  ;; one Ariadne prints for VALUE (see INTERN-LITERAL); NIL otherwise.
+  lexical)
 
 (defvar *literal-intern* (make-hash-table :test 'equal :weakness :value :synchronized t))
 
-(defun intern-literal (value datatype &optional language)
+(defun canonical-lexical-form (value)
+  "The lexical form Ariadne writes for the literal value VALUE: a string
+as it is, T and NIL as true and false, a float without a Lisp exponent
+marker, another number as PRINC prints it."
+  (let ((*print-base* 10) (*print-radix* nil))
+    (cond ((stringp value) value)
+          ((eq value t) "true")
+          ((null value) "false")
+          ((floatp value)
+           (let ((*read-default-float-format* (type-of value))) (princ-to-string value)))
+          (t (princ-to-string value)))))
+
+(defun intern-literal (value datatype &optional language lexical)
   "Return an interned rdf-literal. Identical literals are EQ.
+LEXICAL is the lexical form the literal was written with. It is kept
+only when it differs from the form Ariadne prints for VALUE
+(CANONICAL-LEXICAL-FORM), e.g. \"01\" for the integer 1: such a literal
+is a different RDF term than the literal written \"1\", although both
+have the value 1. Without LEXICAL, or with the canonical form, the
+result is the same EQ literal as before.
 Entries are held weakly, same as *intern-table*: see intern-string."
-  (let ((key (list value datatype language)))
+  (let* ((lexical (and lexical
+                       (not (string= lexical (canonical-lexical-form value)))
+                       lexical))
+         (key (list value datatype language lexical)))
     (bt:with-lock-held (*intern-lock*)
       (or (gethash key *literal-intern*)
           (setf (gethash key *literal-intern*)
-                (%make-rdf-literal value datatype language))))))
+                (%make-rdf-literal value datatype language lexical))))))
+
+(defun literal-lexical-form (x)
+  "Lexical form of the literal X: the one it was written with if that is
+kept (RDF-LITERAL-LEXICAL), else the form Ariadne prints for its value.
+A bare Lisp value (string, T, NIL, number) gives CANONICAL-LEXICAL-FORM."
+  (if (rdf-literal-p x)
+      (or (rdf-literal-lexical x) (canonical-lexical-form (rdf-literal-value x)))
+      (canonical-lexical-form x)))
 
 (defmethod print-object ((lit rdf-literal) stream)
   (if *print-escape*
-      (if (rdf-literal-language lit)
-          (format stream "#<rdf-literal ~S@~A>" (rdf-literal-value lit) (rdf-literal-language lit))
-          (format stream "#<rdf-literal ~S^^~A>" (rdf-literal-value lit) (rdf-literal-datatype lit)))
+      (let ((lex (rdf-literal-lexical lit)))
+        (cond ((rdf-literal-language lit)
+               (format stream "#<rdf-literal ~S@~A>" (rdf-literal-value lit) (rdf-literal-language lit)))
+              (lex
+               (format stream "#<rdf-literal ~S (lexical ~S)^^~A>"
+                       (rdf-literal-value lit) lex (rdf-literal-datatype lit)))
+              (t
+               (format stream "#<rdf-literal ~S^^~A>" (rdf-literal-value lit) (rdf-literal-datatype lit)))))
       (princ (rdf-literal-value lit) stream)))
 
 (defparameter +xsd-string+ "http://www.w3.org/2001/XMLSchema#string")

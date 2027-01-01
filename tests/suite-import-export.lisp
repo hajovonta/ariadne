@@ -221,3 +221,93 @@ ex:alice ex:knows ex:bob , ex:charlie , ex:dave ."))
   (let ((g (make-graph)))
     (import-turtle g "")
     (is (= 0 (triple-count g)))))
+
+;; =============================================================================
+;; Lexical forms of literals
+;; =============================================================================
+
+(defparameter *lexical-ttl*
+  "@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+<http://example.org/a> <http://example.org/p> \"01\"^^xsd:integer , \"1\"^^xsd:integer , 1 , 01 ,
+  1.0e0 , 1.0 , \"1\"^^xsd:boolean , true , \"none\"^^xsd:boolean , \"1/2\"^^xsd:decimal .")
+
+(defun lexical-objects (g)
+  (mapcar #'triple-object (get-triples g :subject "http://example.org/a")))
+
+(test import-turtle-non-canonical-literals-are-distinct
+  "\"01\"^^xsd:integer and \"1\"^^xsd:integer are two triples with value 1,
+lexical forms 01 and 1; 1 in Turtle is the same literal as \"1\"^^xsd:integer"
+  (let ((g (make-graph)))
+    (import-turtle g *lexical-ttl*)
+    (is (= 8 (triple-count g)))
+    (let ((ints (remove-if-not (lambda (o) (and (rdf-literal-p o)
+                                                (equal (rdf-literal-datatype o) +xsd-integer+)))
+                               (lexical-objects g))))
+      (is (= 2 (length ints)))
+      (is (every (lambda (o) (eql 1 (rdf-literal-value o))) ints))
+      (is (equal '("01" "1") (sort (mapcar #'literal-lexical-form ints) #'string<))))))
+
+(test canonical-literals-stay-eq
+  "A literal written in its canonical form is EQ to the one INTERN-LITERAL
+gives without a lexical form, and has no kept lexical form"
+  (let ((g (make-graph)))
+    (import-turtle g "<http://example.org/a> <http://example.org/p> 1 , \"x\" .")
+    (is (member (intern-literal 1 +xsd-integer+) (lexical-objects g) :test #'eq))
+    (is (eq (intern-literal 1 +xsd-integer+) (intern-literal 1 +xsd-integer+ nil "1")))
+    (is (null (rdf-literal-lexical (intern-literal 1 +xsd-integer+ nil "1"))))
+    (is (equal "01" (rdf-literal-lexical (intern-literal 1 +xsd-integer+ nil "01"))))
+    (is (not (eq (intern-literal 1 +xsd-integer+) (intern-literal 1 +xsd-integer+ nil "01"))))))
+
+(test import-typed-boolean-lexical-forms
+  "\"1\"^^xsd:boolean has the value T but is a different term than true;
+an ill-formed boolean keeps its lexical string as value"
+  (let ((one (ariadne::convert-typed-literal "1" +xsd-boolean+))
+        (zero (ariadne::convert-typed-literal "0" +xsd-boolean+))
+        (none (ariadne::convert-typed-literal "none" +xsd-boolean+)))
+    (is (eq t (rdf-literal-value one)))
+    (is (equal "1" (literal-lexical-form one)))
+    (is (not (eq one (intern-literal t +xsd-boolean+))))
+    (is (eq (intern-literal t +xsd-boolean+) (ariadne::convert-typed-literal "true" +xsd-boolean+)))
+    (is (null (rdf-literal-value zero)))
+    (is (equal "0" (literal-lexical-form zero)))
+    (is (equal "none" (rdf-literal-value none)))))
+
+(test import-typed-number-lexical-space
+  "Numbers outside the XSD lexical space are ill-typed (their lexical
+string), not read as Lisp ratios or radix numbers"
+  (is (equal "1/2" (rdf-literal-value (ariadne::convert-typed-literal "1/2" +xsd-decimal+))))
+  (is (equal "#x10" (rdf-literal-value (ariadne::convert-typed-literal "#x10" +xsd-integer+))))
+  (is (equal "1.5d0" (rdf-literal-value (ariadne::convert-typed-literal "1.5d0" +xsd-double+))))
+  (is (eql 1.5 (rdf-literal-value (ariadne::convert-typed-literal "1.5" +xsd-decimal+))))
+  (is (eql 1500.0 (rdf-literal-value (ariadne::convert-typed-literal "1.5e3" +xsd-double+))))
+  (is (equal "1.5e3" (literal-lexical-form (ariadne::convert-typed-literal "1.5e3" +xsd-double+))))
+  (is (eql 7 (rdf-literal-value (ariadne::convert-typed-literal " 7 " +xsd-integer+))))
+  (is (equal "#.(+ 40 2)" (rdf-literal-value (ariadne::convert-typed-literal "#.(+ 40 2)" +xsd-decimal+)))
+      "the lexical form is not evaluated by the Lisp reader"))
+
+(test export-ntriples-keeps-lexical-forms
+  "N-Triples export writes the lexical form a literal was written with,
+and the Turtle keywords true / false as xsd:boolean literals"
+  (let ((g (make-graph)))
+    (import-turtle g *lexical-ttl*)
+    (let ((nt (export-ntriples g)))
+      (is (search "\"01\"^^<http://www.w3.org/2001/XMLSchema#integer>" nt))
+      (is (search "\"1\"^^<http://www.w3.org/2001/XMLSchema#integer>" nt))
+      (is (search "\"1.0e0\"^^<http://www.w3.org/2001/XMLSchema#double>" nt))
+      (is (search "\"1\"^^<http://www.w3.org/2001/XMLSchema#boolean>" nt))
+      (is (search "\"true\"^^<http://www.w3.org/2001/XMLSchema#boolean>" nt))
+      (is (search "\"none\"^^<http://www.w3.org/2001/XMLSchema#boolean>" nt))
+      (let ((g2 (make-graph)))
+        (import-ntriples g2 nt)
+        (is (= (triple-count g) (triple-count g2)))))))
+
+(test export-turtle-writes-literals
+  "Turtle export writes rdf-literals as literals (with their lexical
+form), so they import again as the same terms"
+  (let ((g (make-graph)) (g2 (make-graph)))
+    (import-turtle g *lexical-ttl*)
+    (import-turtle g "<http://example.org/a> <http://example.org/name> \"Alice\"@en , \"Bob\" .")
+    (import-turtle g2 (export-turtle g))
+    (is (= (triple-count g) (triple-count g2)))
+    (is (null (set-difference (mapcar #'triple-object (get-triples g))
+                              (mapcar #'triple-object (get-triples g2)))))))

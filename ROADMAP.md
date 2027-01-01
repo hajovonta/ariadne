@@ -4,9 +4,9 @@
 
 - **Unit tests**: 63 fiveam suites, all passing (`(ariadne/tests:run-all-tests)`)
 - **W3C SPARQL 1.1 Query**: 328/328 in 13 categories with full results compared (until 2026-12-31 a runner that compared only row counts reported 328/328 while 262 passed; see [docs/conformance.md](docs/conformance.md))
-- **W3C SPARQL 1.0 Query**: 470/481 (the 11 failures need literal lexical forms, which Ariadne doesn't keep)
+- **W3C SPARQL 1.0 Query**: 481/481 (470/481 until literals kept their lexical forms)
 - **W3C SPARQL 1.1 Update**: 157/157 (94 evaluation, 63 syntax); graph existence, errors and LOAD of real documents are checked by fiveam tests, not by the W3C tests (see [docs/conformance.md](docs/conformance.md#sparql-11-update))
-- **W3C SHACL Core**: full validation report matches on 97/98 (full compliance; the failing test needs an ill-formed `xsd:boolean` literal kept), `sh:conforms` correct on 98/98 (partial compliance)
+- **W3C SHACL Core**: full validation report matches on 98/98 (full compliance), `sh:conforms` correct on 98/98 (partial compliance)
 - **W3C SHACL-SPARQL**: full validation report matches on 23/23, `sh:conforms` correct on 23/23
 - **W3C Turtle**: 209/209 positive and 82/82 negative syntax tests
 - Import throughput: ~500K triples/sec (Turtle), ~100K triples/sec (N-Quads streaming)
@@ -83,7 +83,7 @@ Disk-backed persistence, transaction log, graph partitioning, profiling, backup/
 SPARQL UPDATE, CONSTRUCT, GROUP BY/HAVING, OPTIONAL/UNION/BIND, property paths, DELETE WHERE, DESCRIBE, SERVICE federation.
 
 ### Phase 12 — SHACL ✓
-W3C SHACL Core 97/98 and SHACL-SPARQL 23/23 at full compliance (validation report), 98/98 and 23/23 at partial compliance (`sh:conforms`). Custom constraint components, pre-binding per B.3.4.2, ASK/SELECT validators.
+W3C SHACL Core 98/98 and SHACL-SPARQL 23/23 at full compliance (validation report), 98/98 and 23/23 at partial compliance (`sh:conforms`). Custom constraint components, pre-binding per B.3.4.2, ASK/SELECT validators.
 
 ### Phase 13 — Full SPARQL 1.1 Conformance ✓
 Algebra-based evaluator, FROM clause, CONSTRUCT collections, GROUP BY expression scope, RDF collections in WHERE. W3C query tests: 328/328 in 13 categories with full results compared (the 328/328 reported before 2026-12-31 compared only row counts; 262 passed then).

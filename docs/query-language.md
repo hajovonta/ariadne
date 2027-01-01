@@ -703,7 +703,7 @@ The simplest RDF serialization — one triple per line.
 
 Supported features:
 - URI references (`<http://...>`)
-- Typed literals (`"30"^^<xsd:integer>` → parsed as CL integer)
+- Typed literals (`"30"^^<xsd:integer>` → an `rdf-literal` with the CL integer 30 as value; a non-canonical lexical form such as `"030"` is kept, see [api/import-export.md](api/import-export.md))
 - Language-tagged strings (`"Alice"@en`)
 - Blank nodes (`_:b1`)
 

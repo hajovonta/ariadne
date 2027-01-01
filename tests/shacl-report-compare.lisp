@@ -32,8 +32,10 @@
 ;;;; different blank nodes.
 ;;;;
 ;;;; Literals are compared as RDF terms: same datatype and language tag
-;;;; (xsd:string for simple literals); numbers and booleans by value, other
-;;;; literals by lexical form. This mirrors w3c-term-of-value and
+;;;; (xsd:string for simple literals) and the same value; a literal
+;;;; written in a non-canonical lexical form (01, "1"^^xsd:boolean) keeps
+;;;; that form, which must be equal too, so "01"^^xsd:integer does not
+;;;; match 1. This mirrors w3c-term-of-value and
 ;;;; w3c-literal-equal in run-sparql-w3c.lisp, which is a standalone script
 ;;;; and can't be loaded here; the key function below is a simplified copy
 ;;;; that works on values (both sides come from the same Turtle parser).
@@ -59,22 +61,27 @@
   "Canonical, EQUAL-comparable form of an Ariadne value as an RDF term.
 Simplified copy of w3c-term-of-value / w3c-literal-equal in
 run-sparql-w3c.lisp: NIL and T are the booleans, numbers are compared as
-exact rationals, language tags are case-insensitive."
+exact rationals, language tags are case-insensitive. A literal written in
+a non-canonical form (\"01\"^^xsd:integer, \"1\"^^xsd:boolean) keeps that
+form (rdf-literal-lexical), which is part of the key, so it is a different
+term than the canonical one with the same value."
   (cond ((null v) (list :literal +src-xsd-boolean+ nil :false))
         ((eq v t) (list :literal +src-xsd-boolean+ nil :true))
         ((ariadne::rdf-literal-p v)
          (let ((val (ariadne::rdf-literal-value v))
-               (lang (ariadne::rdf-literal-language v)))
-           (list :literal
-                 (if lang "http://www.w3.org/1999/02/22-rdf-syntax-ns#langString"
-                     (or (ariadne::rdf-literal-datatype v)
-                         "http://www.w3.org/2001/XMLSchema#string"))
-                 (when lang (string-downcase lang))
-                 (cond ((eq val t) :true)
-                       ((null val) :false)
-                       ((realp val) (rational val))
-                       ((stringp val) val)
-                       (t (princ-to-string val))))))
+               (lang (ariadne::rdf-literal-language v))
+               (lex (ariadne::rdf-literal-lexical v)))
+           (list* :literal
+                  (if lang "http://www.w3.org/1999/02/22-rdf-syntax-ns#langString"
+                      (or (ariadne::rdf-literal-datatype v)
+                          "http://www.w3.org/2001/XMLSchema#string"))
+                  (when lang (string-downcase lang))
+                  (cond ((eq val t) :true)
+                        ((null val) :false)
+                        ((realp val) (rational val))
+                        ((stringp val) val)
+                        (t (princ-to-string val)))
+                  (when lex (list lex)))))
         ((stringp v) (if (ariadne::blank-node-p v) (list :bnode v) (list :iri v)))
         ((integerp v) (list :literal +src-xsd-integer+ nil v))
         ((realp v) (list :literal +src-xsd-decimal+ nil (rational v)))
@@ -159,11 +166,13 @@ RESULTS being the sorted list of canonical results (a multiset)."
   (case (first k)
     (:iri (src-short-iri (second k)))
     (:bnode (second k))
-    (:literal (destructuring-bind (dt lang val) (rest k)
+    (:literal (destructuring-bind (dt lang val &optional lex) (rest k)
                 (format nil "~S~:[^^~A~;@~*~A~]"
-                        (if (rationalp val)
-                            (if (integerp val) val (format nil "~F" (float val 1d0)))
-                            (if (keywordp val) (string-downcase (symbol-name val)) val))
+                        (cond (lex lex)
+                              ((rationalp val)
+                               (if (integerp val) val (format nil "~F" (float val 1d0))))
+                              ((keywordp val) (string-downcase (symbol-name val)))
+                              (t val))
                         lang (src-short-iri dt) lang)))
     (:path (format nil "[~{~A~^ ~}]"
                    (mapcar (lambda (e) (format nil "~A ~A" (src-short-iri (car e))
@@ -317,11 +326,14 @@ and an actual sh:resultMessage the expected report lacks is ignored"
     (is-false (compare-shacl-reports a (shacl-report-root a) e (expected-shacl-report-node e)))))
 
 (test shacl-report-compare-wrong-value
-  "A wrong sh:value is a mismatch; numbers compare by value"
+  "A wrong sh:value is a mismatch; a number written in another lexical
+form (01 for 1) is another RDF term, so it is a mismatch too"
   (is-false (src-compare-with-expected (src-actual-ttl :value "2")))
   (is-false (src-compare-with-expected (src-actual-ttl :value "\"1\"")))
   (is-true (src-compare-with-expected
-            (src-actual-ttl :value "\"01\"^^<http://www.w3.org/2001/XMLSchema#integer>"))))
+            (src-actual-ttl :value "\"1\"^^<http://www.w3.org/2001/XMLSchema#integer>")))
+  (is-false (src-compare-with-expected
+             (src-actual-ttl :value "\"01\"^^<http://www.w3.org/2001/XMLSchema#integer>"))))
 
 (test shacl-report-compare-wrong-path
   "A wrong sh:resultPath structure is a mismatch"

@@ -29,8 +29,16 @@ A query evaluation test passes when the results equal the expected results:
 - CONSTRUCT: isomorphic graphs.
 
 Literals must have the same datatype, language tag and lexical form, except
-that numeric and boolean literals are compared by value (Ariadne keeps the
-value, not the lexical form).
+that numeric and boolean literals are compared by value. Ariadne's side
+uses the lexical form a literal was written with when Ariadne kept it
+(`literal-lexical-form`: `"01"^^xsd:integer` comes back as `01`), else
+the form Ariadne prints for the value. The value comparison stays because
+the expected results write numbers in other forms than the data: the
+double `0E1` of `cast/data.ttl` is `0.0` in the expected results, the
+`MIN` of `2E-1` is `2.0E-1`, and computed values are written in forms
+Ariadne doesn't produce (`"0"^^xsd:float`, `1.0E0`), so an exact
+comparison of lexical forms rejects correct answers in the cast, aggregate
+and arithmetic tests.
 
 For ORDER BY queries, the solutions must also come in the expected order of
 the sort keys, row by row (rows that tie on all keys may come in any
@@ -61,15 +69,19 @@ SPARQL 1.1 conformance:
 - The order of ORDER BY results is not checked when the sort keys are
   expressions or variables that the query doesn't project.
 - Numeric and boolean literals are compared by value, not lexical form
-  (Ariadne keeps values: `"01"^^xsd:integer` comes back as `1`).
+  (see above), so a result that had the right value in the wrong lexical
+  form would pass. The SPARQL 1.0 tests on lexical forms (below) check
+  this through STR, sameTerm, DISTINCT and pattern matching.
 - Variable names are compared case-insensitively (Ariadne upcases them,
   so `?x` and `?X` are the same variable, which SPARQL does not allow).
 - Whole test suites are not run (below).
 
-Known gaps found outside the test suite: a double written in a query
-(`2e0`) is read as a decimal; `"1"^^xsd:boolean` is stored as false
-(SHACL's `sh:uniqueLang` test needs it kept apart from `"true"`, which
-Ariadne can't do because it stores values, not lexical forms).
+Known gaps found outside the test suite: `xsd:decimal`, `xsd:float` and
+`xsd:double` literals in data and queries are read as Lisp single floats,
+so a decimal or double with more than about seven significant digits
+loses precision in arithmetic and comparisons (its lexical form is kept,
+so STR and exports are exact). `INF`, `-INF` and `NaN` in data are kept
+as strings, not as float values.
 
 Not run: the result format, federation, entailment, protocol and service
 description suites.
@@ -94,15 +106,20 @@ FROM NAMED are passed as named graphs. Tests with
 `mf:resultCardinality mf:LaxCardinality` (REDUCED) compare solutions as
 sets.
 
-Result: **470/481**. All 11 failures depend on things Ariadne doesn't
-store, because it keeps literal values instead of lexical forms:
+Result: **481/481**. Until literals kept their lexical forms it was
+470/481. These 11 tests need a literal written in a non-canonical form to
+be a different term from the canonical one with the same value:
 
-- Non-canonical lexical forms: `"01"^^xsd:integer` and `"1"^^xsd:integer`
-  are the same term in Ariadne (and so are `"1.0"` and `"1.0e0"` as
-  doubles), so pattern matching, sameTerm, STR and DISTINCT treat them as
-  one: open-eq-01, str-1, str-2, sameTerm-simple / -eq / -not-eq,
-  Equality 1-1 / 1-2 (graph), Numbers: Distinct, All: Distinct.
-- `"1"^^xsd:boolean` is stored as false: Equality with bool.
+- `"01"^^xsd:integer` and `"1"^^xsd:integer` were the same term in
+  Ariadne (and so were `"1.0"` and `"1.0e0"` as doubles), so pattern
+  matching, sameTerm, STR and DISTINCT treated them as one: open-eq-01,
+  str-1, str-2, sameTerm-simple / -eq / -not-eq, Equality 1-1 / 1-2
+  (graph), Numbers: Distinct, All: Distinct.
+- `"1"^^xsd:boolean` was stored as false: Equality with bool.
+
+Now a literal whose lexical form is not the one Ariadne prints for its
+value keeps that form (`rdf-literal-lexical`) and is a distinct term;
+its value is unchanged, so `=` still compares values.
 
 ## SPARQL 1.1 Update
 
@@ -172,8 +189,9 @@ does:
   network.
 - The count `sparql-update` returns is not part of the W3C tests; fiveam
   tests check it.
-- Literal lexical forms are not kept, as for queries: an update that
-  copies `"01"^^xsd:integer` stores `1`. No update test depends on this.
+- Literal lexical forms are kept, as for queries: an update that copies
+  `"01"^^xsd:integer` stores `"01"^^xsd:integer`, and `INSERT DATA { :s
+  :p 01 }` stores it too. No update test depends on this.
 
 ## SHACL
 
@@ -211,8 +229,11 @@ Report, result and path blank nodes are matched up to renaming. Other
 blank nodes (a blank focus node, value or source shape) come from the same
 loaded test files as the expected report, since Turtle import keeps
 document labels, so they are compared by label, which is stricter than
-isomorphism. Literals are compared as in the SPARQL runner: datatype,
-language tag and lexical form, numbers and booleans by value. An
+isomorphism. Literals are compared by datatype, language tag and value,
+and a literal written in a non-canonical lexical form (`"01"^^xsd:integer`,
+`"1"^^xsd:boolean`) also by that form, so it doesn't match the canonical
+literal with the same value. Both sides come from Ariadne's Turtle import,
+so both keep the same lexical forms. An
 `sht:Failure` test passes at both levels when `shacl-validate` signals an
 error; there are 7, all in `sparql/pre-binding`. The comparison is in
 `tests/shacl-report-compare.lisp`. The fiveam test `shacl-w3c-full-compliance`
@@ -220,10 +241,10 @@ runs the same checks and lists the tests known to fail fully.
 
 | Suite | Partial (`sh:conforms`) | Full (validation report) |
 |-------|-------------------------|--------------------------|
-| SHACL Core | 98/98 | 97/98 |
+| SHACL Core | 98/98 | 98/98 |
 | SHACL-SPARQL | 23/23 | 23/23 |
 
-Per category, SHACL Core: targets 7/7, node 32/32, property 37/38, misc
+Per category, SHACL Core: targets 7/7, node 32/32, property 38/38, misc
 5/5, complex 2/2, path 13/13, validation-reports 1/1 at full compliance.
 SHACL-SPARQL: component 4/4, node 4/4, property 1/1, pre-binding 14/14.
 Before the fixes listed in [the changelog](../CHANGELOG.md), full
@@ -232,15 +253,16 @@ compliance was 4/98 and 7/23: results had no
 shape as `sh:sourceShape`, node-level results had no `sh:value`, and
 `sh:severity` and `sh:message` were ignored.
 
-The one test that fails at full compliance:
-
-- `core/property/or-datatypes-001`. The data has the ill-formed literal
-  `"none"^^xsd:boolean`, which fails every `sh:datatype` in the `sh:or`,
-  and the expected report has a result with that literal as `sh:value`.
-  The Turtle importer stores an ill-formed `xsd:boolean` as false, so
-  Ariadne sees a well-formed `false` and reports no result. Even with the
-  result, a value that is the boolean false can't be written as
-  `sh:value`, because a `:value` of NIL means "no value".
+`core/property/or-datatypes-001` failed at full compliance until
+literals kept their lexical forms: its data has the ill-formed literal
+`"none"^^xsd:boolean`, which fails every `sh:datatype` in the `sh:or`,
+and the expected report has a result with that literal as `sh:value`.
+The Turtle importer stored an ill-formed `xsd:boolean` as false, so
+Ariadne saw a well-formed `false` and reported no result. It now keeps
+`"none"` as the literal's value, which no `sh:datatype` accepts.
+`core/property/uniqueLang-002` still passes: `sh:uniqueLang
+"1"^^xsd:boolean` has the value true, but only the literal `true` turns
+the constraint on.
 
 The test suite passing does not mean SHACL is fully implemented. Known
 gaps that no test of the suite exercises:
@@ -264,11 +286,13 @@ gaps that no test of the suite exercises:
   example two `sh:datatype`, `sh:pattern` or `sh:minCount` values, only
   one of them is checked. `sh:class`, and `sh:node` at node level, check
   every value.
-- `sh:pattern`, `sh:minLength` and `sh:maxLength` check a number in its
-  printed form. `xsd:decimal` values are stored as single floats, so a
-  decimal with more than about seven significant digits is checked with
-  a different string than its lexical form (`1234567.25` as
-  `"1234567.3"`).
+- `sh:pattern`, `sh:minLength` and `sh:maxLength` check an imported
+  literal in its lexical form, but a number added with `add-triple` as a
+  bare Lisp value in its printed form: a Lisp single float 1234567.25 is
+  checked as `"1234567.3"`.
+- A value node that is the boolean false stored as a bare NIL (the Turtle
+  keyword `false`) has no `sh:value` in the report, because a `:value` of
+  NIL means "no value".
 - A bare Lisp number added with `add-triple` matches `sh:datatype`
   `xsd:decimal`, `xsd:float` and `xsd:double` whatever its Lisp type,
   where SHACL compares the literal's datatype IRI exactly. Turtle import
@@ -284,8 +308,9 @@ gaps that no test of the suite exercises:
 
 `ariadne-shacl-earl.ttl`, generated by `generate-earl.lisp`, records the
 outcome of each of the 121 tests as the test suite asks: `earl:passed` for
-full compliance (120 tests), `sht:partial` when only `sh:conforms` matches
-(1 test, `core/property/or-datatypes-001`), and `earl:failed` otherwise,
+full compliance (121 tests), `sht:partial` when only `sh:conforms` matches
+(0 tests; `core/property/or-datatypes-001` was the one partial result
+before literals kept their lexical forms), and `earl:failed` otherwise,
 including tests that signal an unexpected error (0 tests).
 
 ## Turtle

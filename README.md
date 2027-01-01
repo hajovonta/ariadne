@@ -12,7 +12,7 @@ A **graph database** in Common Lisp with SPARQL 1.1 queries, SHACL validation, G
 - **Named Graphs** — Quad store with GRAPH clause for multi-graph queries
 
 ### Query & Pattern Matching
-- **W3C SPARQL 1.1** — SELECT, ASK, CONSTRUCT, DESCRIBE, WHERE, FILTER, OPTIONAL, UNION, NOT EXISTS, MINUS, BIND, VALUES, GRAPH, subqueries, FROM. W3C SPARQL 1.1 query test suite, 13 evaluation and syntax categories: 328/328 with full results compared ([what is and isn't covered](docs/conformance.md))
+- **W3C SPARQL 1.1** — SELECT, ASK, CONSTRUCT, DESCRIBE, WHERE, FILTER, OPTIONAL, UNION, NOT EXISTS, MINUS, BIND, VALUES, GRAPH, subqueries, FROM. W3C SPARQL 1.1 query test suite, 13 evaluation and syntax categories: 328/328 with full results compared; W3C SPARQL 1.0 query suite: 481/481 ([what is and isn't covered](docs/conformance.md))
 - **SPARQL String Parser** — Execute standard SPARQL query strings directly, including `DESCRIBE`
 - **SPARQL 1.1 Update** — All operations: `INSERT DATA`, `DELETE DATA`, `DELETE WHERE`, `DELETE`/`INSERT ... WHERE` with `WITH`, `USING`, `USING NAMED` and `GRAPH`, `LOAD`, `CLEAR`, `DROP`, `CREATE`, `ADD`, `MOVE`, `COPY`, `SILENT`, on a default graph plus named graphs, via `sparql-update` (`LOAD` only for the IRI schemes the caller allows) and the HTTP endpoint (default graph only, no `LOAD`). W3C SPARQL 1.1 Update tests: 157/157 ([what is and isn't checked](docs/conformance.md#sparql-11-update))
 - **SPARQL SERVICE** — Federated queries to remote SPARQL endpoints via Drakma
@@ -28,7 +28,7 @@ A **graph database** in Common Lisp with SPARQL 1.1 queries, SHACL validation, G
 - **Inference Rules** — Forward-chaining rule engine with fixed-point evaluation
 - **OWL/RDFS Reasoning** — subClassOf, subPropertyOf, domain/range, inverseOf, transitiveProperty, symmetricProperty, sameAs
 - **Schema Validation** — Class/property type and cardinality constraints
-- **SHACL Validation** — W3C Shapes Constraint Language, with validation results as plists or as a `sh:ValidationReport` graph: the full validation report matches on 97/98 core and 23/23 SPARQL tests, and `sh:conforms` is correct on 98/98 and 23/23 ([details](docs/conformance.md#shacl))
+- **SHACL Validation** — W3C Shapes Constraint Language, with validation results as plists or as a `sh:ValidationReport` graph: the full validation report matches on 98/98 core and 23/23 SPARQL tests, and `sh:conforms` is correct on 98/98 and 23/23 ([details](docs/conformance.md#shacl))
 - **Duplicate Detection** — Jaccard bigram similarity for near-duplicate entities
 
 ### Import & Export
@@ -200,10 +200,10 @@ Tested on SBCL and ECL.
 | Standard | What is compared | Result |
 |----------|------------------|--------|
 | SPARQL 1.1 Query (13 categories) | Full results, including ORDER BY order | 328/328 |
-| SPARQL 1.0 Query | Full results, including ORDER BY order | 470/481 |
+| SPARQL 1.0 Query | Full results, including ORDER BY order | 481/481 |
 | SPARQL 1.1 Update (13 categories) | Default and named graphs after each request up to isomorphism; syntax tests parse / reject | 157/157 |
 | Turtle | Parse / reject only | 209/209 positive, 82/82 negative |
-| SHACL Core | Full validation report (full compliance); `sh:conforms` (partial compliance) | full 97/98; partial 98/98 |
+| SHACL Core | Full validation report (full compliance); `sh:conforms` (partial compliance) | full 98/98; partial 98/98 |
 | SHACL-SPARQL | Full validation report (full compliance); `sh:conforms` (partial compliance) | full 23/23; partial 23/23 |
 
 What each runner checks, what is not run, and the known causes of the

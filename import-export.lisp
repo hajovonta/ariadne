@@ -124,19 +124,42 @@
         (t (setf value (intern-literal value +xsd-string+))))
       (cons value pos))))
 
+(defparameter +xsd-whitespace+ '(#\Space #\Tab #\Newline #\Return))
+
 (defun convert-typed-literal (value type-uri)
-  "Convert a typed literal string to an interned rdf-literal."
-  (handler-case
-      (cond
-        ((search "integer" type-uri)
-         (intern-literal (parse-integer value) type-uri))
-        ((or (search "decimal" type-uri) (search "float" type-uri) (search "double" type-uri))
-         (let ((n (read-from-string value)))
-           (intern-literal (if (numberp n) n value) type-uri)))
-        ((search "boolean" type-uri)
-         (intern-literal (string= value "true") type-uri))
-        (t (intern-literal value type-uri)))
-    (error () (intern-literal value type-uri))))
+  "Convert a typed literal with the lexical form VALUE (a string) to an
+interned rdf-literal. xsd:integer, xsd:decimal, xsd:float, xsd:double
+and xsd:boolean literals whose lexical form is in the datatype's lexical
+space get their value (a number, T or NIL); any other lexical form is
+ill-typed and kept as the value, as for other datatypes. The lexical form
+is passed on, so a non-canonical one such as \"01\" or \"1\"^^xsd:boolean
+stays a distinct term (INTERN-LITERAL)."
+  (flet ((lit (v) (intern-literal v type-uri nil value))
+         (read-number (s)
+           (let ((*read-eval* nil) (*read-base* 10))
+             (read-from-string (string-trim +xsd-whitespace+ s)))))
+    (handler-case
+        (cond
+          ((search "integer" type-uri)
+           (if (cl-ppcre:scan "^\\s*[+-]?[0-9]+\\s*$" value)
+               (lit (parse-integer value))
+               (lit value)))
+          ((search "decimal" type-uri)
+           (if (cl-ppcre:scan "^\\s*[+-]?([0-9]+(\\.[0-9]*)?|\\.[0-9]+)\\s*$" value)
+               (lit (read-number value))
+               (lit value)))
+          ((or (search "float" type-uri) (search "double" type-uri))
+           ;; INF, -INF and NaN are kept as strings, as before
+           (if (cl-ppcre:scan "^\\s*[+-]?([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-9]+)?\\s*$" value)
+               (lit (read-number value))
+               (lit value)))
+          ((search "boolean" type-uri)
+           (cond ((member value '("true" "1") :test #'string=) (lit t))
+                 ((member value '("false" "0") :test #'string=) (lit nil))
+                 (t (lit value))))
+          (t (lit value)))
+      (error () (lit value)))))
+
 
 ;;; ==========================================================================
 ;;; N-Triples Export
@@ -176,16 +199,16 @@
   "Format a term for N-Triples output."
   (cond
     ((rdf-literal-p term)
-     (let ((val (if (stringp (rdf-literal-value term))
-                    (escape-nt-string (rdf-literal-value term))
-                    (princ-to-string (rdf-literal-value term))))
+     (let ((val (escape-nt-string (literal-lexical-form term)))
            (dt (rdf-literal-datatype term))
            (lang (rdf-literal-language term)))
        (cond
          (lang (format nil "\"~A\"@~A" val lang))
          ((equal dt +xsd-string+) (format nil "\"~A\"" val))
-         ((equal dt +xsd-boolean+) (format nil "\"~A\"^^<~A>" (if (rdf-literal-value term) "true" "false") dt))
          (t (format nil "\"~A\"^^<~A>" val dt)))))
+    ;; Bare booleans, as the Turtle keywords true / false are stored
+    ((eq term t) (format nil "\"true\"^^<~A>" +xsd-boolean+))
+    ((null term) (format nil "\"false\"^^<~A>" +xsd-boolean+))
     ((stringp term)
      (if (and (> (length term) 0)
               (or (search "://" term)
@@ -1018,13 +1041,14 @@ Returns (remaining-toks anon-counter list-head-node)."
                        (char= #\. (char token 1))
                        (member (char token 1) '(#\+ #\-))))))
      (validate-number-token token)
-     (let ((val (ignore-errors (read-from-string token))))
+     (let ((val (ignore-errors (let ((*read-eval* nil)) (read-from-string token)))))
        (if (numberp val)
            (intern-literal val (cond ((integerp val) +xsd-integer+)
                                      ((floatp val)
                                       (if (or (search "e" token) (search "E" token))
                                           +xsd-double+ +xsd-decimal+))
-                                     (t +xsd-decimal+)))
+                                     (t +xsd-decimal+))
+                           nil token)
            token)))
     ;; Blank node _:...
     ((and (> (length token) 1)
@@ -1156,6 +1180,7 @@ Returns (remaining-toks anon-counter list-head-node)."
 (defun format-turtle-object (obj prefixes)
   "Format an object for Turtle output."
   (cond
+    ((rdf-literal-p obj) (format-nt-term obj))
     ((stringp obj)
      (if (search "://" obj)
          (shorten-uri obj prefixes)

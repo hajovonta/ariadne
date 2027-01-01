@@ -1,6 +1,6 @@
 # SHACL Validation
 
-W3C Shapes Constraint Language validation. On the W3C SHACL test suite, the full validation report matches the expected report on 97/98 SHACL Core and 23/23 SHACL-SPARQL tests (full compliance), and `sh:conforms` is correct on 98/98 and 23/23 (partial compliance). The failing test and the known gaps are listed in [../conformance.md](../conformance.md#shacl).
+W3C Shapes Constraint Language validation. On the W3C SHACL test suite, the full validation report matches the expected report on 98/98 SHACL Core and 23/23 SHACL-SPARQL tests (full compliance), and `sh:conforms` is correct on 98/98 and 23/23 (partial compliance). The known gaps are listed in [../conformance.md](../conformance.md#shacl).
 
 ## `shacl-validate`
 
@@ -16,11 +16,13 @@ Validate graph G against all SHACL shapes defined within it. Shapes and data can
 
 **Constraints:** `sh:minCount`, `sh:maxCount`, `sh:datatype`, `sh:class`, `sh:nodeKind`, `sh:pattern`, `sh:in`, `sh:hasValue`, `sh:minInclusive`, `sh:maxInclusive`, `sh:minExclusive`, `sh:maxExclusive`, `sh:minLength`, `sh:maxLength`, `sh:equals`, `sh:disjoint`, `sh:lessThan`, `sh:lessThanOrEquals`, `sh:uniqueLang`, `sh:languageIn`, `sh:closed`, `sh:qualifiedValueShape`, `sh:qualifiedValueShapesDisjoint`, `sh:deactivated`
 
+The boolean parameters `sh:uniqueLang`, `sh:closed`, `sh:deactivated`, `sh:qualifiedValueShapesDisjoint` and `sh:optional` are on only when their value is `true` (or `"true"^^xsd:boolean`). `"1"^^xsd:boolean` has the value true but is a different RDF term, and does not turn them on, as the W3C test `uniqueLang-002` requires.
+
 **Shape properties:** `sh:severity` (any IRI; the default is `sh:Violation`) and `sh:message` (one or more literals, language tags kept) apply to every result of the shape's constraints. Message templates such as `{?value}` are not filled in.
 
 **`sh:closed`:** only the paths of the shape's `sh:property` shapes and the `sh:ignoredProperties` are allowed. `rdf:type` is not allowed implicitly; list it in `sh:ignoredProperties` if the shape's focus nodes have types.
 
-**Datatypes and comparisons:** a literal whose lexical form is not valid for its XSD datatype (`"aldi"^^xsd:integer`, `"300"^^xsd:byte`) does not match `sh:datatype`. The range constraints and `sh:lessThan` / `sh:lessThanOrEquals` use SPARQL's comparison operators; values that can't be compared (an IRI, a string against a number) violate. `sh:pattern`, `sh:minLength` and `sh:maxLength` check the string form of each value; a number is checked in its printed form, because Ariadne keeps values, not lexical forms. `xsd:decimal` values are stored as single floats, so a decimal with more than about seven significant digits prints differently from its lexical form (`1234567.25` is checked as `"1234567.3"`).
+**Datatypes and comparisons:** a literal whose lexical form is not valid for its XSD datatype (`"aldi"^^xsd:integer`, `"300"^^xsd:byte`, `"none"^^xsd:boolean`) does not match `sh:datatype`. The range constraints and `sh:lessThan` / `sh:lessThanOrEquals` use SPARQL's comparison operators; values that can't be compared (an IRI, a string against a number) violate. `sh:pattern`, `sh:minLength` and `sh:maxLength` check the string form of each value. A literal keeps the lexical form it was written with when that is not the form Ariadne prints for its value (`"07"^^xsd:integer`, `1.50`, a decimal with more significant digits than a single float holds, such as `1234567.25`), and that form is checked. Otherwise the value is checked in its printed form, which is then the same as its lexical form. A number added with `add-triple` as a bare Lisp value has only its printed form (`1234567.25` as a Lisp single float prints as `1234567.3`).
 
 **Values added with `add-triple`:** a bare Lisp string (not an `rdf-literal`) is a plain `xsd:string` literal only when it does not start with an IRI scheme and a colon, the rule the SPARQL engine uses; otherwise it is an IRI. So `"plain text"` matches `sh:datatype xsd:string`, but `"Note: call back"` does not; store such text as `(intern-literal "Note: call back" +xsd-string+)`. A bare Lisp number matches `xsd:decimal`, `xsd:float` and `xsd:double`, and a Lisp integer also `xsd:integer`; for `xsd:int`, `xsd:nonNegativeInteger` and other datatypes, use an `rdf-literal` with that datatype. Turtle import stores literals as `rdf-literal`s, so this does not concern imported data, except the shorthand booleans `true` and `false`, which are stored as T and NIL and match only `xsd:boolean`.
 

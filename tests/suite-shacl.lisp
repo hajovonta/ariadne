@@ -1049,3 +1049,41 @@ form when it has at most about seven significant digits"
   (is (null (shacl-results-of "
 ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:property [ sh:path ex:p ; sh:pattern \"^19.99$\" ] .
 ex:a ex:p 19.99 ."))))
+
+;;; ==========================================================================
+;;; Literals written in a non-canonical lexical form
+;;; ==========================================================================
+
+(test shacl-ill-formed-boolean-fails-datatype
+  "\"none\"^^xsd:boolean is ill-typed: it fails sh:datatype xsd:boolean and
+is the result's value; \"1\"^^xsd:boolean is well-formed"
+  (let ((results (shacl-results-of "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:property [ sh:path ex:p ; sh:datatype xsd:boolean ] .
+ex:a ex:p \"none\"^^xsd:boolean , \"1\"^^xsd:boolean , false .")))
+    (is (= 1 (length results)))
+    (is (equal "none" (ariadne::lit-val (getf (first results) :value))))))
+
+(test shacl-boolean-parameter-needs-true
+  "A boolean shape parameter is on only for true itself: sh:uniqueLang
+\"1\"^^xsd:boolean is not true (W3C uniqueLang-002), sh:uniqueLang true is"
+  (is (null (shacl-results-of "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:property [ sh:path ex:p ; sh:uniqueLang \"1\"^^xsd:boolean ] .
+ex:a ex:p \"x\"@en , \"y\"@en .")))
+  (is (= 1 (length (shacl-results-of "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:property [ sh:path ex:p ; sh:uniqueLang \"true\"^^xsd:boolean ] .
+ex:a ex:p \"x\"@en , \"y\"@en ."))))
+  (is (= 1 (length (shacl-results-of "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:deactivated \"1\"^^xsd:boolean ;
+  sh:property [ sh:path ex:p ; sh:minCount 1 ] ."))))
+  (is (null (shacl-results-of "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:deactivated true ;
+  sh:property [ sh:path ex:p ; sh:minCount 1 ] ."))))
+
+(test shacl-pattern-on-lexical-form
+  "sh:pattern and sh:maxLength see the lexical form a literal was written with"
+  (is (null (shacl-results-of "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:property [ sh:path ex:p ; sh:pattern \"^0[0-9]$\" ] .
+ex:a ex:p \"07\"^^xsd:integer .")))
+  (is (= 1 (length (shacl-results-of "
+ex:S a sh:NodeShape ; sh:targetNode ex:a ; sh:property [ sh:path ex:p ; sh:maxLength 1 ] .
+ex:a ex:p \"07\"^^xsd:integer .")))))

@@ -315,9 +315,11 @@ Data stored as a bare NIL object (Turtle `false`) is read as this value.")
 
 (defun sparql-boolean-term-p (x)
   "Is X a boolean as stored in data or produced by SPARQL: T, NIL, or an
-xsd:boolean literal?"
+xsd:boolean literal with a valid lexical form? An ill-typed one such as
+\"yes\"^^xsd:boolean has its lexical string as value and is not."
   (or (eq x t) (null x)
-      (and (rdf-literal-p x) (equal (rdf-literal-datatype x) +xsd-boolean+))))
+      (and (rdf-literal-p x) (equal (rdf-literal-datatype x) +xsd-boolean+)
+           (not (stringp (rdf-literal-value x))))))
 
 (defparameter +sparql-boolean-ops+
   '("=" "/=" "!=" "<" ">" "<=" ">=" "NOT" "AND" "OR" "BOUND" "ISIRI" "ISURI"
@@ -501,14 +503,10 @@ group N, \$ and \\ are a literal $ and \."
         (t (sparql-type-error "xsd:dateTime expected, got ~S" x))))
 
 (defun sparql-lexical-form (v)
-  "Lexical form of a value, for STR: IRIs and strings as they are,
+  "Lexical form of a value, for STR: IRIs and strings as they are, a
+literal with the lexical form it was written with (LITERAL-LEXICAL-FORM),
 booleans as true / false, numbers without Lisp float markers."
-  (let ((x (if (rdf-literal-p v) (rdf-literal-value v) v)))
-    (cond ((stringp x) x)
-          ((eq x t) "true")
-          ((null x) "false")
-          ((floatp x) (let ((*read-default-float-format* (type-of x))) (princ-to-string x)))
-          (t (princ-to-string x)))))
+  (literal-lexical-form v))
 
 (defparameter +xsd-integer-derived+
   (mapcar (lambda (n) (concatenate 'string "http://www.w3.org/2001/XMLSchema#" n))
@@ -654,13 +652,28 @@ timezone, the other hasn't, and they are less than 14 hours apart)."
               (t (cond ((< (+ sa 50400) sb) -1) ((> (- sa 50400) sb) 1) (t :indeterminate))))))))
 
 (defun sparql-same-term-p (a b)
-  "sameTerm: the same RDF term (literals are interned)."
-  (or (eq a b)
-      (and (stringp a) (stringp b) (not (rdf-literal-p a)) (not (rdf-literal-p b)) (string= a b))
-      (and (eq (sparql-comparison-category a) :string) (eq (sparql-comparison-category b) :string)
-           (string= (lit-val a) (lit-val b)))
-      (and (sparql-boolean-term-p a) (sparql-boolean-term-p b) (eq (not (lit-val a)) (not (lit-val b))))
-      (and (realp a) (realp b) (eql a b))))
+  "sameTerm: the same RDF term. Literals are interned, so two literals are
+the same term only when they are EQ: the same value, datatype, language
+tag and kept lexical form (\"01\"^^xsd:integer is not the term 1). Bare
+Lisp values in data (strings, T / NIL, numbers) are compared with
+literals that have no kept lexical form by value, as before."
+  (flet ((bare-or-canonical-p (x) (not (and (rdf-literal-p x) (rdf-literal-lexical x)))))
+    (or (eq a b)
+        (and (stringp a) (stringp b) (not (rdf-literal-p a)) (not (rdf-literal-p b)) (string= a b))
+        (and (bare-or-canonical-p a) (bare-or-canonical-p b)
+             (or (and (eq (sparql-comparison-category a) :string)
+                      (eq (sparql-comparison-category b) :string)
+                      (string= (lit-val a) (lit-val b)))
+                 (and (sparql-boolean-term-p a) (sparql-boolean-term-p b)
+                      (eq (not (lit-val a)) (not (lit-val b))))))
+        (and (realp a) (realp b) (eql a b))
+        (flet ((bare-number-literal-p (n lit)
+                 ;; a bare number in a query or data (1, 1.5) is the
+                 ;; canonical literal of the numeric type it stands for
+                 (and (realp n) (rdf-literal-p lit) (not (rdf-literal-lexical lit))
+                      (eql n (rdf-literal-value lit))
+                      (eq (sparql-numeric-type n) (sparql-numeric-type lit)))))
+          (or (bare-number-literal-p a b) (bare-number-literal-p b a))))))
 
 (defun sparql-equal (a b)
   "= (17.3): numbers, strings, booleans and dates by value; literals of
@@ -1034,7 +1047,11 @@ solution (17.4.2.9).")
             (let ((v (first args)))
               (cond ((rdf-literal-p v) (or (rdf-literal-datatype v) +xsd-string+))
                     ((integerp v) +xsd-integer+)
-                    ((floatp v) +xsd-double+)
+                    ;; a bare double is an xsd:double; a bare single float
+                    ;; or ratio is a decimal, as SPARQL-NUMERIC-TYPE and the
+                    ;; N-Triples export take it (2.0 in a query)
+                    ((typep v 'double-float) +xsd-double+)
+                    ((realp v) +xsd-decimal+)
                     ((member v '(t nil)) +xsd-boolean+)
                     (*sparql-semantics* (sparql-type-error "DATATYPE of a non-literal ~S" v))
                     ((stringp v) +xsd-string+)

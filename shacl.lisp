@@ -13,6 +13,16 @@
   "Unwrap rdf-literal to its value, or return x as-is."
   (if (rdf-literal-p x) (rdf-literal-value x) x))
 
+(defun shacl-true-p (x)
+  "Is the value X of a boolean shape parameter (sh:uniqueLang,
+sh:deactivated, sh:closed, sh:optional, sh:qualifiedValueShapesDisjoint)
+the literal true? \"1\"^^xsd:boolean has the value true but is a
+different RDF term, and SHACL requires true itself (test uniqueLang-002).
+A bare T, or a string value \"true\", counts, as before."
+  (let ((v (lit-val x)))
+    (or (and (eq v t) (not (and (rdf-literal-p x) (rdf-literal-lexical x))))
+        (equal v "true"))))
+
 (defun shacl-compare (op a b)
   "SPARQL's comparison OP (one of < <= > >=) on the RDF terms A and B,
 as SHACL 4.3 and 4.5.3 define sh:minInclusive ... sh:lessThan; NIL when
@@ -401,8 +411,8 @@ the sibling property shapes there."
                       violations)))))))
     ;; sh:uniqueLang (SHACL 4.4.5): one result, without sh:value, for each
     ;; language tag that two or more value nodes use
-    (let ((ul (lit-val (prop-shape-value g prop-shape "uniqueLang"))))
-      (when (or (eq ul t) (equal ul "true"))
+    (let ((ul (prop-shape-value g prop-shape "uniqueLang")))
+      (when (shacl-true-p ul)
         (let ((seen nil) (reported nil))
           (dolist (val values)
             (let ((lang (when (rdf-literal-p val) (rdf-literal-language val))))
@@ -418,8 +428,7 @@ the sibling property shapes there."
       (when qvs
         (let* ((qmin (lit-val (prop-shape-value g prop-shape "qualifiedMinCount")))
                (qmax (lit-val (prop-shape-value g prop-shape "qualifiedMaxCount")))
-               (disjoint-p (let ((d (lit-val (prop-shape-value g prop-shape "qualifiedValueShapesDisjoint"))))
-                              (or (eq d t) (equal d "true"))))
+               (disjoint-p (shacl-true-p (prop-shape-value g prop-shape "qualifiedValueShapesDisjoint")))
                ;; Find sibling qualified shapes (same parent, same path, different qualifiedValueShape)
                (sibling-qvs (when disjoint-p
                                (let ((parent shape)
@@ -483,8 +492,7 @@ the sibling property shapes there."
 
 (defun shape-deactivated-p (g shape)
   "Is SHAPE deactivated (sh:deactivated true)?"
-  (let ((d (lit-val (prop-shape-value g shape "deactivated"))))
-    (or (eq d t) (equal d "true"))))
+  (shacl-true-p (prop-shape-value g shape "deactivated")))
 
 (defun make-violation (focus-node path shape message
                        &key value component source-constraint severity messages)
@@ -524,10 +532,12 @@ CLASS or a (transitive) rdfs:subClassOf CLASS (SHACL 1.1)?"
 (defun shacl-node-string (val)
   "The string SHACL's str() gives for VAL, as used by sh:pattern,
 sh:minLength and sh:maxLength, or NIL for a blank node, which these
-constraints reject. Ariadne keeps values, not lexical forms, so a number
+constraints reject. A literal written in a non-canonical form gives that
+form (rdf-literal-lexical); otherwise Ariadne has the value, so a number
 gives its printed form."
   (let ((v (lit-val val)))
     (cond ((and (stringp val) (blank-node-p val)) nil)
+          ((and (rdf-literal-p val) (rdf-literal-lexical val)))
           ((stringp v) v)
           ((eq v t) "true")
           ((null v) "false")
@@ -563,9 +573,9 @@ its lexical form (or the value the importer stored for it) in the
 datatype's lexical space and range (SHACL 4.1.2 rejects ill-formed
 literals)? Importers keep the lexical string when they can't parse a
 literal, e.g. \"aldi\"^^xsd:integer or \"300\"^^xsd:byte, so such a string
-is checked here. Datatypes not listed below are taken as well-formed. An
-ill-formed xsd:boolean can't be told apart from false, because the
-importers store it as false."
+is checked here. Datatypes not listed below are taken as well-formed. The
+importers store an ill-formed xsd:boolean such as \"none\" as its string
+too, so it is rejected."
   (let* ((dt (rdf-literal-datatype lit))
          (local (subseq dt (length *xsd*)))
          (v (rdf-literal-value lit))
@@ -781,8 +791,8 @@ constraints have it as sh:value."
     ;; whose predicate is not a sh:path of a property shape of SHAPE or in
     ;; sh:ignoredProperties; sh:resultPath is the predicate, sh:value the
     ;; object
-    (let ((closed (lit-val (prop-shape-value g shape "closed"))))
-      (when (or (eq closed t) (equal closed "true"))
+    (let ((closed (prop-shape-value g shape "closed")))
+      (when (shacl-true-p closed)
         (let ((allowed-preds (mapcar (lambda (ps) (prop-shape-path g ps))
                                      (shape-property-shapes g shape)))
               (ignored (prop-shape-list-value g shape "ignoredProperties")))
@@ -1043,7 +1053,7 @@ fresh and do not occur in G."
             (let* ((param (triple-object tr))
                    (path (prop-shape-path g param))
                    (opt (prop-shape-value g param "optional")))
-              (list param path (let ((v (lit-val opt))) (or (eq v t) (equal v "true"))))))
+              (list param path (shacl-true-p opt))))
           (get-triples g :subject component :predicate (sh-uri "parameter"))))
 
 (defun component-validator (g component kind)

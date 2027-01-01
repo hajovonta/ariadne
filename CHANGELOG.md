@@ -23,8 +23,12 @@ starts from 2026-12-29; changes before that are only in the git history
   aren't run). The runner also checks that ORDER BY results come in the
   expected order (9 tests, where the sort keys are projected variables).
 - The W3C SPARQL 1.0 query suite is now run too (`--suite sparql10`):
-  470/481. The 11 failures need lexical forms, which Ariadne doesn't keep
-  (`"01"^^xsd:integer` is `1`; `"1"^^xsd:boolean` is stored as false).
+  481/481. Before literals kept their lexical forms (see Changed) it was
+  470/481: the 11 failures needed `"01"^^xsd:integer` kept apart from
+  `1`, and `"1"^^xsd:boolean` was stored as false. The runner now builds
+  Ariadne's literals from the lexical form they were written with; it
+  still compares numbers and booleans by value, because the expected
+  results write them in other forms (`0.0` for the data's `0E1`).
 - The W3C SPARQL 1.1 Update tests are now run too (`--suite update`;
   `--suite all` now runs the SPARQL 1.1 query, SPARQL 1.0 query and
   Update suites): 157/157, of which 94 are evaluation tests and 63 syntax
@@ -45,20 +49,24 @@ starts from 2026-12-29; changes before that are only in the git history
   comparison). Before the fixes below, full compliance was 4/98 for SHACL
   Core and 7/23 for SHACL-SPARQL; the tests that passed were those that
   expect no results and the `sht:Failure` tests. With the fixes it is
-  97/98 and 23/23, and partial compliance stays 98/98 and 23/23. The one
-  failing test, `core/property/or-datatypes-001`, needs an ill-formed
-  literal kept: its data has `"none"^^xsd:boolean`, which the Turtle
-  importer stores as false, so Ariadne sees a well-formed boolean and
-  reports no result (and a result whose value is false couldn't be
-  written as `sh:value`, since a `:value` of NIL means "no value").
+  98/98 and 23/23, and partial compliance stays 98/98 and 23/23. The
+  last test to pass, `core/property/or-datatypes-001`, needed an
+  ill-formed literal kept: its data has `"none"^^xsd:boolean`, which the
+  Turtle importer stored as false, so Ariadne saw a well-formed boolean
+  and reported no result. Since literals keep their lexical forms, it is
+  kept as the ill-typed literal `"none"`. The comparison of reports
+  (`tests/shacl-report-compare.lisp`) now also tells literals written in
+  different lexical forms apart, so `"01"^^xsd:integer` no longer
+  matches an expected `1`.
   The runners print both figures per category, a `FULL-FAIL` line with
   the difference for each test that passes only partially, and a line
   `=== TOTAL <suite>: partial P/N, full F/N ===`.
 - `ariadne-shacl-earl.ttl` recorded every SHACL test as `earl:passed`,
   although the test suite reserves `earl:passed` for full compliance.
-  `generate-earl.lisp` now writes `earl:passed` for full compliance (120
-  tests), `sht:partial` when only `sh:conforms` matches (1 test) and
-  `earl:failed` otherwise (0 tests). A test that signalled an unexpected
+  `generate-earl.lisp` now writes `earl:passed` for full compliance (121
+  tests), `sht:partial` when only `sh:conforms` matches (0 tests; 1
+  before `core/property/or-datatypes-001` passed) and `earl:failed`
+  otherwise (0 tests). A test that signalled an unexpected
   error used to be written as `earl:passed` too; it is now
   `earl:failed`. The file has been regenerated.
 - Turtle: the W3C syntax tests are run (209/209 positive, 82/82
@@ -94,6 +102,61 @@ starts from 2026-12-29; changes before that are only in the git history
   known failure.
 
 ### Changed
+
+- **Literals keep a lexical form that is not the canonical one, and are
+  then distinct RDF terms.** `rdf-literal` has a new slot, read with the
+  new exported accessor `rdf-literal-lexical`, and `intern-literal` a new
+  optional fourth argument LEXICAL: `(intern-literal value datatype
+  &optional language lexical)`. LEXICAL is kept only when it differs from
+  the form Ariadne prints for VALUE. The importers (Turtle, N-Triples,
+  N-Quads, RDF/XML) and the SPARQL parser (typed literals and numbers in
+  queries and updates, `STRDT`) pass the lexical form. A literal written
+  in its canonical form (`1`, `"1"^^xsd:integer`, `1.5`, `true`,
+  `"abc"`) is the same EQ object as before, with `rdf-literal-lexical`
+  NIL, so `(intern-literal 1 +xsd-integer+)` still finds it with
+  `get-triples`. A literal written in another form (`"01"^^xsd:integer`,
+  `+1`, `1.0e0`, `1.50`, `"1"^^xsd:boolean`, or a decimal with more
+  significant digits than a single float holds, such as `1234567.25`)
+  has the same value as before, but it is another term: `get-triples
+  :object (intern-literal 1 +xsd-integer+)` doesn't find
+  `"01"^^xsd:integer`, a SPARQL pattern with `1` doesn't match it (`01`
+  or `"01"^^xsd:integer` does), `sameTerm` with `1` is false, and
+  `DISTINCT` and `GROUP BY` keep the two apart. `=`, `<` and ORDER BY
+  still compare values, so `"01"^^xsd:integer = 1` is true.
+- **Where a literal is written out, the kept lexical form is used.**
+  SPARQL `STR` and `GROUP_CONCAT`, N-Triples and Turtle export,
+  `sh:pattern`, `sh:minLength` and `sh:maxLength`, and the rows of the web
+  server's `/sparql` JSON give `01` for `"01"^^xsd:integer` (they gave
+  `1`), and `1234567.25` for that decimal (it was `1234567.3`). The new
+  exported function `(literal-lexical-form x)` returns the kept form, or
+  else the form Ariadne prints for the value (also for a bare T, NIL,
+  number or string). `print-object` shows a kept form as `#<rdf-literal 1
+  (lexical "01")^^...>`; `princ` of a literal still prints its value.
+- **Typed literals whose lexical form is not in the XSD lexical space are
+  ill-typed: their value is the lexical string.** `xsd:boolean` accepts
+  `true`, `false`, `1` and `0`: `"1"^^xsd:boolean` now has the value T
+  (it was false) and `"0"^^xsd:boolean` the value NIL, both with the kept
+  lexical form, and any other form (`"none"`, `"yes"`, `"TRUE"`) keeps
+  its string as value (it was false). `xsd:decimal`, `xsd:float` and
+  `xsd:double` values are read as numbers only when they have an XSD
+  lexical form (digits, an optional sign, point and, for float and
+  double, exponent): `"1/2"^^xsd:decimal` was the Lisp ratio 1/2 and
+  `"1.5d0"^^xsd:double` a Lisp double, both are now ill-typed strings.
+  RDF/XML typed literals are converted as Turtle's are: `"12abc"` as
+  `xsd:integer` was 12, a boolean `TRUE` was true and `1` was false. In
+  SPARQL an ill-typed boolean is not a boolean: `=` with it is a type
+  error, a cast of it fails, and its effective boolean value is false, as
+  when it was stored as false.
+- **SHACL: the boolean parameters `sh:uniqueLang`, `sh:deactivated`,
+  `sh:closed`, `sh:optional` and `sh:qualifiedValueShapesDisjoint` are on
+  only for the literal `true`** (or a bare T, or a string value `"true"`,
+  as before). `"1"^^xsd:boolean` has the value true, but SHACL requires
+  true itself (W3C test `uniqueLang-002`), so it doesn't turn them on.
+- **SPARQL: `DATATYPE` of a bare Lisp single float or ratio is
+  `xsd:decimal`** (it was `xsd:double`), as arithmetic and the N-Triples
+  export already took it. This is the value of a decimal written in a
+  query (`2.0`) and of a Lisp float added with `add-triple`. A Lisp
+  double float is still `xsd:double`.
 
 - **`sparql-update` runs all of SPARQL 1.1 Update.** It used to match
   the start of the string against `INSERT DATA`, `DELETE DATA` and
@@ -319,6 +382,44 @@ starts from 2026-12-29; changes before that are only in the git history
   well.
 
 ### Fixed
+
+- **Importing Turtle, N-Triples or N-Quads could run Lisp code from the
+  data.** The lexical form of an `xsd:decimal`, `xsd:float` or
+  `xsd:double` literal was read with `read-from-string` while
+  `*read-eval*` was on, so `"#.(...)"^^xsd:decimal` evaluated the form in
+  it. The same happened for such literals in SPARQL queries and updates
+  and for `STRDT` (RDF/XML import was not affected). Lexical forms are now
+  checked against the XSD lexical space before they are read, and read
+  with `*read-eval*` off; `"#.(...)"^^xsd:decimal` is an ill-typed
+  literal.
+- **W3C SPARQL 1.0: open-eq-01, str-1, str-2, sameTerm-simple,
+  sameTerm-eq, sameTerm-not-eq, Equality 1-1 -- graph, Equality 1-2 --
+  graph, Numbers: Distinct, All: Distinct and Equality with bool now
+  pass** (see Changed: literals keep non-canonical lexical forms).
+- **SHACL: `core/property/or-datatypes-001` passes at full compliance.**
+  `"none"^^xsd:boolean` fails `sh:datatype xsd:boolean` and is the
+  result's `sh:value`; it was stored as false.
+- **SPARQL: a number with an exponent in a query or update (`2e0`,
+  `1.0E3`) is an `xsd:double`** (grammar DOUBLE). It was read as a
+  decimal, so `DATATYPE(2e0)` was `xsd:decimal` under arithmetic and a
+  pattern with `1.0e0` didn't match the double `1.0e0` in Turtle data.
+  `?x -1e0` is `?x - 1e0`, as `?x -1` already was.
+- **SPARQL: `sameTerm(?v, 1)` was false** when `?v` is the literal
+  `"1"^^xsd:integer`; a bare number in a query is the canonical literal
+  of its type.
+- **SPARQL: a boolean constant in a pattern matched a boolean literal in
+  another lexical form** (`?s :p true` matched `"1"^^xsd:boolean`, and
+  `?s :p false` matched `"none"^^xsd:boolean`, which was stored as
+  false). It matches `true` and `"true"^^xsd:boolean` only.
+- **N-Triples export wrote the Turtle keywords `true` and `false` as
+  `<T>` and `<NIL>`**, because Turtle import stores them as bare T and
+  NIL. They are written as `"true"^^xsd:boolean` and
+  `"false"^^xsd:boolean`. An `xsd:boolean` literal with a string value
+  was written as `"true"`; it is written with its lexical form.
+- **Turtle export wrote `rdf-literal` objects as their bare value**
+  (`Alice`, `30`, without quotes, language tag or datatype), so the
+  output didn't parse as the same data. They are written as N-Triples
+  literals with their lexical form, which is valid Turtle.
 
 - **`sparql-update`: `DELETE WHERE` with several triple patterns matched
   and deleted each pattern on its own**, so it deleted too much. For

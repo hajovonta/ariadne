@@ -120,16 +120,19 @@
   "BGP matching — reuses the pattern matcher. Booleans in data may be
 stored as T / NIL or as xsd:boolean literals, so a boolean constant in a
 pattern is matched against both: it is replaced by a fresh variable whose
-value is then checked and dropped. A NIL value in a match is the boolean
-false (NIL can't be unbound there) and becomes *SPARQL-FALSE*."
+value is then checked (SPARQL-SAME-TERM-P, so \"1\"^^xsd:boolean does not
+match true) and dropped. A boolean literal written in a non-canonical form
+is matched as it is. A NIL value in a match is the boolean false (NIL
+can't be unbound there) and becomes *SPARQL-FALSE*."
   (if (null triples)
       (list nil)
       (let ((checks nil) (n 0))
         (let* ((rewritten
                  (mapcar (lambda (tp)
-                           (if (sparql-boolean-term-p (third tp))
+                           (if (and (sparql-boolean-term-p (third tp))
+                                    (not (and (rdf-literal-p (third tp)) (rdf-literal-lexical (third tp)))))
                                (let ((v (intern (format nil "?_BOOL~D" (incf n)) :ariadne)))
-                                 (push (cons v (lit-val (third tp))) checks)
+                                 (push (cons v (third tp)) checks)
                                  (list (first tp) (second tp) v))
                                tp))
                          triples))
@@ -138,7 +141,7 @@ false (NIL can't be unbound there) and becomes *SPARQL-FALSE*."
                 when (every (lambda (c)
                               (let ((val (cdr (assoc (car c) mu))))
                                 (and (sparql-boolean-term-p val)
-                                     (eq (not (lit-val val)) (not (cdr c))))))
+                                     (sparql-same-term-p val (cdr c)))))
                             checks)
                   collect (loop for b in mu
                                 unless (assoc (car b) checks)
@@ -347,6 +350,11 @@ e.g. FILTER NOT EXISTS { ?p ... } after a pattern that multiplies the
     ;; booleans and strings have an EBV; another datatype is a type error
     ((and (rdf-literal-p val) (sparql-numeric-type val))
      (let ((n (sparql-number-value val))) (not (or (zerop n) (and (floatp n) (/= n n))))))
+    ((and (rdf-literal-p val)
+          (equal (rdf-literal-datatype val) +xsd-boolean+)
+          (stringp (rdf-literal-value val)))
+     ;; An ill-typed boolean ("yes"^^xsd:boolean) has EBV false (17.2.2)
+     nil)
     ((and (rdf-literal-p val)
           (let ((dt (rdf-literal-datatype val)))
             (or (rdf-literal-language val) (null dt)

@@ -135,12 +135,7 @@ tests it equals PASS-P. REASON is a short text when FULL-P is NIL."
 ;;; Full compliance
 
 (defparameter *shacl-w3c-full-known-failures*
-  '(;; "none"^^xsd:boolean is ill-formed, so it fails every sh:datatype of
-    ;; the sh:or and the suite expects a result with it as sh:value. The
-    ;; Turtle importer stores an ill-formed boolean as false, so Ariadne
-    ;; sees a well-formed false (a storage limit, see docs/conformance.md),
-    ;; and a result value that is false can't be written as sh:value.
-    "core/property/or-datatypes-001")
+  '()
   "W3C SHACL tests (relative to tests/, without .ttl) that pass partially
 but are known not to pass fully, with the reason.")
 

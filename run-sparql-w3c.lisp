@@ -119,12 +119,7 @@ two Update syntax directories).")
         ((eq v t) (w3c-literal "true" +xsd-boolean+ nil))
         ((variable-p v) (list :invalid (format nil "unbound variable ~A as a value" v)))
         ((rdf-literal-p v)
-         (let ((dt (rdf-literal-datatype v))
-               (val (rdf-literal-value v)))
-           (w3c-literal (if (and (equal dt +xsd-boolean+) (not (stringp val)))
-                            (if val "true" "false")
-                            (w3c-lexical val))
-                        dt (rdf-literal-language v))))
+         (w3c-literal (literal-lexical-form v) (rdf-literal-datatype v) (rdf-literal-language v)))
         ((stringp v) (if (and (> (length v) 1) (string= "_:" v :end2 2))
                          (list :bnode v)
                          (list :iri v)))
@@ -169,7 +164,13 @@ two Update syntax directories).")
                (and (floatp af) (= af (coerce e (type-of af)))))))))
 
 (defun w3c-literal-equal (a e)
-  "A, E: (:literal lexical datatype lang)."
+  "A, E: (:literal lexical datatype lang). The actual lexical form is the
+one the data was written with when Ariadne kept it (literal-lexical-form).
+Numbers and booleans are still compared by value: the expected results
+write numbers in forms other than the data's (0.0 for the double 0E1 in
+cast/data.ttl, 2.0E-1 for the MIN of 2E-1) and computed values in forms
+Ariadne doesn't produce (\"0\"^^xsd:float, 1.0E0), so an exact comparison
+would reject correct results."
   (destructuring-bind (al adt alang) (rest a)
     (destructuring-bind (el edt elang) (rest e)
       (and (string= adt edt)

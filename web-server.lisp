@@ -233,7 +233,11 @@
            (let ((ht (make-hash-table :test 'equal)))
              (setf (gethash "results" ht)
                    (coerce (mapcar (lambda (row)
-                                     (coerce (mapcar #'princ-to-string
+                                     (coerce (mapcar (lambda (x)
+                                                       ;; A literal written in a non-canonical
+                                                       ;; form shows that form
+                                                       (or (and (rdf-literal-p x) (rdf-literal-lexical x))
+                                                           (princ-to-string x)))
                                                      (if (listp row) row (list row))) 'vector))
                                    results) 'vector))
              (jzon:stringify ht)))

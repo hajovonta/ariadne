@@ -885,11 +885,15 @@ ex:x ex:q ex:z .")
                (sev-rows g "ex:x ex:p ?a . FILTER(BOUND(?a)) . BIND(1 AS ?one) ." :select "?a")))))
 
 (test sparql-number-tokens
-  "123.0. is 123.0 then '.'; +5 in a pattern is a number; numbers in a
-collection match typed literals"
+  "123.0. is 123.0 then '.'; +5 in a pattern is a number (the literal
+written +5, another term than 5); numbers in a collection match typed
+literals"
   (let ((g (sev-basic-graph)))
+    (import-turtle g "@prefix ex: <http://example.org/> . ex:x ex:i5 +5 .")
     (is (equal '(("x")) (sev-rows g "?s ex:n 123.0." :select "?s")))
-    (is (equal '(("x")) (sev-rows g "?s ex:i +5" :select "?s")))
+    (is (equal '(("x")) (sev-rows g "?s ex:i5 +5" :select "?s")))
+    (is (null (sev-rows g "?s ex:i +5" :select "?s")))
+    (is (equal '(("x")) (sev-rows g "?s ex:i ?v FILTER(?v = +5)" :select "?s")))
     (is (equal '(("x")) (sev-rows g "?s ex:l (1)" :select "?s")))))
 
 (test sparql-ask-where-and-prefix-against-base
@@ -1075,3 +1079,69 @@ also under !)"
     (import-turtle g "@prefix ex: <http://example.org/> . ex:a ex:p \"foo\"^^ex:unknown . ex:b ex:p true .")
     (is (equal '(("b")) (sev-rows g "?s ex:p ?v FILTER(?v)")))
     (is (null (sev-rows g "?s ex:p ?v FILTER(!?v)")))))
+
+;;; ==========================================================================
+;;; Literals written in a non-canonical lexical form are distinct terms
+;;; (W3C SPARQL 1.0 open-eq-01, str-1, sameTerm-*, distinct, eq-graph-*)
+;;; ==========================================================================
+
+(defun sev-lexical-graph ()
+  (let ((g (make-graph :name "sev-lexical")))
+    (import-turtle g "@prefix ex: <http://example.org/> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+ex:i1 ex:p \"1\"^^xsd:integer . ex:i2 ex:p \"01\"^^xsd:integer .
+ex:d1 ex:p \"1.0e0\"^^xsd:double . ex:d2 ex:p \"1.0\"^^xsd:double .
+ex:b1 ex:q \"1\"^^xsd:boolean . ex:b2 ex:q true . ex:b3 ex:q \"yes\"^^xsd:boolean .")
+    g))
+
+(test sparql-str-keeps-lexical-form
+  "STR gives the lexical form the literal was written with"
+  (let ((g (sev-lexical-graph)))
+    (is (equal '(("01"))
+               (mapcar (lambda (r) (mapcar #'ariadne::lit-val r))
+                       (sev-query g "ex:i2 ex:p ?v" :select "(STR(?v) AS ?s)"))))
+    (is (equal '(("i1") ("i2"))
+               (sev-rows g "?s ex:p ?v FILTER(?v = 1 && DATATYPE(?v) = <http://www.w3.org/2001/XMLSchema#integer>)")))
+    (is (equal '(("i1")) (sev-rows g "?s ex:p ?v FILTER(STR(?v) = \"1\")")))))
+
+(test sparql-same-term-vs-equal-on-lexical-forms
+  "01 and 1 are = (same value) but not sameTerm; a pattern matches only the
+literal written the same way"
+  (let ((g (sev-lexical-graph)))
+    (is (equal '(("i1")) (sev-rows g "?s ex:p 1")))
+    (is (equal '(("i2")) (sev-rows g "?s ex:p 01")))
+    (is (equal '(("i2")) (sev-rows g "?s ex:p \"01\"^^<http://www.w3.org/2001/XMLSchema#integer>")))
+    (is (null (sev-rows g "?s ex:p \"001\"^^<http://www.w3.org/2001/XMLSchema#integer>")))
+    (is (equal '(("i1")) (sev-rows g "?s ex:p ?v FILTER(sameTerm(?v, 1))")))
+    (is (equal '(("d1") ("d2") ("i2"))
+               (sev-rows g "ex:i1 ex:p ?a . ?s ex:p ?v FILTER(?a = ?v && !sameTerm(?a, ?v))")))))
+
+(test sparql-distinct-keeps-lexical-forms-apart
+  "SELECT DISTINCT keeps 1.0e0 and 1.0 (and 1 and 01) apart"
+  (let ((g (sev-lexical-graph)))
+    (is (= 4 (length (sev-query g "?s ex:p ?v" :select "DISTINCT ?v"))))))
+
+(test sparql-boolean-lexical-forms
+  "\"1\"^^xsd:boolean = true but is not sameTerm true; an ill-typed boolean
+is neither equal to true nor sameTerm"
+  (let ((g (sev-lexical-graph)))
+    (is (equal '(("b1") ("b2")) (sev-rows g "?s ex:q ?v FILTER(?v = true)")))
+    (is (equal '(("b2")) (sev-rows g "?s ex:q ?v FILTER(sameTerm(?v, true))")))
+    (is (equal '(("b2")) (sev-rows g "?s ex:q true")))
+    (is (equal '(("b1") ("b2")) (sev-rows g "?s ex:q ?v FILTER(?v)")))))
+
+(test sparql-exponent-number-is-double
+  "A number with an exponent in a query (2e0, 1.0E3) is an xsd:double, as
+in Turtle data"
+  (let ((g (sev-lexical-graph)))
+    (is (equal '(("http://www.w3.org/2001/XMLSchema#double"))
+               (sev-query g "" :select "(DATATYPE(2e0) AS ?d)")))
+    (is (equal '(("http://www.w3.org/2001/XMLSchema#double"))
+               (sev-query g "" :select "(DATATYPE(1.0E3 + 1) AS ?d)")))
+    (is (equal '(("http://www.w3.org/2001/XMLSchema#decimal"))
+               (sev-query g "" :select "(DATATYPE(2.0) AS ?d)")))
+    (is (equal '(("d1")) (sev-rows g "?s ex:p 1.0e0")))
+    (is (equal '((0.0d0))
+               (mapcar (lambda (r) (mapcar #'ariadne::lit-val r))
+                       (sev-query g "" :select "(1 -1e0 AS ?d)")))
+        "-1e0 after an operand is subtracted")))

@@ -26,6 +26,7 @@
    #:triple-object
    ;; Typed literals
    #:rdf-literal #:rdf-literal-p #:rdf-literal-value #:rdf-literal-datatype #:rdf-literal-language
+   #:rdf-literal-lexical #:literal-lexical-form
    #:intern-literal
    #:+xsd-string+ #:+xsd-integer+ #:+xsd-decimal+ #:+xsd-double+ #:+xsd-float+
    #:+xsd-boolean+ #:+xsd-datetime+ #:+xsd-date+ #:+rdf-langstring+

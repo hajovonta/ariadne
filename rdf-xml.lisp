@@ -26,16 +26,6 @@
   "Get full URI for an element (namespace + local-name)."
   (concatenate 'string (stp:namespace-uri element) (stp:local-name element)))
 
-(defun parse-typed-value (text datatype)
-  "Parse a typed literal value string."
-  (cond
-    ((search "integer" datatype) (parse-integer text :junk-allowed t))
-    ((search "decimal" datatype) (let ((*read-eval* nil)) (read-from-string text)))
-    ((search "double" datatype) (let ((*read-eval* nil)) (read-from-string text)))
-    ((search "float" datatype) (let ((*read-eval* nil)) (read-from-string text)))
-    ((search "boolean" datatype) (string-equal text "true"))
-    (t text)))
-
 (defun import-rdf-xml (g data &key base-uri string-literals)
   "Import RDF/XML format string into graph G. A plain literal is stored as
 a Lisp string (which can't be told apart from an IRI), or, with
@@ -97,7 +87,7 @@ object, whose properties are the property's children (recursively)."
                (when text
                  (add-triple g subject pred
                              (cond
-                               (datatype (intern-literal (parse-typed-value text datatype) datatype))
+                               (datatype (convert-typed-literal text datatype))
                                (lang (intern-literal text +rdf-langstring+ lang))
                                (*rdf-xml-string-literals* (intern-literal text +xsd-string+))
                                (t text)))))))))))

@@ -428,6 +428,19 @@ the suffix after the closing quote (\"\", \"@lang\" or \"^^type\")."
             (progn (write-char c out) (incf i)))))
     (get-output-stream-string out)))
 
+(defun sparql-number-token (text)
+  "The token for the number TEXT (grammar INTEGER, DECIMAL, DOUBLE, with
+an optional sign). A number with an exponent is an xsd:double literal,
+as in Turtle data. An integer or decimal is a bare Lisp number when TEXT
+is the form Ariadne prints for it, else a literal that keeps TEXT as its
+lexical form (01, +1, 1.50), so it matches the same literal in the data."
+  (let ((v (let ((*read-eval* nil) (*read-base* 10))
+             (read-from-string (string-left-trim "+" text)))))
+    (cond ((find-if (lambda (c) (char-equal c #\e)) text)
+           (intern-literal v +xsd-double+ nil text))
+          ((string= text (canonical-lexical-form v)) v)
+          (t (intern-literal v (if (integerp v) +xsd-integer+ +xsd-decimal+) nil text)))))
+
 (defun sparql-tokenize (str)
   "Tokenize a SPARQL query string per SPARQL 1.1 grammar."
   (let ((tokens nil)
@@ -596,9 +609,7 @@ the suffix after the closing quote (\"\", \"@lang\" or \"^^type\")."
                        (if (and (< pos len) (digit-char-p (char str pos)))
                            (digits)
                            (setf pos e)))))
-                 (push (let ((*read-eval* nil))
-                         (read-from-string (string-left-trim "+" (subseq str start pos))))
-                       tokens)))
+                 (push (sparql-number-token (subseq str start pos)) tokens)))
               ;; Comparison operators (>, >=, =, !=, !)
               ((member ch '(#\> #\= #\!))
                (let ((start pos))
@@ -1023,9 +1034,13 @@ against the base declared before them. Returns the remaining tokens."
 
 (defun sparql-negative-number-token-p (tok)
   "Is TOK a number the tokenizer read with a leading minus sign? (An
-integer -0 reads as 0 and can't be told apart.)"
-  (and (realp tok)
-       (or (minusp tok) (and (floatp tok) (minusp (float-sign tok))))))
+integer -0 reads as 0 and can't be told apart; a literal token from
+SPARQL-NUMBER-TOKEN keeps its sign in its lexical form.)"
+  (or (and (realp tok)
+           (or (minusp tok) (and (floatp tok) (minusp (float-sign tok)))))
+      (and (rdf-literal-p tok) (realp (rdf-literal-value tok))
+           (rdf-literal-lexical tok)
+           (char= #\- (char (rdf-literal-lexical tok) 0)))))
 
 (defun parse-additive-expr (toks prefixes)
   "Parse additive: expr (+|-) expr. A negative number right after an
@@ -1036,7 +1051,7 @@ tokenizer reads -1 as one token."
                      (or (and (symbolp (car rest)) (member (car rest) '(+ -) :test #'eq))
                          (and (stringp (car rest)) (member (car rest) '("+" "-") :test #'string=))
                          (sparql-negative-number-token-p (car rest)))) do
-      (if (realp (car rest))
+      (if (sparql-negative-number-token-p (car rest))
           (multiple-value-bind (right rest2) (parse-multiplicative-expr rest prefixes)
             (setf left (list '+ left right))
             (setf rest rest2))

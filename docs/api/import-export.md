@@ -19,9 +19,23 @@ Import N-Triples from a string. Returns the number of triples imported. Supports
   "<http://example.org/alice> <http://xmlns.com/foaf/0.1/knows> <http://example.org/bob> .
    <http://example.org/alice> <http://xmlns.com/foaf/0.1/age> \"30\"^^<http://www.w3.org/2001/XMLSchema#integer> .")
 
-;; Typed literals are parsed: "30"^^xsd:integer becomes CL integer 30
+;; Typed literals are parsed: "30"^^xsd:integer becomes an rdf-literal
+;; whose value is the CL integer 30
 (triple-object (first (get-triples g :predicate "http://xmlns.com/foaf/0.1/age")))
+;; => #<rdf-literal 30^^http://www.w3.org/2001/XMLSchema#integer>
+(rdf-literal-value *)
 ;; => 30
+```
+
+A literal is an interned `rdf-literal` with a value, a datatype and a language tag. When its lexical form is not the one Ariadne prints for its value (`"030"^^xsd:integer`, `"1.0e0"^^xsd:double`, `"1"^^xsd:boolean`), the literal also keeps that form (`rdf-literal-lexical`), and it is a different term from the literal written in the canonical form: `"030"` and `"30"` are two triples, both with the value 30. `(literal-lexical-form lit)` returns the lexical form either way, and the exporters write it. An `xsd:integer`, `xsd:decimal`, `xsd:float`, `xsd:double` or `xsd:boolean` literal whose lexical form is not valid for its datatype (`"none"^^xsd:boolean`, `"1/2"^^xsd:decimal`) is ill-typed: its value is the lexical string.
+
+```lisp
+(import-ntriples g "<http://example.org/bob> <http://xmlns.com/foaf/0.1/age> \"030\"^^<http://www.w3.org/2001/XMLSchema#integer> .")
+(let ((lit (triple-object (first (get-triples g :subject "http://example.org/bob")))))
+  (list (rdf-literal-value lit) (rdf-literal-lexical lit) (literal-lexical-form lit)))
+;; => (30 "030" "030")
+(rdf-literal-lexical (intern-literal 30 +xsd-integer+))
+;; => NIL
 ```
 
 ---
