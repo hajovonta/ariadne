@@ -311,3 +311,89 @@ form), so they import again as the same terms"
     (is (= (triple-count g) (triple-count g2)))
     (is (null (set-difference (mapcar #'triple-object (get-triples g))
                               (mapcar #'triple-object (get-triples g2)))))))
+
+;;; Turtle / N-Triples import bugs found by the W3C Turtle evaluation tests
+
+(defun import-turtle-subjects (data &rest args)
+  (let ((g (make-graph)))
+    (apply #'import-turtle g data args)
+    (sort (mapcar #'triple-subject (get-triples g)) #'string<)))
+
+(test import-turtle-relative-iri-resolution
+  "Relative IRIs resolve against the base IRI as RFC 3986 says: dot
+segments, absolute paths, fragments, the empty IRI; @base, BASE and
+prefix IRIs are resolved against the base in scope"
+  (let ((base "http://example.org/a/b/c"))
+    (flet ((resolve (iri)
+             (first (import-turtle-subjects (format nil "<~A> <http://example.org/p> 1 ." iri)
+                                            :base-uri base))))
+      (is (equal "http://example.org/a/b/d" (resolve "d")))
+      (is (equal "http://example.org/a/d" (resolve "../d")))
+      (is (equal "http://example.org/x" (resolve "/x")))
+      (is (equal "http://example.org/a/b/c#f" (resolve "#f")))
+      (is (equal "http://example.org/a/b/c" (resolve "")))
+      (is (equal "http://other.example/y" (resolve "//other.example/y")))
+      (is (equal "urn:x:y" (resolve "urn:x:y")))))
+  (is (equal "http://example.org/x"
+             (first (import-turtle-subjects "<x> <http://example.org/p> 1 ."
+                                            :base-uri "http://example.org/data#")))
+      "a base IRI's fragment is not part of the resolved IRI")
+  (is (equal '("http://example.org/ns/foo/a" "http://example.org/ns/foo/bar#b"
+               "http://example.org/ns/foo/sub/c")
+             (import-turtle-subjects
+              "@base <http://example.org/ns/> . @base <foo/> . <a> <p> 1 .
+               @prefix : <bar#> . :b :p 2 .
+               BASE <sub/>
+               <c> <p> 3 .")))
+  (is (equal '("a") (import-turtle-subjects "<a> <p> 1 ."))
+      "without a base IRI a relative IRI stays as it is written"))
+
+(test import-turtle-iri-escapes
+  "\\u and \\U escapes in IRIs are replaced by their characters"
+  (is (equal '("http://example.org/é")
+             (import-turtle-subjects "<http://example.org/\\u00E9> <http://example.org/p> 1 .")))
+  (is (equal (list (format nil "http://example.org/~C" (code-char #x1F600)))
+             (import-turtle-subjects "<http://example.org/\\U0001F600> <http://example.org/p> 1 ."))))
+
+(test import-turtle-local-name-escapes
+  "Reserved character escapes in prefixed names stand for the character;
+%-escapes stay as written"
+  (is (equal '("http://example.org/a~b.c" "http://example.org/d%20e")
+             (import-turtle-subjects "@prefix ex: <http://example.org/> .
+ex:a\\~b\\.c ex:p 1 .
+ex:d%20e ex:p 2 ."))))
+
+(test import-turtle-comment-after-prefixed-name
+  "A # right after a prefixed name or blank node label starts a comment"
+  (let ((g (make-graph)))
+    (import-turtle g "@prefix ex: <http://example.org/> .
+ex:s ex:p ex:o#comment
+.
+ex:s ex:q _:b#comment
+.")
+    (is (equal '("_:b" "http://example.org/o")
+               (sort (mapcar #'triple-object (get-triples g)) #'string<)))))
+
+(test import-ntriples-escapes
+  "N-Triples literals and IRIs replace all escapes of the grammar,
+including \\u, \\U, \\b, \\f and \\'"
+  (let ((g (make-graph)))
+    (import-ntriples g (format nil "<http://example.org/\\u00E9> <http://example.org/p> ~
+\"\\u00E9\\U0001F600\\b\\f\\'\\\"\\\\\\n\" ."))
+    (let ((tr (first (get-triples g))))
+      (is (equal "http://example.org/é" (triple-subject tr)))
+      (is (equal (format nil "é~C~C~C'\"\\~%" (code-char #x1F600) #\Backspace #\Page)
+                 (rdf-literal-value (triple-object tr)))))))
+
+(test import-turtle-large-double
+  "A double too large for a single float is read as a double float, not
+stored as an IRI named after the token"
+  (let ((g (make-graph)))
+    (import-turtle g "<http://example.org/a> <http://example.org/p> 1e40 , 1e400 .")
+    (let ((objs (sort (mapcar #'triple-object (get-triples g)) #'string<
+                      :key #'literal-lexical-form)))
+      (is (every #'rdf-literal-p objs))
+      (is (equal '("1e40" "1e400") (mapcar #'literal-lexical-form objs)))
+      (is (every (lambda (o) (equal +xsd-double+ (rdf-literal-datatype o))) objs))
+      (is (eql 1.0d40 (rdf-literal-value (first objs))))
+      (is (eql 1.0d40 (rdf-literal-value (ariadne::convert-typed-literal "1e40" +xsd-double+)))))))

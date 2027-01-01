@@ -69,11 +69,27 @@ starts from 2026-12-29; changes before that are only in the git history
   otherwise (0 tests). A test that signalled an unexpected
   error used to be written as `earl:passed` too; it is now
   `earl:failed`. The file has been regenerated.
-- Turtle: the W3C syntax tests are run (209/209 positive, 82/82
-  negative); evaluation results are not compared yet.
+- Turtle: the W3C syntax tests were run (209/209 positive, 82/82
+  negative), but the 132 evaluation tests only had to parse; the parsed
+  triples were not compared with the expected N-Triples. They are now
+  compared (see Added): 105/132 passed on the code before the fixes below,
+  and 132/132 pass with them. 18 of the 27 failures came from the
+  N-Triples importer, which built wrong expected graphs; the other 9 were
+  Turtle import bugs. The syntax figures stay 209/209 and 82/82.
 
 ### Added
 
+- The fiveam suite `:w3c-turtle` runs the W3C Turtle evaluation tests
+  (new test `w3c-turtle-evaluation`): for each of the 132
+  `rdft:TestTurtleEval` entries of the suite's manifest, the graph
+  `import-turtle` builds from the action file, with the file's retrieval
+  IRI as base IRI, must be isomorphic to the graph of the expected
+  N-Triples file (blank nodes up to renaming, literals compared by lexical
+  form, datatype and language tag). It prints `W3C Turtle evaluation:
+  N/132 passed` and the missing and extra triples of a failing test, and
+  has an (empty) known-failure list, `*w3c-turtle-eval-known-failures*`.
+  The syntax tests now take their files from the manifest too (the same
+  209 and 82 files the file names selected before) and check the counts.
 - New exported function `shacl-report-graph`, `(shacl-report-graph g
   report)`: returns a new graph that holds REPORT, the result of
   `(shacl-validate g)`, as a SHACL validation report (SHACL 3.6), with a
@@ -383,6 +399,35 @@ starts from 2026-12-29; changes before that are only in the git history
 
 ### Fixed
 
+- **Turtle: relative IRIs are resolved as RFC 3986 section 5.2 says.**
+  They were appended to the base IRI as text, so `<../x>` kept the dot
+  segment, `<x>` with a base such as `http://example.org/data.ttl` became
+  `http://example.org/data.ttlx`, a base IRI's fragment stayed in front
+  of the relative part, and `</x>` was not resolved at all. `@base` /
+  `BASE` IRIs and `@prefix` / `PREFIX` IRIs were taken as written instead
+  of resolved against the base in scope (W3C tests `turtle-subm-01`,
+  `turtle-subm-27`). Data that relied on the old text concatenation,
+  e.g. `:base-uri "http://example.org/data#"` to turn `<x>` into
+  `http://example.org/data#x`, now gets `http://example.org/x`; use a
+  prefix for such IRIs. Without a base IRI, relative IRIs stay as
+  written, as before.
+- **Turtle: `\u` and `\U` escapes in IRIs were not replaced** by their
+  characters (`<http://example.org/\u00E9>` stayed with the backslash).
+- **Turtle: reserved character escapes in prefixed names kept their
+  backslash**: `p:a\~b` was the IRI `...a\~b` instead of `...a~b`, and
+  likewise `\.`, `\#`, `\-` and the others.
+- **Turtle: a `#` right after a prefixed name or blank node label was
+  taken as part of the name** (`p:o#comment` was the IRI `...o#comment`);
+  it starts a comment.
+- **N-Triples (and N-Quads) import: `\u` and `\U` escapes in IRIs and
+  literals, and `\b`, `\f` and `\'` in literals, were not replaced.**
+  `"\u00E9"` was imported as the five characters `u00E9`.
+- **Turtle: a double too large for a single float (`1e40`) was stored as
+  an IRI named after the token**; a typed literal such as
+  `"1e40"^^xsd:double` became an ill-typed literal. Such numbers are now
+  read as double floats (the lexical form is kept); numbers beyond the
+  double range (`1e400`) are `xsd:double` literals with the token as
+  their value, like other unreadable lexical forms.
 - **Importing Turtle, N-Triples or N-Quads could run Lisp code from the
   data.** The lexical form of an `xsd:decimal`, `xsd:float` or
   `xsd:double` literal was read with `read-from-string` while

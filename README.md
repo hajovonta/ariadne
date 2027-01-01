@@ -32,7 +32,7 @@ A **graph database** in Common Lisp with SPARQL 1.1 queries, SHACL validation, G
 - **Duplicate Detection** — Jaccard bigram similarity for near-duplicate entities
 
 ### Import & Export
-- **RDF Import** — N-Triples, Turtle (W3C syntax tests: 209/209 positive, 82/82 negative), N-Quads, RDF/XML, JSON-LD
+- **RDF Import** — N-Triples, Turtle (W3C tests: 209/209 positive syntax, 82/82 negative syntax, 132/132 evaluation), N-Quads, RDF/XML, JSON-LD
 - **RDF Export** — N-Triples, Turtle, N-Quads, JSON-LD, Cytoscape JSON, DOT/Graphviz
 - **Streaming Import** — Line-by-line import for large files (~100K triples/sec)
 - **Blank Node Skolemization** — Replace blank nodes with stable `/.well-known/genid/` URIs
@@ -155,7 +155,7 @@ Tested on SBCL and ECL.
 | `:import-export` | N-Triples, Turtle, N-Quads parsing and serialization |
 | `:turtle-real-world` | Real-world Turtle: 'a' shorthand, booleans, long literals, comments |
 | `:turtle-export` | Proper Turtle export with prefixes, semicolons, commas |
-| `:w3c-turtle` | W3C Turtle syntax tests (209/209 positive, 82/82 negative) |
+| `:w3c-turtle` | W3C Turtle tests: syntax (209/209 positive, 82/82 negative) and evaluation (132/132 parsed graphs isomorphic to the expected N-Triples) |
 | `:streaming-import` | Line-by-line N-Triples/N-Quads import for large files |
 | `:repl-formatting` | Pretty-print query results as aligned tables |
 | `:error-handling` | Graceful errors for malformed input, bad queries, persistence |
@@ -202,7 +202,7 @@ Tested on SBCL and ECL.
 | SPARQL 1.1 Query (13 categories) | Full results, including ORDER BY order | 328/328 |
 | SPARQL 1.0 Query | Full results, including ORDER BY order | 481/481 |
 | SPARQL 1.1 Update (13 categories) | Default and named graphs after each request up to isomorphism; syntax tests parse / reject | 157/157 |
-| Turtle | Parse / reject only | 209/209 positive, 82/82 negative |
+| Turtle | Syntax tests parse / reject; evaluation tests: parsed graph isomorphic to the expected N-Triples, literals compared by lexical form | 209/209 positive, 82/82 negative, 132/132 evaluation |
 | SHACL Core | Full validation report (full compliance); `sh:conforms` (partial compliance) | full 98/98; partial 98/98 |
 | SHACL-SPARQL | Full validation report (full compliance); `sh:conforms` (partial compliance) | full 23/23; partial 23/23 |
 

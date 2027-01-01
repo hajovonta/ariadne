@@ -8,7 +8,7 @@
 - **W3C SPARQL 1.1 Update**: 157/157 (94 evaluation, 63 syntax); graph existence, errors and LOAD of real documents are checked by fiveam tests, not by the W3C tests (see [docs/conformance.md](docs/conformance.md#sparql-11-update))
 - **W3C SHACL Core**: full validation report matches on 98/98 (full compliance), `sh:conforms` correct on 98/98 (partial compliance)
 - **W3C SHACL-SPARQL**: full validation report matches on 23/23, `sh:conforms` correct on 23/23
-- **W3C Turtle**: 209/209 positive and 82/82 negative syntax tests
+- **W3C Turtle**: 209/209 positive and 82/82 negative syntax tests, 132/132 evaluation tests (parsed graph isomorphic to the expected N-Triples)
 - Import throughput: ~500K triples/sec (Turtle), ~100K triples/sec (N-Quads streaming)
 - Scale: 3.6M triples in 34 seconds (drugbank full)
 - Published at [github.com/hajovonta/ariadne](https://github.com/hajovonta/ariadne) (moved from Sourcehut)

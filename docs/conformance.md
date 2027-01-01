@@ -77,8 +77,9 @@ SPARQL 1.1 conformance:
 - Whole test suites are not run (below).
 
 Known gaps found outside the test suite: `xsd:decimal`, `xsd:float` and
-`xsd:double` literals in data and queries are read as Lisp single floats,
-so a decimal or double with more than about seven significant digits
+`xsd:double` literals in data and queries are read as Lisp single floats
+(as double floats in Turtle, N-Triples and RDF/XML data when the number is
+too large for a single float, e.g. `1e40`), so a decimal or double with more than about seven significant digits
 loses precision in arithmetic and comparisons (its lexical form is kept,
 so STR and exports are exact). `INF`, `-INF` and `NaN` in data are kept
 as strings, not as float values.
@@ -315,7 +316,52 @@ including tests that signal an unexpected error (0 tests).
 
 ## Turtle
 
-The `:w3c-turtle` suite parses the files of the W3C Turtle test suite
-(`test-data/w3c-turtle/TurtleTests/`): all 209 positive files parse and all
-82 negative files are rejected. For the evaluation tests it does not yet
-compare the parsed triples with the expected N-Triples output.
+The `:w3c-turtle` fiveam suite runs the W3C Turtle test suite
+(`test-data/w3c-turtle/TurtleTests/`). The tests and their files come from
+the suite's `manifest.ttl`, read with Ariadne's own Turtle importer:
+
+- Syntax: the 209 files of the `rdft:TestTurtleEval` and
+  `rdft:TestTurtlePositiveSyntax` entries must parse (209/209), and the 82
+  files of the `rdft:TestTurtleNegativeSyntax` and
+  `rdft:TestTurtleNegativeEval` entries must be rejected (82/82).
+- Evaluation (`w3c-turtle-evaluation`): for each of the 132
+  `rdft:TestTurtleEval` entries, the graph `import-turtle` builds from the
+  `mf:action` file must be isomorphic to the graph `import-ntriples-file`
+  builds from the `mf:result` file: the same triples up to a one-to-one
+  renaming of blank nodes. IRIs must be equal, and literals must have the
+  same lexical form (`literal-lexical-form`), datatype and language tag;
+  unlike the SPARQL runner, numbers are not compared by value, since both
+  graphs are parsed data. The Turtle keywords `true` and `false`, which
+  Ariadne stores as bare `T` and `NIL`, count as
+  `"true"^^xsd:boolean` and `"false"^^xsd:boolean`. Each action file is
+  parsed with its retrieval IRI as base IRI, as the suite's README says:
+  `http://www.w3.org/2013/TurtleTests/` plus the file name.
+  Result: 132/132, with no known failures
+  (`*w3c-turtle-eval-known-failures*` in `tests/suite-w3c-turtle.lisp` is
+  empty). The test prints `W3C Turtle evaluation: N/132 passed` and, for a
+  failing test, the missing and extra triples.
+
+Measured on the code before the fixes (commit 6e89eb0, reading the
+manifest with the directory as base IRI), 105 of the 132 tests passed. The
+bugs the comparison found are fixed (see the changelog):
+
+- The N-Triples importer did not replace `\u` and `\U` escapes in IRIs and
+  literals, or `\b`, `\f` and `\'` in literals, so the expected graphs
+  themselves were wrong (18 of the 27 failures, e.g. the
+  `LITERAL*_boundaries`, `localName_with_*` and `turtle-subm-16` tests).
+- Turtle import did not replace `\u` and `\U` escapes in IRIs
+  (`IRI_with_four_digit_numeric_escape`, `IRI_with_eight_digit_numeric_escape`).
+- Escaped characters in prefixed names (`p:o\#x`, `\~`, `\.`) kept their
+  backslash (`reserved_escaped_localName`, `number_sign_following_*`).
+- Relative IRIs were appended to the base IRI instead of resolved as RFC
+  3986 says, and `@base` / `BASE` and prefix IRIs were not resolved
+  against the base in scope (`turtle-subm-01`, `turtle-subm-27`).
+- A `#` right after a prefixed name became part of the name instead of
+  starting a comment (`comment_following_PNAME_NS`,
+  `comment_following_localName`).
+
+What the suite does not check: Ariadne lowercases language tags on import
+(on both sides of the comparison), and it reads `xsd:double` and
+`xsd:decimal` values as single floats (double floats when too large for a
+single float), so a value loses precision although its lexical form is
+kept.

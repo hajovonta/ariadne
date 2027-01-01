@@ -73,10 +73,12 @@ Export all triples as an N-Triples format string.
 ## import-turtle
 
 ```lisp
-(import-turtle g string) → integer
+(import-turtle g string &key base-uri graph-name bnode-counter-start)
 ```
 
-Import Turtle format from a string. Supports `@prefix`, semicolons, commas, `a` shorthand, quoted strings, numbers, blank nodes, and long literals. W3C conformant (213/213 positive tests).
+Import Turtle format from a string. Supports `@prefix` / `PREFIX`, `@base` / `BASE`, semicolons, commas, `a` shorthand, quoted strings, numbers, blank nodes, collections and long literals. W3C Turtle test suite: 209/209 positive and 82/82 negative syntax tests, 132/132 evaluation tests (see [conformance](../conformance.md#turtle)). The return value is not a triple count (it is NIL); use `triple-count` on G.
+
+Relative IRIs are resolved against `:base-uri`, then against the `@base` / `BASE` in scope, as RFC 3986 section 5.2 says (`<../x>`, `</x>` and `<#x>` work; the fragment of a base IRI is dropped, so `<x>` with base `http://example.org/data#` is `http://example.org/x`). Prefix IRIs are resolved the same way. Without any base IRI a relative IRI stays as it is written. `\u` / `\U` escapes in IRIs and reserved character escapes in prefixed names (`ex:a\~b`) stand for the character.
 
 ```lisp
 (import-turtle g

@@ -64,7 +64,7 @@
             ((char= #\< (char line pos))
              (let ((end (position #\> line :start (1+ pos))))
                (when end
-                 (push (subseq line (1+ pos) end) tokens)
+                 (push (turtle-unescape (subseq line (1+ pos) end)) tokens)
                  (setf pos (1+ end)))))
             ;; Literal: "..."
             ((char= #\" (char line pos))
@@ -83,25 +83,18 @@
     (nreverse tokens)))
 
 (defun parse-ntriple-string (line start)
-  "Parse a quoted string starting at START. Returns (value . end-pos)."
-  (let ((pos (1+ start))
-        (len (length line))
-        (chars nil))
-    ;; Read until closing quote
-    (loop while (and (< pos len) (char/= #\" (char line pos))) do
-      (if (char= #\\ (char line pos))
-          (progn (incf pos)
-                 (when (< pos len)
-                   (push (case (char line pos)
-                           (#\n #\Newline) (#\r #\Return) (#\t #\Tab)
-                           (#\\ #\\) (#\" #\")
-                           (t (char line pos)))
-                         chars)
-                   (incf pos)))
-          (progn (push (char line pos) chars) (incf pos))))
-    (when (< pos len) (incf pos)) ; skip closing quote
+  "Parse a quoted string starting at START. Returns (value . end-pos).
+Escapes (\\t \\b \\n \\r \\f \\\" \\' \\\\ \\uXXXX \\UXXXXXXXX) are replaced by
+their characters."
+  (let* ((pos (1+ start))
+         (len (length line)))
+    ;; Read until the closing quote, skipping escaped characters
+    (loop while (and (< pos len) (char/= #\" (char line pos)))
+          do (incf pos (if (char= #\\ (char line pos)) 2 1)))
+    (setf pos (min pos len))
     ;; Check for type annotation ^^<...> or language tag @...
-    (let ((value (coerce (nreverse chars) 'string)))
+    (let ((value (turtle-unescape (subseq line (1+ start) pos))))
+      (when (< pos len) (incf pos)) ; skip closing quote
       (cond
         ;; Typed literal: "30"^^<xsd:integer>
         ((and (< (1+ pos) len)
@@ -126,6 +119,19 @@
 
 (defparameter +xsd-whitespace+ '(#\Space #\Tab #\Newline #\Return))
 
+(defun read-xsd-number (s)
+  "Read the decimal or floating-point number S (already checked against
+the XSD lexical space) with the Lisp reader, without *read-eval*. A
+float too large for *read-default-float-format* (1e40 for single
+floats) is read as a double float; beyond that the reader signals an
+error."
+  (let ((*read-eval* nil) (*read-base* 10)
+        (s (string-trim +xsd-whitespace+ s)))
+    (handler-case (read-from-string s)
+      (reader-error ()
+        (let ((*read-default-float-format* 'double-float))
+          (read-from-string s))))))
+
 (defun convert-typed-literal (value type-uri)
   "Convert a typed literal with the lexical form VALUE (a string) to an
 interned rdf-literal. xsd:integer, xsd:decimal, xsd:float, xsd:double
@@ -135,9 +141,7 @@ ill-typed and kept as the value, as for other datatypes. The lexical form
 is passed on, so a non-canonical one such as \"01\" or \"1\"^^xsd:boolean
 stays a distinct term (INTERN-LITERAL)."
   (flet ((lit (v) (intern-literal v type-uri nil value))
-         (read-number (s)
-           (let ((*read-eval* nil) (*read-base* 10))
-             (read-from-string (string-trim +xsd-whitespace+ s)))))
+         (read-number (s) (read-xsd-number s)))
     (handler-case
         (cond
           ((search "integer" type-uri)
@@ -597,11 +601,11 @@ Handles quoted strings, URIs, and punctuation (; , .)."
               ;; Blank node _:...
               ((and (char= ch #\_) (< (1+ pos) len) (char= #\: (char data (1+ pos))))
                (let ((start pos))
-                 ;; Read including dots (don't stop at dot)
+                 ;; Read including dots (don't stop at dot); # starts a comment
                  (loop while (and (< pos len)
                                   (not (member (char data pos)
                                                '(#\Space #\Tab #\Newline #\Return
-                                                 #\; #\, #\( #\) #\[ #\]))))
+                                                 #\; #\, #\( #\) #\[ #\] #\#))))
                        do (incf pos))
                  (let ((tok (subseq data start pos)))
                    ;; Check if label ends with dot — invalid per W3C
@@ -617,6 +621,10 @@ Handles quoted strings, URIs, and punctuation (; , .)."
                      (cond
                        ((member c '(#\Space #\Tab #\Newline #\Return
                                     #\; #\, #\( #\) #\[ #\]))
+                        (return))
+                       ;; An unescaped # starts a comment, also right
+                       ;; after a prefixed name (p:o#comment)
+                       ((char= c #\#)
                         (return))
                        ;; Backslash escape: skip next char
                        ((char= c #\\)
@@ -761,8 +769,7 @@ Returns (remaining-toks anon-counter list-head-node)."
              (unless (and uri (> (length uri) 1) (char= #\< (char uri 0)))
                (error "Malformed @prefix: missing URI"))
              (validate-prefix-decl prefix-name)
-             (setf (gethash prefix-name prefixes)
-                   (subseq uri 1 (1- (length uri))))
+             (setf (gethash prefix-name prefixes) (turtle-iri uri base-uri))
              (when (and toks (string= "." (car toks)))
                (pop toks))))
           ;; @base
@@ -773,7 +780,7 @@ Returns (remaining-toks anon-counter list-head-node)."
            (let ((uri (pop toks)))
              (unless (and uri (> (length uri) 1) (char= #\< (char uri 0)))
                (error "Malformed @base: missing URI"))
-             (setf base-uri (subseq uri 1 (1- (length uri))))
+             (setf base-uri (turtle-iri uri base-uri))
              (when (and toks (string= "." (car toks)))
                (pop toks))))
           ;; SPARQL-style PREFIX (no dot after)
@@ -782,14 +789,13 @@ Returns (remaining-toks anon-counter list-head-node)."
            (let ((prefix-name (pop toks))
                  (uri (pop toks)))
              (when (and prefix-name uri)
-               (setf (gethash prefix-name prefixes)
-                     (subseq uri 1 (1- (length uri)))))))
+               (setf (gethash prefix-name prefixes) (turtle-iri uri base-uri)))))
           ;; SPARQL-style BASE (no dot after)
           ((string-equal tok "BASE")
            (pop toks)
            (let ((uri (pop toks)))
              (when uri
-               (setf base-uri (subseq uri 1 (1- (length uri)))))
+               (setf base-uri (turtle-iri uri base-uri)))
              ;; SPARQL BASE must NOT have trailing dot
              (when (and toks (string= "." (car toks)))
                (error "SPARQL BASE must not end with dot"))))
@@ -959,32 +965,46 @@ Returns (remaining-toks anon-counter list-head-node)."
     ;; If we have a subject but no dot was seen, that's an error
     (when subject
       (error "Unterminated triple statement"))))
+(defun turtle-iri (token base-uri)
+  "The IRI of the IRIREF TOKEN (<...>): \\u and \\U escapes replaced by
+their characters, and a relative IRI resolved against BASE-URI as RFC
+3986 section 5.2 says (RESOLVE-IRI-REFERENCE). Without a base IRI a
+relative IRI stays as it is written."
+  (let ((iri (turtle-unescape (subseq token 1 (1- (length token))))))
+    (if (and base-uri (> (length base-uri) 0))
+        (resolve-iri-reference iri base-uri)
+        iri)))
+
+(defun turtle-unescape-local-name (local)
+  "The local part of a prefixed name with its reserved character escapes
+(\\~, \\., \\- and the others of PN_LOCAL_ESC) replaced by the characters.
+%-escapes stay as they are written."
+  (if (not (position #\\ local))
+      local
+      (with-output-to-string (out)
+        (loop with i = 0 while (< i (length local))
+              do (let ((c (char local i)))
+                   (if (and (char= c #\\) (< (1+ i) (length local)))
+                       (progn (write-char (char local (1+ i)) out) (incf i 2))
+                       (progn (write-char c out) (incf i))))))))
+
 (defun turtle-resolve (token prefixes &optional base-uri)
   "Resolve a Turtle token to a value."
   (flet ((expand-prefix (term)
            (let ((colon-pos (position #\: term)))
              (if colon-pos
                  (let* ((prefix (concatenate 'string (subseq term 0 (1+ colon-pos))))
-                        (local (subseq term (1+ colon-pos)))
+                        (local (turtle-unescape-local-name (subseq term (1+ colon-pos))))
                         (base (gethash prefix prefixes)))
                    (if base
                        (concatenate 'string base local)
                        (error "Undefined prefix: ~A" prefix)))
-                 term)))
-         (resolve-iri (uri)
-           (if (and base-uri (> (length base-uri) 0)
-                    (or (zerop (length uri))
-                        (and (not (position #\: uri))
-                             (not (and (> (length uri) 0) (char= #\/ (char uri 0)))))))
-               (if (zerop (length uri))
-                   base-uri
-                   (concatenate 'string base-uri uri))
-               uri)))
+                 term))))
     (cond
     ;; URI: <http://...>
     ((and (> (length token) 1)
           (char= #\< (char token 0)))
-     (resolve-iri (subseq token 1 (1- (length token)))))
+     (turtle-iri token base-uri))
     ;; Quoted string (possibly with type/lang)
     ((and (> (length token) 0)
           (or (char= #\" (char token 0))
@@ -1024,7 +1044,7 @@ Returns (remaining-toks anon-counter list-head-node)."
                      (string= "^^" (subseq rest 0 2)))
                 (let* ((type-tok (subseq rest 2))
                        (type-uri (if (and (> (length type-tok) 0) (char= #\< (char type-tok 0)))
-                                     (subseq type-tok 1 (1- (length type-tok)))
+                                     (turtle-iri type-tok base-uri)
                                      (expand-prefix type-tok))))
                   (convert-typed-literal str type-uri)))
                ;; Language tag: @en, @fr-FR, etc.
@@ -1041,7 +1061,7 @@ Returns (remaining-toks anon-counter list-head-node)."
                        (char= #\. (char token 1))
                        (member (char token 1) '(#\+ #\-))))))
      (validate-number-token token)
-     (let ((val (ignore-errors (let ((*read-eval* nil)) (read-from-string token)))))
+     (let ((val (ignore-errors (read-xsd-number token))))
        (if (numberp val)
            (intern-literal val (cond ((integerp val) +xsd-integer+)
                                      ((floatp val)
@@ -1049,7 +1069,11 @@ Returns (remaining-toks anon-counter list-head-node)."
                                           +xsd-double+ +xsd-decimal+))
                                      (t +xsd-decimal+))
                            nil token)
-           token)))
+           ;; Out of the range of Lisp floats (1e400): the literal keeps
+           ;; the token as its value, like other unreadable lexical forms
+           (intern-literal token (if (find #\e token :test #'char-equal)
+                                     +xsd-double+ +xsd-decimal+)
+                           nil token))))
     ;; Blank node _:...
     ((and (> (length token) 1)
           (char= #\_ (char token 0))
