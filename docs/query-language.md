@@ -1061,7 +1061,7 @@ Line-by-line import for large files that don't fit in memory as strings.
 (stream-import-nquads g #p"/path/to/large-file.nq")
 ```
 
-Tested at 3.6M triples (drugbank, 34 seconds) and 1.7M triples (clinical trials, 18 seconds).
+`stream-import-nquads` keeps graph names, as `import-nquads` does. Measured on 2027-01-01 on the first lines of the drugbank N-Quads dump (one graph name): 1 000 000 statements in 15.5 s and 2 000 000 statements (1 697 339 distinct triples) in 90 s; `stream-import-ntriples` of the same files, which ignores the graph names, took 13.8 s and 76 s. Time grows faster than the file size. The earlier figures here (3.6M triples in 34 seconds, 1.7M in 18 seconds) were measured with a `stream-import-nquads` that dropped graph names and could not be reproduced.
 
 ---
 
@@ -1186,16 +1186,33 @@ Interactive browser-based graph viewer at `http://localhost:8080/`.
 
 ## 19. Thread Safety
 
-All graph mutations (`add-triple`, `remove-triple`) are protected by a lock. Multiple threads can safely read and write to the same graph concurrently. The importers (`import-turtle`, `import-ntriples`, `import-nquads`, `import-rdf-xml`, `import-json-ld` and the streaming imports) also hold an import lock of the graph for the whole import, so imports into one graph run one after another and their documents keep their blank nodes apart.
+Each graph has an internal lock. These calls hold it while they change the graph's indexes, so concurrent calls of them on one graph do not corrupt it:
+
+- `add-triple` and `remove-triple`, one triple per call;
+- `clear-graph`;
+- `import-ntriples` and `import-ntriples-file`, which take the lock for each triple they add;
+- the other importers, which add their triples with `add-triple`;
+- SPARQL `CLEAR` and `DROP` of a graph, which empty it in one step with the lock held.
+
+What the lock does not give:
+
+- **Reads take no lock.** `get-triples`, `has-triple-p`, `triple-count`, `query`, SPARQL queries, the exporters and SHACL validation read the indexes without it. Reads from several threads are safe while nobody writes the graph. The indexes are SBCL hash tables that are not synchronized, and SBCL leaves the result undefined when a thread reads such a table while another thread writes it. So a read that runs while another thread writes the same graph can miss triples, see some of a multi-triple change and not the rest, or, in rare cases, signal an error. If your threads read and write one graph at the same time, serialize them with a lock of your own (a `bt:make-lock` held around your writes and your queries).
+- **Operations of several triples are not atomic.** A SPARQL `INSERT` or `DELETE`, an import, `remove-triples` and `merge-graphs-into` make one call per triple, and other threads can see the graph between them. `with-transaction` rolls back on error, but it does not isolate: other threads see its changes before it finishes, and a rollback (`clear-graph`, then the snapshot's triples added again) also discards what other threads added to the graph in the meantime.
+- **Imports into one graph run one after another.** The importers (`import-turtle`, `import-ntriples`, `import-nquads`, `import-rdf-xml`, `import-json-ld` and the streaming imports) hold an import lock of the graph for the whole import, so the documents that concurrent threads import into one graph keep their blank nodes apart. This lock is separate from the graph lock above; `add-triple` does not take it, so other writers are not held back. Imports into different graphs run in parallel.
+
+Callbacks: graph event callbacks (`on-graph-event`) and trigger callbacks (`on-match`) run inside `add-triple` or `remove-triple` (and SPARQL `CLEAR`) while that call holds the graph lock, which is not recursive. A callback can read the graph, call `clear-graph` on it, and write to another graph. A callback that adds or removes triples of its own graph (`add-triple`, `remove-triple` or an import) signals a "Recursive lock attempt" error. Two graphs whose callbacks write to each other can deadlock when both are written from different threads at the same time.
 
 ```lisp
-;; Safe concurrent writes from multiple threads
-(let ((threads (loop for i below 4
-                     collect (bt:make-thread
-                              (lambda ()
-                                (dotimes (j 1000)
-                                  (add-triple g (format nil "node-~A" j) "type" "node")))))))
-  (mapc #'bt:join-thread threads))
+;; Concurrent writes from several threads: every triple is added
+(let* ((g (make-graph))
+       (threads (loop for i below 4
+                      collect (let ((i i))
+                                (bt:make-thread
+                                 (lambda ()
+                                   (dotimes (j 1000)
+                                     (add-triple g (format nil "node-~A-~A" i j) "type" "node"))))))))
+  (mapc #'bt:join-thread threads)
+  (triple-count g))  ; => 4000
 ```
 
 ---

@@ -6,7 +6,7 @@ A **graph database** in Common Lisp with SPARQL 1.1 queries, SHACL validation, G
 
 ### Storage & Indexing
 - **Triple Store** — Compact flat indexes (7 hash tables) for O(1) lookups. Tested to 3.6M triples.
-- **Thread Safety** — Lock-based concurrent read/write access (bordeaux-threads)
+- **Thread Safety** — A lock per graph for writes (`add-triple`, `remove-triple`, `clear-graph`, imports); reads take no lock, so readers and writers of one graph need their own coordination ([details](docs/query-language.md#19-thread-safety))
 - **Disk-Backed Persistence** — Append-only txlog backing store with auto-persist on every mutation
 - **Graph Partitioning** — Hash-based subject partitioning across N stores with fan-out queries
 - **Named Graphs** — Quad store with GRAPH clause for multi-graph queries

@@ -159,3 +159,29 @@ two imports with anonymous nodes give distinct nodes"
       (import-rdf-xml g doc :reuse-bnode-labels t)
       (is (= 4 (triple-count g)))
       (is (= 3 (length (rdf-xml-blank-nodes g)))))))
+
+(test rdf-xml-base-string-document
+  "A document given as a BASE-STRING (or another string that is not a
+character string) imports like the same document as a character string,
+with and without :base-uri"
+  (let ((doc (coerce "<?xml version=\"1.0\"?>
+<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"
+         xmlns:ex=\"http://example.org/\">
+  <rdf:Description rdf:about=\"\"><ex:p>v</ex:p></rdf:Description>
+  <rdf:Description rdf:about=\"http://example.org/a\"><ex:q rdf:resource=\"http://example.org/b\"/></rdf:Description>
+</rdf:RDF>" 'simple-base-string)))
+    (is (typep doc 'base-string))
+    (let ((g (make-graph)))
+      (import-rdf-xml g doc)
+      (is (= 2 (triple-count g)))
+      (is-true (has-triple-p g "http://example.org/a" "http://example.org/q" "http://example.org/b")))
+    (let ((g (make-graph)))
+      (import-rdf-xml g doc :base-uri "http://example.org/doc")
+      (is (= 2 (triple-count g)))
+      (is-true (has-triple-p g "http://example.org/doc" "http://example.org/p" "v")
+               "rdf:about=\"\" is the base IRI"))
+    (let ((g (make-graph)) (h (make-graph)))
+      (import-rdf-xml g doc :base-uri "http://example.org/doc")
+      (import-rdf-xml h (coerce doc '(simple-array character (*))) :base-uri "http://example.org/doc")
+      (is (equal (sort (mapcar #'prin1-to-string (get-triples h)) #'string<)
+                 (sort (mapcar #'prin1-to-string (get-triples g)) #'string<))))))

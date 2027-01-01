@@ -69,7 +69,13 @@ one graph run one after another (WITH-GRAPH-IMPORT-LOCK), so the blank
 nodes of documents imported by concurrent threads stay apart too."
   (let* ((*rdf-xml-string-literals* string-literals)
          (rdf-type "http://www.w3.org/1999/02/22-rdf-syntax-ns#type")
-         (doc (cxml:parse data (stp:make-builder)))
+         (doc (cxml:parse (if (and (stringp data)
+                                   (not (typep data '(array character (*)))))
+                              ;; cxml reads a string of another element
+                              ;; type, such as a BASE-STRING, as octets
+                              (coerce data '(simple-array character (*)))
+                              data)
+                          (stp:make-builder)))
          (root (stp:document-element doc))
          (document-labels (rdf-xml-document-node-ids root (make-hash-table :test 'equal)))
          (node-id-nodes (make-hash-table :test 'equal))

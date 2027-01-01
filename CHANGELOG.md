@@ -134,6 +134,35 @@ starts from 2026-12-29; changes before that are only in the git history
 
 ### Changed
 
+- **`export-json-ld` writes literals as JSON-LD value objects and
+  writes every value.** An `rdf-literal` was handed to the JSON writer
+  as a Lisp structure, which wrote it as
+  `{"value": ..., "datatype": ..., "language": ..., "lexical": ...}`, a
+  shape JSON-LD does not define. It is now a value object with its
+  lexical form: `{"@value": "hi", "@language": "en"}`,
+  `{"@value": "s"}` for an `xsd:string` literal and
+  `{"@value": "01", "@type": "...#integer"}` for other datatypes. A
+  predicate with several values of one subject, and a subject with
+  several `rdf:type`s, kept only one of them (the others were
+  overwritten); such a key now has a JSON array of all values. A key
+  with one value still has that value, not an array. A blank node object
+  is now `{"@id": "_:x"}` instead of the bare string `"_:x"`, which
+  JSON-LD reads as a string; `import-json-ld` reads both. Bare Lisp
+  strings, numbers and booleans and IRI strings (`{"@id": ...}`) are
+  written as before. Code that parses `export-json-ld` output itself
+  sees the new shapes.
+- **`clear-graph` and `import-ntriples` take the graph lock.**
+  `import-ntriples` and `import-ntriples-file` added their triples
+  without the graph's lock, and `clear-graph` emptied the indexes
+  without it, so either one running while another thread called
+  `add-triple` or `remove-triple` on the same graph could leave the
+  indexes inconsistent (a triple in one index and not another, or a
+  wrong `triple-count`) or signal "Unsafe concurrent operations" from
+  SBCL. Now `clear-graph` holds the lock while it empties the graph and
+  the N-Triples import holds it for each triple it adds. An event or
+  trigger callback can still call `clear-graph` on its own graph: when
+  the current thread already holds the lock, `clear-graph` does not
+  take it again.
 - **The importers give each document its own blank nodes.** A blank
   node label written in the document (`_:x` in Turtle, N-Triples and
   N-Quads, `rdf:nodeID="x"` in RDF/XML, a `"_:x"` string as an `@id` or
@@ -148,8 +177,8 @@ starts from 2026-12-29; changes before that are only in the git history
   `import-rdf-xml`, `import-ntriples`, `import-ntriples-file`,
   `import-nquads`, `stream-import-ntriples`, `stream-import-nquads` and
   `import-json-ld`; the streaming functions keep one label mapping for
-  the whole file. `export-json-ld` writes blank nodes as such `_:`
-  strings, so importing one `export-json-ld` output twice into a graph
+  the whole file. `export-json-ld` writes blank nodes with their `_:`
+  labels, so importing one `export-json-ld` output twice into a graph
   now gives two copies of its blank nodes instead of one. The numbers of
   the fresh labels one import makes keep growing also when `clear-graph`
   runs on the graph during the import, so the import never gives two of
@@ -490,6 +519,56 @@ starts from 2026-12-29; changes before that are only in the git history
   well.
 
 ### Fixed
+
+- **`export-json-ld` and `import-json-ld` round trip literals.**
+  `import-json-ld` stored the object `export-json-ld` wrote for a literal
+  as a Lisp hash table, so a JSON-LD round trip turned every literal of
+  an imported Turtle or N-Triples graph into a hash table, and all but
+  one value per predicate was lost in the export (see Changed).
+  `import-json-ld` now reads a value object with `@value` as a literal:
+  with `@language` a language-tagged string, with `@type` the typed
+  literal the N-Triples importer makes of that lexical form (so
+  `"01"^^xsd:integer` stays apart from `1`), without either an
+  `xsd:string` literal (or, for a JSON number or boolean, the bare
+  value). An array value gives one triple per element, and `@type` can
+  be an array. A JSON `null` gives no triple. Any other JSON object as
+  a value (`{"@list": ...}`, a nested node object without `@id`) now
+  signals an error instead of being stored as a hash table. Export then
+  import now gives back every triple, with the same EQ literals.
+- **`import-rdf-xml` accepts a `base-string`.** cxml reads a string that
+  is not a character string as octets, so a document given as a
+  `simple-base-string` (which `coerce` and some readers return for ASCII
+  text) failed with a TYPE-ERROR "#\< is not of type INTEGER". Such a
+  string is now converted to a character string first.
+- **`stream-import-nquads` keeps graph names.** It called
+  `stream-import-ntriples`, which ignores a fourth element, so every
+  statement went into the default graph. It now reads each line as
+  `import-nquads` does (both use the new internal
+  `import-nquads-stream`): a statement with a graph name, an IRI or a
+  blank node, is added to that named graph, and blank node graph names
+  are per file like the other labels. Keeping the graph names makes it
+  slower than before: 90 s instead of 76 s for the first 2 000 000
+  statements of the drugbank dump (one graph name). The figures in
+  `docs/query-language.md` (3.6M triples in 34 s) were measured with the
+  old code and are replaced by these.
+- **`import-nquads`, `stream-import-ntriples` and `stream-import-nquads`
+  return the statement count.** The API docs gave `→ integer`, but they
+  returned NIL. They now return the number of statements the document
+  writes, counted as `import-ntriples` counts (comments and blank lines
+  not counted, a triple the graph already has counted again).
+- **The Thread Safety section (`docs/query-language.md`, section 19)
+  said too much.** It said that several threads can safely read and
+  write one graph at the same time. Reads (`get-triples`, queries,
+  exporters, SHACL validation) take no lock, and the graph's hash
+  tables are not synchronized, so a read while another thread writes
+  the same graph can miss triples or, rarely, fail. The section now
+  says what the graph lock covers (single `add-triple` and
+  `remove-triple` calls, `clear-graph`, the importers, SPARQL `CLEAR`
+  and `DROP`), that operations of several triples and `with-transaction`
+  are neither atomic nor isolated, what the import lock does, and that
+  callbacks run with the graph lock held, so a callback that writes to
+  its own graph fails and two graphs whose callbacks write to each other
+  can deadlock. The README feature line says the same in short.
 
 - **`import-turtle` no longer merges the blank nodes of `[ ]` and `( )`
   with other blank nodes.** It named these nodes `_:anon1`, `_:list2`, ...
@@ -942,6 +1021,15 @@ starts from 2026-12-29; changes before that are only in the git history
   `sh:path`), `?value` and `?message`.
 
 ### Performance
+
+- `add-triple` with `:graph-name` (and so `add-quad`, `import-nquads`
+  and `stream-import-nquads`) of a triple the graph already has with
+  that graph name no longer scans the graph name's list of triples
+  (`pushnew`), which took time linear in the size of that named graph
+  for every repeated statement. An N-Quads file that repeats statements
+  in a large named graph was quadratic: `stream-import-nquads` of
+  `drugbank-500k.nq` (500 000 statements, 435 412 distinct triples, one
+  graph name) took 197 s with the scan and takes 4.3 s without it.
 
 - `sparql-via-algebra`: a group with two independent, separately
   filtered triple patterns (e.g. `?a ex:name ?x . FILTER(?x = "n0")

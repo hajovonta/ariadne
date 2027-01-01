@@ -6,9 +6,12 @@
 (defun stream-import-ntriples (g path &key reuse-bnode-labels)
   "Import N-Triples from file, reading line by line. Blank node labels are
 per file as IMPORT-NTRIPLES-STREAM describes, with one label mapping for
-the whole file; REUSE-BNODE-LABELS true keeps them as written."
+the whole file; REUSE-BNODE-LABELS true keeps them as written. Each
+triple is added with ADD-TRIPLE. Returns the number of triples the file
+writes, as IMPORT-NTRIPLES counts them."
   (with-graph-import-lock (g)
-    (let ((term (make-written-bnode-mapper g reuse-bnode-labels)))
+    (let ((term (make-written-bnode-mapper g reuse-bnode-labels))
+          (count 0))
       (with-open-file (s path :direction :input)
         (loop for line = (read-line s nil nil)
               while line do
@@ -18,9 +21,14 @@ the whole file; REUSE-BNODE-LABELS true keeps them as written."
                   (multiple-value-bind (subj pred obj)
                       (parse-ntriple-line trimmed)
                     (when (and subj pred obj)
-                      (add-triple g (funcall term subj) pred (funcall term obj)))))))))))
+                      (add-triple g (funcall term subj) pred (funcall term obj))
+                      (incf count)))))))
+      count)))
 
 (defun stream-import-nquads (g path &key reuse-bnode-labels)
-  "Import N-Quads from file, reading line by line."
-  ;; N-Quads are N-Triples with an optional 4th element
-  (stream-import-ntriples g path :reuse-bnode-labels reuse-bnode-labels))
+  "Import N-Quads from file, reading line by line (IMPORT-NQUADS-STREAM):
+a statement with a fourth element goes into that named graph. Blank node
+labels, also those of graph names, are per file with one mapping for the
+whole file. Returns the number of statements the file writes."
+  (with-open-file (s path :direction :input)
+    (import-nquads-stream g s :reuse-bnode-labels reuse-bnode-labels)))

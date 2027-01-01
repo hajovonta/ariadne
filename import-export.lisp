@@ -145,7 +145,11 @@ Blank nodes: a label the stream writes (_:x) names one node throughout the
 stream. It is kept as written unless G already has a node with that label;
 then it names a fresh _:anonN, since the blank nodes of two documents are
 different nodes. With REUSE-BNODE-LABELS true the label is always kept, so
-it names the node G already has (the behaviour of earlier versions)."
+it names the node G already has (the behaviour of earlier versions).
+Returns the number of triples the stream writes, a triple G already has
+included. Each triple is added with ADD-TRIPLE-FAST under the GRAPH-LOCK
+of G, so ADD-TRIPLE and REMOVE-TRIPLE calls of other threads on G do not
+corrupt its indexes."
   (with-graph-import-lock (g)
     (let ((term (make-written-bnode-mapper g reuse-bnode-labels)))
       (loop for line = (read-line stream nil nil)
@@ -157,12 +161,12 @@ it names the node G already has (the behaviour of earlier versions)."
                 (multiple-value-bind (subj pred obj)
                     (parse-ntriple-line trimmed)
                   (when (and subj pred obj)
-                    (let ((subj (funcall term subj))
-                          (obj (funcall term obj)))
-                      (add-triple-fast g
-                        (intern-string subj)
-                        (intern-string pred)
-                        (if (rdf-literal-p obj) obj (intern-string obj))))
+                    (let ((subj (intern-string (funcall term subj)))
+                          (pred (intern-string pred))
+                          (obj (let ((o (funcall term obj)))
+                                 (if (rdf-literal-p o) o (intern-string o)))))
+                      (bt:with-lock-held ((graph-lock g))
+                        (add-triple-fast g subj pred obj)))
                     (incf count)))))
             finally (return count)))))
 
@@ -1889,23 +1893,35 @@ else with a fresh _:bN."
   "Import N-Quads format (triples with optional graph name). Blank node
 labels, also those of graph names, are per document as
 IMPORT-NTRIPLES-STREAM describes; REUSE-BNODE-LABELS true keeps them as
-written."
+written. Returns the number of statements the document writes, as
+IMPORT-NTRIPLES counts them."
+  (with-input-from-string (s data)
+    (import-nquads-stream g s :reuse-bnode-labels reuse-bnode-labels)))
+
+(defun import-nquads-stream (g stream &key reuse-bnode-labels)
+  "Import N-Quads from a character stream, line by line, with one blank
+node label mapping for the whole stream (see IMPORT-NQUADS). A statement
+with a fourth element is added with ADD-QUAD, the others with
+ADD-TRIPLE. Returns the number of statements read, a triple G already
+has included."
   (with-graph-import-lock (g)
-    (let ((term (make-written-bnode-mapper g reuse-bnode-labels)))
-      (with-input-from-string (s data)
-        (loop for line = (read-line s nil nil)
-              while line do
-              (let ((trimmed (string-trim '(#\Space #\Tab #\Return) line)))
-                (when (and (> (length trimmed) 0)
-                           (char/= #\# (char trimmed 0)))
-                  (let ((tokens (tokenize-ntriple trimmed)))
-                    (when (>= (length tokens) 3)
-                      (let ((subj (funcall term (first tokens)))
-                            (obj (funcall term (third tokens))))
-                        (if (>= (length tokens) 4)
-                            (add-quad g subj (second tokens) obj
-                                      (funcall term (fourth tokens)))
-                            (add-triple g subj (second tokens) obj))))))))))))
+    (let ((term (make-written-bnode-mapper g reuse-bnode-labels))
+          (count 0))
+      (loop for line = (read-line stream nil nil)
+            while line do
+            (let ((trimmed (string-trim '(#\Space #\Tab #\Return) line)))
+              (when (and (> (length trimmed) 0)
+                         (char/= #\# (char trimmed 0)))
+                (let ((tokens (tokenize-ntriple trimmed)))
+                  (when (>= (length tokens) 3)
+                    (let ((subj (funcall term (first tokens)))
+                          (obj (funcall term (third tokens))))
+                      (if (>= (length tokens) 4)
+                          (add-quad g subj (second tokens) obj
+                                    (funcall term (fourth tokens)))
+                          (add-triple g subj (second tokens) obj))
+                      (incf count)))))))
+      count)))
 
 
 ;;; ==========================================================================

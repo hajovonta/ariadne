@@ -25,6 +25,18 @@
     (is (= 1 (length (get-quads g :graph "http://example.org/g1"))))
     (is (= 1 (length (get-quads g :graph "http://example.org/g2"))))))
 
+(test add-quad-repeated
+  "Adding a quad again lists the triple once in its graph, also after it
+was added to a second graph or without a graph name"
+  (let ((g (make-graph)))
+    (dotimes (i 3)
+      (add-quad g "alice" "knows" "bob" "http://example.org/g1")
+      (add-quad g "alice" "knows" "bob" "http://example.org/g2")
+      (add-triple g "alice" "knows" "bob"))
+    (is (= 1 (triple-count g)))
+    (is (= 1 (length (get-quads g :graph "http://example.org/g1"))))
+    (is (= 1 (length (get-quads g :graph "http://example.org/g2"))))))
+
 (test get-quads-by-graph
   "Query triples by graph name"
   (let ((g (make-graph)))

@@ -198,7 +198,9 @@ A bare Lisp value (string, T, NIL, number) gives CANONICAL-LEXICAL-FORM."
     (let ((key (list subject predicate object)))
       (when (gethash key (graph-spo g))
         (let ((existing (gethash key (graph-spo g))))
-          (when graph-name
+          ;; A triple is in the list of the graph name it was added with
+          ;; (TRIPLE-GRAPH) since it was made; PUSHNEW scans the list
+          (when (and graph-name (not (equal graph-name (triple-graph existing))))
             (pushnew existing (gethash graph-name (graph-graph-index g))))
           (return-from add-triple existing)))
       (let ((tr (%make-triple subject predicate object graph-name)))
@@ -279,15 +281,30 @@ A bare Lisp value (string, T, NIL, number) gives CANONICAL-LEXICAL-FORM."
   (when (stringp object) (setf object (expand-if-prefixed g object)))
   (not (null (gethash (list subject predicate object) (graph-spo g)))))
 
+(defun graph-lock-held-p (g)
+  "True when the current thread holds the GRAPH-LOCK of G, as an event or
+trigger callback that ADD-TRIPLE, REMOVE-TRIPLE or SPARQL CLEAR runs
+does. Always NIL on Lisps other than SBCL."
+  #+sbcl (sb-thread:holding-mutex-p (graph-lock g))
+  #-sbcl (progn g nil))
+
 (defmethod clear-graph ((g graph))
-  (clrhash (graph-spo g))
-  (clrhash (graph-sp g))
-  (clrhash (graph-s g))
-  (clrhash (graph-p g))
-  (clrhash (graph-po g))
-  (clrhash (graph-o g))
-  (clrhash (graph-os g))
-  (setf (graph-count g) 0))
+  "Remove every triple of G, holding its GRAPH-LOCK, so that ADD-TRIPLE
+and REMOVE-TRIPLE calls of other threads do not interleave with it. When
+the current thread already holds the lock (GRAPH-LOCK-HELD-P), G is
+cleared without taking it again."
+  (flet ((clear ()
+           (clrhash (graph-spo g))
+           (clrhash (graph-sp g))
+           (clrhash (graph-s g))
+           (clrhash (graph-p g))
+           (clrhash (graph-po g))
+           (clrhash (graph-o g))
+           (clrhash (graph-os g))
+           (setf (graph-count g) 0)))
+    (if (graph-lock-held-p g)
+        (clear)
+        (bt:with-lock-held ((graph-lock g)) (clear)))))
 
 ;;; ==========================================================================
 ;;; Enumeration

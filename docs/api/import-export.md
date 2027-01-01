@@ -12,11 +12,11 @@ Functions for reading and writing RDF serialization formats.
 (import-ntriples g string &key reuse-bnode-labels) → integer
 ```
 
-Import N-Triples from a string. Returns the number of triples imported. Supports URIs, typed literals, language-tagged strings, and blank nodes.
+Import N-Triples from a string. Returns the number of triples the document writes, comments and blank lines not counted; a triple the graph already has, or one the document writes twice, is counted each time. Supports URIs, typed literals, language-tagged strings, and blank nodes.
 
 Blank nodes: a label the document writes (`_:b0`) names one node throughout the document. The blank nodes of two documents are different nodes, as RDF defines: when G does not have a node `_:b0` yet, the label is kept as written; when G already has one (from an earlier import, say), the document's `_:b0` names a fresh `_:anonN` instead, one that is not a label the document wrote before and not a node of G. So importing two N-Triples dumps that both use `_:b0` into one graph gives two blank nodes, `_:b0` and `_:anon1`. With `:reuse-bnode-labels t` a written label is always kept, so it names the node G already has (the behaviour of earlier versions, for documents that are meant to share nodes, such as one document imported in chunks). `import-ntriples-file`, `import-nquads`, `stream-import-ntriples` and `stream-import-nquads` follow the same rule, with one mapping for the whole string or file.
 
-Imports into one graph run one after another: every importer (`import-ntriples`, `import-ntriples-file`, `import-nquads`, the `stream-import-` functions, `import-turtle`, `import-rdf-xml` and `import-json-ld`) holds an import lock of the graph for the whole import, so the documents that concurrent threads import into one graph keep their blank nodes apart. Imports into different graphs run in parallel, and `add-triple` does not take the import lock.
+Imports into one graph run one after another: every importer (`import-ntriples`, `import-ntriples-file`, `import-nquads`, the `stream-import-` functions, `import-turtle`, `import-rdf-xml` and `import-json-ld`) holds an import lock of the graph for the whole import, so the documents that concurrent threads import into one graph keep their blank nodes apart. Imports into different graphs run in parallel, and `add-triple` does not take the import lock. What is and is not safe when threads share a graph is in [Thread Safety](../query-language.md#19-thread-safety).
 
 ```lisp
 (import-ntriples g
@@ -50,7 +50,7 @@ A literal is an interned `rdf-literal` with a value, a datatype and a language t
 (import-ntriples-file g path &key reuse-bnode-labels) → integer
 ```
 
-Import N-Triples from a file path, reading it line by line. Blank node labels are per file as for [`import-ntriples`](#import-ntriples).
+Import N-Triples from a file path, reading it line by line. Returns the number of triples the file writes, counted as for [`import-ntriples`](#import-ntriples). Blank node labels are per file as for `import-ntriples`.
 
 ```lisp
 (import-ntriples-file g #p"/data/dbpedia-cities.nt")
@@ -163,7 +163,7 @@ ex:alice a foaf:Person ;
 (import-nquads g string &key reuse-bnode-labels) → integer
 ```
 
-Import N-Quads from a string. Like N-Triples but with an optional fourth element specifying the graph name. Blank node labels, also those of graph names, are per document as for [`import-ntriples`](#import-ntriples).
+Import N-Quads from a string. Like N-Triples but with an optional fourth element specifying the graph name, an IRI or a blank node. Returns the number of statements the document writes, counted as for [`import-ntriples`](#import-ntriples). Blank node labels, also those of graph names, are per document as for `import-ntriples`.
 
 ```lisp
 (import-nquads g
@@ -199,7 +199,7 @@ Export all triples as N-Quads format. Triples with graph names include the fourt
 (stream-import-ntriples g path &key reuse-bnode-labels) → integer
 ```
 
-Stream N-Triples from a file line by line. Memory-efficient for large files that don't fit as strings: besides the graph, it keeps only a table of the blank node labels the file writes. Blank node labels are per file as for [`import-ntriples`](#import-ntriples), with one mapping for the whole file.
+Stream N-Triples from a file line by line. Memory-efficient for large files that don't fit as strings: besides the graph, it keeps only a table of the blank node labels the file writes. Returns the number of triples the file writes, counted as for [`import-ntriples`](#import-ntriples). Blank node labels are per file as for `import-ntriples`, with one mapping for the whole file. Unlike `import-ntriples-file`, it adds each triple with `add-triple`, so graph events and triggers fire.
 
 ```lisp
 (stream-import-ntriples g #p"/data/large-dataset.nt")
@@ -214,7 +214,7 @@ Stream N-Triples from a file line by line. Memory-efficient for large files that
 (stream-import-nquads g path &key reuse-bnode-labels) → integer
 ```
 
-Stream N-Quads from a file line by line. Preserves graph names. Tested at 3.6M triples (drugbank, 34 seconds).
+Stream N-Quads from a file line by line, as [`import-nquads`](#import-nquads) reads a string: a statement with a fourth element goes into that named graph (an IRI or a blank node). Returns the number of statements the file writes, counted as for [`import-ntriples`](#import-ntriples). Blank node labels, also those of graph names, are per file, with one mapping for the whole file.
 
 ```lisp
 (stream-import-nquads g #p"/data/drugbank-full.nq")

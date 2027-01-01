@@ -753,6 +753,78 @@ per document"
     (import-nquads g doc :reuse-bnode-labels t)
     (is (= 4 (triple-count g)))))
 
+(defun quad-set (g)
+  "The triples of G as (subject predicate object graph-name) lists."
+  (sort (mapcar (lambda (tr)
+                  (list (triple-subject tr) (triple-predicate tr)
+                        (ariadne::literal-lexical-form (triple-object tr))
+                        (triple-graph tr)))
+                (get-triples g))
+        #'string< :key #'prin1-to-string))
+
+(test stream-import-nquads-keeps-graph-names
+  "stream-import-nquads puts a statement with a fourth element into that
+named graph, an IRI or a blank node, as import-nquads does"
+  (let ((path (merge-pathnames "test-data/test-stream-graph-names.nq"
+                               (asdf:system-source-directory :ariadne-tests)))
+        (doc "<http://e/a> <http://e/p> <http://e/b> <http://e/g1> .
+_:x <http://e/p> \"1\" _:g .
+<http://e/s> <http://e/p> _:x _:g .
+<http://e/a> <http://e/q> \"d\" .
+"))
+    (with-open-file (s path :direction :output :if-exists :supersede)
+      (write-string doc s))
+    (unwind-protect
+         (let ((g (make-graph)) (h (make-graph)))
+           (is (= 4 (stream-import-nquads g path)))
+           (import-nquads h doc)
+           (is (equal (quad-set h) (quad-set g)))
+           (is (equal '("http://e/b")
+                      (mapcar #'triple-object (get-quads g :graph "http://e/g1"))))
+           (is (= 2 (length (get-quads g :graph "_:g"))) "a blank node graph name")
+           (is (equal '(nil) (mapcar #'triple-graph
+                                     (get-triples g :predicate "http://e/q"))))
+           ;; A second file import gives the file's blank nodes, the graph
+           ;; name too, new nodes
+           (is (= 4 (stream-import-nquads g path)))
+           (is (= 6 (triple-count g)))
+           (is (= 2 (length (get-quads g :graph "_:g"))))
+           (is (= 2 (length (get-quads g :graph "_:anon2")))))
+      (delete-file path))))
+
+(test importers-return-statement-counts
+  "import-ntriples, import-nquads, stream-import-ntriples and
+stream-import-nquads return the number of statements the document
+writes, a triple the graph already has included; comments and blank
+lines are not statements"
+  (let ((path (merge-pathnames "test-data/test-import-counts.nq"
+                               (asdf:system-source-directory :ariadne-tests)))
+        (doc "# comment
+<http://e/a> <http://e/p> <http://e/b> .
+
+<http://e/a> <http://e/p> \"1\" .
+<http://e/a> <http://e/p> <http://e/b> .
+"))
+    (with-open-file (s path :direction :output :if-exists :supersede)
+      (write-string doc s))
+    (unwind-protect
+         (progn
+           (let ((g (make-graph)))
+             (is (eql 3 (import-ntriples g doc)))
+             (is (= 2 (triple-count g))))
+           (let ((g (make-graph)))
+             (is (eql 3 (import-nquads g doc)))
+             (is (eql 1 (import-nquads g "<http://e/a> <http://e/p> \"2\" <http://e/g> .")))
+             (is (= 3 (triple-count g))))
+           (let ((g (make-graph)))
+             (is (eql 3 (stream-import-ntriples g path)))
+             (is (= 2 (triple-count g))))
+           (let ((g (make-graph)))
+             (is (eql 3 (stream-import-nquads g path)))
+             (is (= 2 (triple-count g))))
+           (is (eql 0 (import-nquads (make-graph) ""))))
+      (delete-file path))))
+
 (test import-ntriples-escapes
   "N-Triples literals and IRIs replace all escapes of the grammar,
 including \\u, \\U, \\b, \\f and \\'"
