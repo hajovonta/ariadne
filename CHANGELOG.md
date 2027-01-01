@@ -665,6 +665,19 @@ starts from 2026-12-29; changes before that are only in the git history
 
 ### Fixed
 
+- **`HAVING (COUNT(*))` keeps the groups it selects.** A `HAVING`
+  condition that was an aggregate alone, such as `HAVING (COUNT(*))` or
+  `HAVING (SUM(?x))`, or a variable or a constant, such as `HAVING
+  (true)`, removed every group: the condition was wrapped in a second
+  list and evaluated as a call to a function named after it, which never
+  held. `HAVING COUNT(*)` without brackets, whose condition earlier
+  versions ignored and this version reads, had the same fault. Such a
+  condition is now filtered on its effective boolean value, as a
+  `FILTER` is (SPARQL 1.1, 18.2.4.1): `HAVING (COUNT(*))` keeps every
+  group with rows and `HAVING (SUM(?x))` the groups whose sum is not 0.
+  Conditions with an operator, such as `HAVING (COUNT(*) > 1)`, worked
+  before and are unchanged.
+
 - **SHACL `sh:sparql` queries can use `$name` variables.** A
   `sh:sparql` query that used any `$name` other than `$this`, `$PATH`,
   `$shapesGraph` and `$currentShape`, such as `$x` for `?x` or

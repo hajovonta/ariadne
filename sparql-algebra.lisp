@@ -953,10 +953,10 @@ by value (NaN before every other number), then by lexical form."
                 (setf agg-pairs new-pairs agg-counter new-c)
                 (push (list (first proj) new-e) extend-pairs))))
           ;; Also scan HAVING for aggregates and create Aggregation nodes
+          ;; (HAVING is the parser's list of conditions, HavingCondition+)
           (when having
-            (let ((having-list (if (and (consp having) (consp (first having))) having (list having)))
-                  (new-having nil))
-              (dolist (h having-list)
+            (let ((new-having nil))
+              (dolist (h having)
                 (multiple-value-bind (new-h new-pairs new-c)
                     (replace-aggregates-with-vars h group-node agg-pairs agg-counter)
                   (setf agg-pairs new-pairs agg-counter new-c)
@@ -971,10 +971,11 @@ by value (NaN before every other number), then by lexical form."
                   (setf pattern (make-alg-extend pattern (first ep) (translate-filter-expr (second ep))))))
               ;; GROUP BY without aggregates — just group and take one per group
               (setf pattern (make-agg-join nil group-node)))))
-      ;; Step 5: HAVING
-      (when having
-        (dolist (h (if (and (consp having) (consp (first having))) having (list having)))
-          (setf pattern (make-alg-filter h pattern))))
+      ;; Step 5: HAVING, one Filter per condition. HAVING is always the list
+      ;; of conditions, and a condition can be an atom (a variable, a
+      ;; constant, or the variable an aggregate alone became above)
+      (dolist (h having)
+        (setf pattern (make-alg-filter h pattern)))
       ;; Step 6: Post-query VALUES
       (when values-clause
         (let ((table (make-alg-table (first values-clause) (second values-clause))))

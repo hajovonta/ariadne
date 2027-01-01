@@ -1638,3 +1638,68 @@ it to the infinity)"
     (is (equal '((1.0d40))
                (mapcar (lambda (r) (mapcar #'ariadne::lit-val r))
                        (sev-query g "" :select "(1e40 AS ?d)"))))))
+
+;;; ==========================================================================
+;;; HAVING conditions that are an aggregate alone, a variable or a constant
+;;; are filtered on their effective boolean value (HAVING (COUNT(*))
+;;; returned no groups, SPARQL 1.1 section 18.2.4.1)
+;;; ==========================================================================
+
+(defun sev-having-graph ()
+  (let ((g (make-graph :name "sev-having")))
+    (sev-add g "a" "v" (intern-literal "1" +xsd-integer+))
+    (sev-add g "a" "w" (intern-literal "2" +xsd-integer+))
+    (sev-add g "b" "v" (intern-literal "0" +xsd-integer+))
+    (sev-add g "c" "v" (intern-literal "x" +xsd-string+))
+    g))
+
+(defun sev-having-rows (g modifiers &key (select "?s") (where "?s ?p ?o") (fn #'sparql-via-algebra))
+  "Sorted rows, with local names, of SELECT SELECT WHERE { WHERE } MODIFIERS on G."
+  (sort (mapcar (lambda (row) (mapcar (lambda (v) (sev-local (if (rdf-literal-p v) (ariadne::lit-val v) v)))
+                                      row))
+                (funcall fn g (format nil "PREFIX ex: <~A> SELECT ~A WHERE { ~A } ~A"
+                                      *sev-ns* select where modifiers)))
+        #'string< :key #'prin1-to-string))
+
+(test having-aggregate-alone
+  "HAVING (COUNT(*)), with or without brackets, keeps every group with a
+nonzero count, and HAVING (SUM(?o)) the groups whose sum is nonzero (a sum
+of 0 is false, a sum over a string an error)"
+  (let ((g (sev-having-graph)))
+    (is (equal '(("a") ("b") ("c")) (sev-having-rows g "GROUP BY ?s HAVING (COUNT(*))")))
+    (is (equal '(("a") ("b") ("c")) (sev-having-rows g "GROUP BY ?s HAVING COUNT(*)")))
+    (is (equal '(("a") ("b") ("c")) (sev-having-rows g "GROUP BY ?s HAVING (COUNT(*))" :fn #'sparql)))
+    (is (equal '(("a")) (sev-having-rows g "GROUP BY ?s HAVING (SUM(?o))")))
+    (is (equal '(("a")) (sev-having-rows g "GROUP BY ?s HAVING (COUNT(DISTINCT ?p) - 1)")))))
+
+(test having-aggregate-in-comparison-and-several-conditions
+  "HAVING with a comparison on an aggregate, and with several conditions,
+each of which a group must meet"
+  (let ((g (sev-having-graph)))
+    (is (equal '(("a")) (sev-having-rows g "GROUP BY ?s HAVING (COUNT(*) > 1)")))
+    (is (equal '(("b")) (sev-having-rows g "GROUP BY ?s HAVING (SUM(?o) >= 0) (COUNT(*) < 2)")))
+    (is (equal '(("a")) (sev-having-rows g "GROUP BY ?s HAVING (COUNT(*)) (SUM(?o))")))
+    (is (null (sev-having-rows g "GROUP BY ?s HAVING (SUM(?o) > 0) (COUNT(*) < 2)")))))
+
+(test having-aggregate-also-selected
+  "An aggregate in HAVING that is also in SELECT, or only in HAVING,
+filters the groups and the SELECT aggregate keeps its value"
+  (let ((g (sev-having-graph)))
+    (is (equal '(("a" 2) ("b" 1) ("c" 1))
+               (sev-having-rows g "GROUP BY ?s HAVING (COUNT(?o))" :select "?s (COUNT(?o) AS ?n)")))
+    (is (equal '(("a" 2))
+               (sev-having-rows g "GROUP BY ?s HAVING (SUM(?o))" :select "?s (COUNT(?o) AS ?n)")))))
+
+(test having-constant-condition
+  "HAVING (true) keeps every group and HAVING (false) none"
+  (let ((g (sev-having-graph)))
+    (is (equal '(("a") ("b") ("c")) (sev-having-rows g "GROUP BY ?s HAVING (true)")))
+    (is (null (sev-having-rows g "GROUP BY ?s HAVING (false)")))))
+
+(test having-aggregate-without-group-by
+  "Without GROUP BY, HAVING (COUNT(*)) keeps the one group when the
+pattern matches and drops it when the count is 0"
+  (let ((g (sev-having-graph)))
+    (is (equal '((4)) (sev-having-rows g "HAVING (COUNT(*))" :select "(COUNT(*) AS ?n)")))
+    (is (null (sev-having-rows g "HAVING (COUNT(*))" :select "(COUNT(*) AS ?n)"
+                               :where "?s ex:none ?o")))))
