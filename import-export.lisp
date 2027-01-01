@@ -829,6 +829,42 @@ Handles quoted strings, URIs, and punctuation (; , .)."
                    (push (subseq data start pos) tokens)))))))))
     (nreverse tokens)))
 
+(defvar *turtle-taken-bnode-label-p* nil
+  "Bound by TURTLE-PARSE-TOKENS to a function of one blank node label that
+is true when import-turtle must not generate that label for a [ ] or ( )
+node: the document writes the label, or the target graph already has a
+node (or graph name) with it.")
+
+(defun graph-has-term-p (g term &optional graph-name)
+  "True when TERM is the subject, predicate or object of a triple of G, the
+name of a named graph of G, or GRAPH-NAME. Uses the indexes of G."
+  (or (equal term graph-name)
+      (get-triples g :subject term)
+      (get-triples g :object term)
+      (get-triples g :predicate term)
+      (and (typep g 'graph)
+           (nth-value 1 (gethash term (graph-graph-index g))))))
+
+(defun turtle-fresh-bnode-label (kind counter)
+  "Return the first label _:KINDn with n greater than COUNTER that
+*TURTLE-TAKEN-BNODE-LABEL-P* does not reject, and that n as the second value.
+Without clashes this is _:KIND(COUNTER+1), the label import-turtle always made."
+  (loop
+    (incf counter)
+    (let ((label (format nil "_:~A~D" kind counter)))
+      (unless (and *turtle-taken-bnode-label-p*
+                   (funcall *turtle-taken-bnode-label-p* label))
+        (return (values label counter))))))
+
+(defmacro turtle-next-bnode-label (kind counter-place)
+  "A fresh blank node label _:KINDn (TURTLE-FRESH-BNODE-LABEL); sets
+COUNTER-PLACE to its n."
+  (let ((label (gensym "LABEL")) (counter (gensym "COUNTER")))
+    `(multiple-value-bind (,label ,counter)
+         (turtle-fresh-bnode-label ,kind ,counter-place)
+       (setf ,counter-place ,counter)
+       ,label)))
+
 (defun parse-bnode-contents (g toks prefixes anon-counter bnode &optional base-uri)
   "Parse predicate-object pairs inside a blank node [...]. Returns (toks anon-counter)."
   (loop while (and toks (not (string= "]" (car toks)))) do
@@ -843,7 +879,7 @@ Handles quoted strings, URIs, and punctuation (; , .)."
         ;; Object is a blank node
         ((and toks (string= "[" (car toks)))
          (pop toks)
-         (let ((inner (format nil "_:anon~A" (incf anon-counter))))
+         (let ((inner (turtle-next-bnode-label "anon" anon-counter)))
            (setf bo inner)
            (if (and toks (string= "]" (car toks)))
                (pop toks)
@@ -866,7 +902,7 @@ Handles quoted strings, URIs, and punctuation (; , .)."
                (setf toks (first r) anon-counter (second r) extra (third r))))
             ((and toks (string= "[" (car toks)))
              (pop toks)
-             (let ((inner (format nil "_:anon~A" (incf anon-counter))))
+             (let ((inner (turtle-next-bnode-label "anon" anon-counter)))
                (setf extra inner)
                (if (and toks (string= "]" (car toks)))
                    (pop toks)
@@ -889,7 +925,7 @@ Returns (remaining-toks anon-counter list-head-node)."
          (head nil)
          (prev nil))
     (loop while (and toks (not (string= ")" (car toks)))) do
-      (let ((node (format nil "_:list~A" (incf anon-counter)))
+      (let ((node (turtle-next-bnode-label "list" anon-counter))
             (item nil))
         (unless head (setf head node))
         (when prev (add-triple g prev rdf-rest node))
@@ -902,7 +938,7 @@ Returns (remaining-toks anon-counter list-head-node)."
           ;; Blank node property list
           ((string= "[" (car toks))
            (pop toks)
-           (let ((bnode (format nil "_:anon~A" (incf anon-counter))))
+           (let ((bnode (turtle-next-bnode-label "anon" anon-counter)))
              (setf item bnode)
              (if (and toks (string= "]" (car toks)))
                  (pop toks)
@@ -930,15 +966,27 @@ Returns (remaining-toks anon-counter list-head-node)."
         (had-predicate nil)
         (expect-punct nil)
         (bracket-depth 0)
-        (context-stack nil))
-    ;; Reject N3/TriG tokens at top level
+        (context-stack nil)
+        (document-bnode-labels (make-hash-table :test 'equal))
+        ;; Dynamic binding for this call, set below
+        (*turtle-taken-bnode-label-p* nil))
+    ;; Reject N3/TriG tokens at top level; collect the blank node labels
+    ;; the document writes, which generated labels must not reuse
     (dolist (tok tokens)
+      (when (and (> (length tok) 1) (char= #\_ (char tok 0)) (char= #\: (char tok 1)))
+        (setf (gethash tok document-bnode-labels) t))
       (when (or (string= tok "=") (string= tok "=>") (string= tok "<=")
                 (and (> (length tok) 0) (char= #\{ (char tok 0)))
                 (string-equal tok "@forSome") (string-equal tok "@forAll")
                 (string-equal tok "@keywords")
                 (string= tok "is") (string= tok "of"))
         (error "N3/TriG syntax not valid in Turtle: ~A" tok)))
+    ;; A label generated for [ ] or ( ) is never written in the document
+    ;; and never a node already in G (or the target graph name)
+    (setf *turtle-taken-bnode-label-p*
+          (lambda (label)
+            (or (gethash label document-bnode-labels)
+                (graph-has-term-p g label graph-name))))
     (loop while toks do
       (let ((tok (car toks)))
         (cond
@@ -1036,7 +1084,7 @@ Returns (remaining-toks anon-counter list-head-node)."
            (pop toks)
            (incf bracket-depth)
            (setf expect-punct nil)
-           (let ((bnode (format nil "_:anon~A" (incf anon-counter))))
+           (let ((bnode (turtle-next-bnode-label "anon" anon-counter)))
              (cond
                ;; [] empty blank node
                ((and toks (string= "]" (car toks)))
@@ -1073,7 +1121,7 @@ Returns (remaining-toks anon-counter list-head-node)."
                ;; Blank node as object
                ((string= (car toks) "[")
                 (pop toks)
-                (let ((bnode (format nil "_:anon~A" (incf anon-counter))))
+                (let ((bnode (turtle-next-bnode-label "anon" anon-counter)))
                   (multiple-value-bind (new-toks new-ac)
                       (parse-bnode-contents g toks prefixes anon-counter bnode base-uri)
                     (setf toks new-toks anon-counter new-ac))
@@ -1488,7 +1536,9 @@ its own), or as ( ... ) when it is the head of a well-formed collection
 each rest node is such a node too, ending in rdf:nil). Other blank nodes
 are labelled: with their own label when it is a valid BLANK_NODE_LABEL
 and not of the form anonN or listN that import-turtle generates for [ ]
-and ( ), else with a fresh _:bN."
+and ( ), else with a fresh _:bN. (Older import-turtle versions merged such
+a label with the nodes they generated for [ ] and ( ); import-turtle no
+longer does, and the renaming stays so the output does not change.)"
   (let* ((triples (export-unique-triples (get-triples g)))
          (prefixes (prefix-table-alist (detect-prefixes g triples)))
          (used (make-hash-table :test 'equal))

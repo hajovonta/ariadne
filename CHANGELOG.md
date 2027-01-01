@@ -442,6 +442,21 @@ starts from 2026-12-29; changes before that are only in the git history
 
 ### Fixed
 
+- **`import-turtle` no longer merges the blank nodes of `[ ]` and `( )`
+  with other blank nodes.** It named these nodes `_:anon1`, `_:list2`, ...
+  from a counter that starts again at `:bnode-counter-start` on every
+  call, without looking at the labels already in use. A document that
+  wrote the label `_:anon1` and also used `[ ]` got one node instead of
+  two, and two `import-turtle` calls into the same graph that both used
+  `[ ]` or `( )` shared `_:anon1` and merged their triples. A generated
+  label now skips every number whose label the document writes or the
+  graph already has as a node or graph name. Without such a clash the
+  generated labels are the same as before, and `:bnode-counter-start`
+  still sets the first number. Importing the same document with `[ ]` or
+  `( )` twice into one graph now adds its blank nodes twice, as merging
+  two RDF documents should. A label written in the document, such as
+  `_:x`, is still kept as written, so the same label in two imports into
+  one graph is still one node.
 - **`export-turtle` writes valid Turtle that reads back into the same
   graph.** It wrote every bare object string without `://` as a string
   literal, so blank-node objects became strings such as `"_:anon1"` (every

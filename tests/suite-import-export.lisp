@@ -388,6 +388,81 @@ ex:s ex:q _:b#comment
     (is (equal '("_:b" "http://example.org/o")
                (sort (mapcar #'triple-object (get-triples g)) #'string<)))))
 
+;;; Blank nodes of [ ] and ( ): generated labels never clash
+
+(defun graph-blank-nodes (g)
+  "The distinct blank nodes that are subjects or objects in G, sorted."
+  (sort (remove-duplicates
+         (loop for tr in (get-triples g)
+               append (remove-if-not #'ariadne::blank-node-p
+                                     (list (triple-subject tr) (triple-object tr))))
+         :test #'equal)
+        #'string<))
+
+(defun objects-of (g subject predicate)
+  (mapcar #'triple-object (get-triples g :subject subject :predicate predicate)))
+
+(test import-turtle-generated-bnode-avoids-document-labels
+  "A [ ] or ( ) node is not merged with a blank node label the document
+writes, also when the label looks like a generated one or comes later"
+  (let ((g (make-graph)))
+    (import-turtle g "<http://e/a> <http://e/p> _:anon1 . _:anon1 <http://e/q> 1 .
+<http://e/b> <http://e/p> [ <http://e/r> 2 ] .")
+    (is (= 2 (length (graph-blank-nodes g))))
+    (is (equal '("_:anon1") (objects-of g "http://e/a" "http://e/p")))
+    (is (not (equal "_:anon1" (first (objects-of g "http://e/b" "http://e/p")))))
+    (is (= 1 (length (get-triples g :subject "_:anon1")))))
+  (let ((g (make-graph)))
+    (import-turtle g "<http://e/b> <http://e/p> [ <http://e/r> 2 ] .
+<http://e/a> <http://e/p> _:anon1 . _:anon1 <http://e/q> 1 .")
+    (is (= 2 (length (graph-blank-nodes g))))
+    (is (= 1 (length (get-triples g :subject "_:anon1")))))
+  (let ((g (make-graph)))
+    (import-turtle g "<http://e/a> <http://e/p> _:list1 . _:list1 <http://e/q> 1 .
+<http://e/b> <http://e/p> ( 2 ) .")
+    (is (= 2 (length (graph-blank-nodes g))))
+    (is (not (equal "_:list1" (first (objects-of g "http://e/b" "http://e/p")))))
+    (is (= 1 (length (get-triples g :subject "_:list1"))))))
+
+(test import-turtle-generated-bnode-avoids-graph-nodes
+  "Two imports into one graph that both use [ ] or ( ) give distinct blank
+nodes: generated labels skip blank nodes already in the graph"
+  (let ((g (make-graph)))
+    (import-turtle g "<http://e/a> <http://e/p> [ <http://e/q> 1 ] .")
+    (import-turtle g "<http://e/b> <http://e/p> [ <http://e/q> 2 ] .")
+    (is (= 4 (triple-count g)))
+    (is (= 2 (length (graph-blank-nodes g))))
+    (is (= 1 (length (get-triples g :subject (first (objects-of g "http://e/b" "http://e/p")))))))
+  (let ((g (make-graph)))
+    (import-turtle g "<http://e/a> <http://e/p> ( 1 ) .")
+    (import-turtle g "<http://e/b> <http://e/p> ( 1 ) .")
+    (is (= 6 (triple-count g)))
+    (is (= 2 (length (graph-blank-nodes g)))))
+  (let ((g (make-graph)))
+    (import-turtle g "<http://e/a> <http://e/p> [ <http://e/q> [ <http://e/r> 1 ] ] .")
+    (import-turtle g "<http://e/b> <http://e/p> [ <http://e/q> [ <http://e/r> 2 ] ] , ( 3 ) .")
+    (is (= 9 (triple-count g)))
+    (is (= 5 (length (graph-blank-nodes g))))))
+
+(test import-turtle-generated-bnode-labels-unchanged
+  "Without a clash [ ] and ( ) nodes are named _:anonN and _:listN as
+before, N counting from :bnode-counter-start (default 0) plus one"
+  (let ((g (make-graph)))
+    (import-turtle g "<http://e/a> <http://e/p> [ <http://e/q> ( 1 2 ) ] , [ ] .")
+    (is (equal '("_:anon1" "_:anon4" "_:list2" "_:list3") (graph-blank-nodes g))))
+  (let ((g (make-graph)))
+    (import-turtle g "<http://e/a> <http://e/p> [ <http://e/q> 1 ] ." :bnode-counter-start 10)
+    (is (equal '("_:anon11") (graph-blank-nodes g)))))
+
+(test import-turtle-written-label-shared-across-imports
+  "A blank node label written in the document is kept as written, so the
+same label in two imports into one graph names one node"
+  (let ((g (make-graph)))
+    (import-turtle g "<http://e/a> <http://e/p> _:x . _:x <http://e/q> 1 .")
+    (import-turtle g "<http://e/b> <http://e/p> _:x . _:x <http://e/q> 2 .")
+    (is (= 4 (triple-count g)))
+    (is (equal '("_:x") (graph-blank-nodes g)))))
+
 (test import-ntriples-escapes
   "N-Triples literals and IRIs replace all escapes of the grammar,
 including \\u, \\U, \\b, \\f and \\'"
