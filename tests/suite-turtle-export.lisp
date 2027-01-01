@@ -149,7 +149,17 @@ others (with / # % ~ or a trailing dot) are written as full IRIs"
           (gethash "c" prefixes) "http://example.org/xy/")
     (is (equal "b:y" (ariadne::shorten-uri "http://example.org/xy" prefixes)))
     (is (equal "c:z" (ariadne::shorten-uri "http://example.org/xy/z" prefixes)))
-    (is (equal "a:q" (ariadne::shorten-uri "http://example.org/q" prefixes))))
+    (is (equal "a:q" (ariadne::shorten-uri "http://example.org/q" prefixes)))
+    ;; The longest base whose label is a PN_PREFIX and whose rest of the
+    ;; IRI is a plain local name; the first label (in label order) of two
+    ;; with one base
+    (setf (gethash "1bad" prefixes) "http://example.org/xy/z/"
+          (gethash "2x" prefixes) "http://example.org/q/"
+          (gethash "q" prefixes) "http://example.org/q/"
+          (gethash "p" prefixes) "http://example.org/q/")
+    (is (equal "<http://example.org/xy/z/q>" (ariadne::shorten-uri "http://example.org/xy/z/q" prefixes)))
+    (is (equal "p:r" (ariadne::shorten-uri "http://example.org/q/r" prefixes)))
+    (is (equal "c:z" (ariadne::shorten-uri "http://example.org/xy/z" prefixes))))
   (let ((ttl (check-turtle-round-trip
               (export-test-graph
                "ex:a ex:p <http://example.org/ns/x> , <http://example.org/ns/y> , ex:b ."))))
@@ -423,3 +433,37 @@ _:label"
       (is (search "_:s <http://example.org/p> _:o <http://example.org/g1> ." nq))
       (is (search "\"1.5\"^^<http://www.w3.org/2001/XMLSchema#double> _:g2 ." nq))
       (is (search "_:t <http://example.org/p> _:o ." nq)))))
+
+(test export-many-blank-nodes-in-linear-time
+  "Labelling the blank nodes of an export takes time about linear in
+their number: 60 000 blank nodes on a cycle (none written in place) are
+exported in well under the 5 s bound by each exporter (a pairwise
+duplicate check took 15 to 19 s per exporter). Writing IRIs as prefixed
+names does not compare each IRI with every prefix: 20 000 prefixes took
+about 18 s before"
+  (let ((g (make-graph))
+        (n 60000))
+    (dotimes (i n)
+      (add-triple g (format nil "_:c~D" i) "http://example.org/p"
+                  (format nil "_:c~D" (mod (1+ i) n))))
+    (dolist (export (list #'export-ntriples #'export-nquads #'export-turtle))
+      (let* ((start (get-internal-real-time))
+             (out (funcall export g))
+             (seconds (/ (- (get-internal-real-time) start) internal-time-units-per-second)))
+        (is (< seconds 5) "~A took ~,2F s for ~D blank nodes" export seconds n)
+        (is (search "_:c59999 " out) "~A keeps the labels" export))))
+  ;; One detected prefix per namespace: 20 000 of them
+  (let ((g (make-graph))
+        (n 20000))
+    (dotimes (i n)
+      (add-triple g (format nil "http://example.org/d~D/s" i) (format nil "http://example.org/d~D/p" i)
+                  "http://example.org/o"))
+    (let* ((start (get-internal-real-time))
+           (out (export-turtle g))
+           (seconds (/ (- (get-internal-real-time) start) internal-time-units-per-second)))
+      (is (< seconds 5) "export-turtle took ~,2F s for ~D prefixes" seconds n)
+      (is (search (format nil "ns~D:s ns~:*~D:p" n) out))))
+  (let ((labels (ariadne::make-export-bnode-labels '("_:b" "_:a b" "_:b" "_:a b"))))
+    (is (= 2 (hash-table-count labels)) "repeated nodes get one label")
+    (is (equal "_:b" (gethash "_:b" labels)))
+    (is (equal "_:b1" (gethash "_:a b" labels)))))

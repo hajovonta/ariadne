@@ -606,7 +606,67 @@ number it used"
                (is (= 2 (triple-count g)) "~A: ~D triples after the clear" name (triple-count g))
                (is (and p2 (not (equal (triple-subject p2) (triple-object p2))))
                    "~A: two blank nodes of the document got one label ~S"
-                   name (and p2 (triple-subject p2)))))))
+                   name (and p2 (triple-subject p2))))))
+  ;; Turtle written labels: the graph has _:x and _:y, so the import gives
+  ;; them fresh labels; after its first triple the graph is cleared and
+  ;; another writer adds _:y again
+  (flet ((import-turtle-clearing-once (doc readd &rest present)
+           (let ((g (make-graph)) (cleared nil))
+             (dolist (b present) (add-triple g b "http://e/z" "http://e/o"))
+             (on-graph-event g "clear-once" :event :add
+                             :callback (lambda (evt)
+                                         (declare (ignore evt))
+                                         (unless cleared
+                                           (setf cleared t)
+                                           (clear-graph g)
+                                           ;; ADD-TRIPLE would wait for the
+                                           ;; GRAPH-LOCK the event runs under
+                                           (when readd
+                                             (ariadne::add-triple-fast g readd "http://e/z"
+                                                                       "http://e/o")))))
+             (import-turtle g doc)
+             g))
+         (subject-of (g p value)
+           (loop for tr in (get-triples g :predicate p)
+                 for o = (triple-object tr)
+                 when (eql value (if (rdf-literal-p o) (rdf-literal-value o) o))
+                   return (triple-subject tr))))
+    (let ((g (import-turtle-clearing-once
+              "_:x <http://e/p> 2 . _:y <http://e/p> 3 . _:x <http://e/r> 4 ." "_:y" "_:x" "_:y")))
+      (let ((x (subject-of g "http://e/r" 4)) (y (subject-of g "http://e/p" 3)))
+        (is (and x y) "the import's triples are missing")
+        (is (not (equal x y)) "_:x and _:y got one label ~S" x)
+        (is (not (equal "_:y" y)) "_:y merged with the other writer's _:y")))
+    (let ((g (import-turtle-clearing-once
+              "_:x <http://e/p> 2 . [ <http://e/q> 3 ] <http://e/p> 4 . _:x <http://e/r> 5 ." nil "_:x")))
+      (let ((x (subject-of g "http://e/r" 5)) (anon (subject-of g "http://e/q" 3)))
+        (is (and x anon) "the import's triples are missing")
+        (is (not (equal x anon)) "_:x and a [ ] got one label ~S" x)))))
+
+(test import-reads-graph-with-graph-lock
+  "The importers look up blank node labels in the target graph with its
+GRAPH-LOCK held, so SPARQL CLEAR, which empties the indexes with that
+lock held, cannot empty them during a lookup"
+  (let* ((g (make-graph))
+         (lock (ariadne::graph-lock g))
+         (locked (bt:make-semaphore))
+         (release (bt:make-semaphore))
+         (done nil))
+    (add-triple g "_:x" "http://e/p" "http://e/o")
+    (let* ((holder (bt:make-thread (lambda ()
+                                     (bt:with-lock-held (lock)
+                                       (bt:signal-semaphore locked)
+                                       (bt:wait-on-semaphore release)))))
+           (reader (progn (bt:wait-on-semaphore locked)
+                          (bt:make-thread (lambda ()
+                                            (prog1 (ariadne::graph-has-term-p g "_:x")
+                                              (setf done t)))))))
+      (sleep 0.3)
+      (is (not done) "the lookup ran while another thread held the graph lock")
+      (bt:signal-semaphore release)
+      (bt:join-thread holder)
+      (is (bt:join-thread reader))
+      (is (eq t done)))))
 
 (test clear-graph-after-method-is-for-graphs
   "The clear-graph :after method that restarts generated label numbers is

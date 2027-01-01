@@ -75,13 +75,21 @@ from the GRAPH-LOCK that ADD-TRIPLE takes."
 
 (defun graph-has-term-p (g term &optional graph-name)
   "True when TERM is the subject, predicate or object of a triple of G, the
-name of a named graph of G, or GRAPH-NAME. Uses the indexes of G."
-  (or (equal term graph-name)
-      (get-triples g :subject term)
-      (get-triples g :object term)
-      (get-triples g :predicate term)
-      (and (typep g 'graph)
-           (nth-value 1 (gethash term (graph-graph-index g))))))
+name of a named graph of G, or GRAPH-NAME. Uses the indexes of G, read
+with the GRAPH-LOCK of G held when G is a GRAPH, since CLEAR-GRAPH (as
+SPARQL CLEAR and DROP call it, with that lock held) empties them. The
+importers call this with their import lock held, and take GRAPH-LOCK
+after it as ADD-TRIPLE does, so the lock order does not change."
+  (flet ((has-term-p ()
+           (or (equal term graph-name)
+               (get-triples g :subject term)
+               (get-triples g :object term)
+               (get-triples g :predicate term)
+               (and (typep g 'graph)
+                    (nth-value 1 (gethash term (graph-graph-index g)))))))
+    (if (typep g 'graph)
+        (bt:with-lock-held ((graph-lock g)) (has-term-p))
+        (has-term-p))))
 
 (defun written-bnode-label-p (term)
   "True when TERM is a blank node label (_:x) as the N-Triples tokenizer
@@ -375,7 +383,11 @@ digit, then PN_CHARS or dots, not ending in a dot. Characters such as
 label an exporter writes for it: the node itself when KEEP-P accepts it,
 else a generated _:bN that is no other node's label. Nodes are numbered
 in STRING< order, so the labels do not depend on the order of BNODES."
-  (let* ((nodes (sort (remove-duplicates (copy-list bnodes) :test #'string=) #'string<))
+  (let* ((nodes (let ((seen (make-hash-table :test 'equal)))
+                  ;; An EQUAL hash table: REMOVE-DUPLICATES with STRING=
+                  ;; compares every pair of nodes
+                  (dolist (b bnodes) (setf (gethash b seen) t))
+                  (sort (loop for b being the hash-keys of seen collect b) #'string<)))
          (table (make-hash-table :test 'equal))
          (taken (make-hash-table :test 'equal))
          (n 0))
@@ -1001,18 +1013,29 @@ named graph every triple of the document goes into (NIL for none).")
   "Bound by TURTLE-PARSE-TOKENS to a function from a blank node label the
 document writes (_:x) to the blank node it names in the target graph.")
 
+(defvar *turtle-last-bnode-numbers* nil
+  "Bound by TURTLE-PARSE-TOKENS to a hash table from a label kind (\"anon\",
+\"list\") to the last number TURTLE-FRESH-BNODE-LABEL used in this import.")
+
 (defun turtle-fresh-bnode-label (kind counter)
   "Return a label _:KINDn that *TURTLE-TAKEN-BNODE-LABEL-P* does not
-reject, and that n as the second value. n is greater than COUNTER and than
-every number generated before for *TURTLE-TARGET-GRAPH* and KIND
+reject, and that n as the second value. n is greater than COUNTER, than
+every number this import used before for KIND (*TURTLE-LAST-BNODE-NUMBERS*),
+also when CLEAR-GRAPH of the graph runs during the import, and than every
+number generated before for *TURTLE-TARGET-GRAPH* and KIND
 (RESERVE-BNODE-NUMBER). For the first import into a graph and without
 clashes this is _:KIND(COUNTER+1), the label import-turtle always made."
-  (loop
-    (setf counter (reserve-bnode-number *turtle-target-graph* kind counter))
-    (let ((label (format nil "_:~A~D" kind counter)))
-      (unless (and *turtle-taken-bnode-label-p*
-                   (funcall *turtle-taken-bnode-label-p* label))
-        (return (values label counter))))))
+  (let ((last (if *turtle-last-bnode-numbers*
+                  (max counter (gethash kind *turtle-last-bnode-numbers* 0))
+                  counter)))
+    (loop
+      (setf last (reserve-bnode-number *turtle-target-graph* kind last))
+      (when *turtle-last-bnode-numbers*
+        (setf (gethash kind *turtle-last-bnode-numbers*) last))
+      (let ((label (format nil "_:~A~D" kind last)))
+        (unless (and *turtle-taken-bnode-label-p*
+                     (funcall *turtle-taken-bnode-label-p* label))
+          (return (values label last)))))))
 
 (defmacro turtle-next-bnode-label (kind counter-place)
   "A fresh blank node label _:KINDn (TURTLE-FRESH-BNODE-LABEL); sets
@@ -1134,6 +1157,7 @@ IMPORT-TURTLE), or with REUSE-BNODE-LABELS the node of G with that label."
         (*turtle-taken-bnode-label-p* nil)
         (*turtle-written-bnode-node* nil)
         (*turtle-target-graph* g)
+        (*turtle-last-bnode-numbers* (make-hash-table :test 'equal))
         (*turtle-graph-name* graph-name))
     ;; Reject N3/TriG tokens at top level; collect the blank node labels
     ;; the document writes, which generated labels must not reuse
@@ -1618,22 +1642,34 @@ next free nsN."
     ((search "example.com/" base) "ex")
     (t nil)))
 
-(defun turtle-iri-text (iri prefixes &optional used)
+(defun turtle-prefix-index (prefixes)
+  "The alist PREFIXES ((label . base) ...) indexed for TURTLE-IRI-TEXT: a
+cons of a hash table from each base to its entries in the order of
+PREFIXES and the distinct lengths of the bases, longest first."
+  (let ((by-base (make-hash-table :test 'equal))
+        (lengths (make-hash-table)))
+    (dolist (entry (reverse prefixes))
+      (push entry (gethash (cdr entry) by-base))
+      (setf (gethash (length (cdr entry)) lengths) t))
+    (cons by-base (sort (loop for len being the hash-keys of lengths collect len) #'>))))
+
+(defun turtle-iri-text (iri prefix-index &optional used)
   "IRI as Turtle writes it: a prefixed name with the longest base of the
-alist PREFIXES ((label . base) ...) for which the label is a PN_PREFIX
-and the rest of IRI a local name that needs no escapes
+prefixes of PREFIX-INDEX (TURTLE-PREFIX-INDEX of an alist ((label . base)
+...); the first such entry when two have that base) for which the label
+is a PN_PREFIX and the rest of IRI a local name that needs no escapes
 (TURTLE-PLAIN-LOCAL-NAME-P), else <IRI> (FORMAT-IRI-REF). The label used
-is recorded in the hash table USED when given."
-  (let ((best nil))
-    (loop for entry in prefixes
-          for (label . base) = entry
-          when (and (> (length iri) 0)
-                    (<= (length base) (length iri))
-                    (string= base iri :end2 (length base))
-                    (or (null best) (> (length base) (length (cdr best))))
-                    (turtle-prefix-label-valid-p label)
-                    (turtle-plain-local-name-p (subseq iri (length base))))
-            do (setf best entry))
+is recorded in the hash table USED when given. Looks up the start of IRI
+for each length of a base, so the time does not grow with the number of
+prefixes."
+  (let ((best (and (> (length iri) 0)
+                   (loop for len in (cdr prefix-index)
+                         for entries = (and (<= len (length iri))
+                                            (gethash (subseq iri 0 len) (car prefix-index)))
+                         for entry = (and entries
+                                          (turtle-plain-local-name-p (subseq iri len))
+                                          (find-if #'turtle-prefix-label-valid-p entries :key #'car))
+                         when entry return entry))))
     (if best
         (progn (when used (setf (gethash (car best) used) t))
                (concatenate 'string (car best) ":" (subseq iri (length (cdr best)))))
@@ -1649,16 +1685,17 @@ is recorded in the hash table USED when given."
   "URI as Turtle writes it with the prefixes of the hash table PREFIXES
 (label -> base): see TURTLE-IRI-TEXT. A non-string is written as the IRI
 PRINC gives for it."
-  (turtle-iri-text (if (stringp uri) uri (princ-to-string uri)) (prefix-table-alist prefixes)))
+  (turtle-iri-text (if (stringp uri) uri (princ-to-string uri))
+                   (turtle-prefix-index (prefix-table-alist prefixes))))
 
-(defun turtle-literal-text (term prefixes &optional used)
+(defun turtle-literal-text (term prefix-index &optional used)
   "The literal TERM (see EXPORT-LITERAL-PARTS) as Turtle writes it: bare
 T and NIL as true and false; the lexical form bare when the datatype is
 xsd:integer, xsd:decimal or xsd:double and the lexical form is a Turtle
 INTEGER, DECIMAL or DOUBLE token of that datatype (so 01 stays 01 but
 \"1.5\"^^xsd:double stays quoted); else the lexical form quoted and
 escaped (ESCAPE-NT-STRING) with @lang, nothing for xsd:string, or ^^ and
-the datatype (TURTLE-IRI-TEXT with PREFIXES and USED)."
+the datatype (TURTLE-IRI-TEXT with PREFIX-INDEX and USED)."
   (multiple-value-bind (lexical datatype language) (export-literal-parts term)
     (flet ((matches (regex) (cl-ppcre:scan regex lexical)))
       (cond
@@ -1671,17 +1708,17 @@ the datatype (TURTLE-IRI-TEXT with PREFIXES and USED)."
                   (matches "^[+-]?([0-9]+\\.[0-9]*|\\.[0-9]+|[0-9]+)[eE][+-]?[0-9]+$")))
          lexical)
         (t (format nil "\"~A\"^^~A" (escape-nt-string lexical)
-                   (turtle-iri-text datatype prefixes used)))))))
+                   (turtle-iri-text datatype prefix-index used)))))))
 
 (defun format-turtle-object (obj prefixes)
   "OBJ in object position as Turtle writes it with the prefixes of the
 hash table PREFIXES (label -> base), see EXPORT-TERM-KIND; a blank node
 is written with its label when it is a valid one (EXPORT-BNODE-LABEL)."
-  (let ((alist (prefix-table-alist prefixes)))
+  (let ((index (turtle-prefix-index (prefix-table-alist prefixes))))
     (ecase (export-term-kind obj)
-      (:iri (turtle-iri-text obj alist))
+      (:iri (turtle-iri-text obj index))
       (:bnode (export-bnode-label obj))
-      (:literal (turtle-literal-text obj alist)))))
+      (:literal (turtle-literal-text obj index)))))
 
 (defun export-turtle (g)
   "Export the triples of G as a Turtle string that import-turtle reads back
@@ -1720,6 +1757,7 @@ are labelled: with their own label when it is a valid BLANK_NODE_LABEL,
 else with a fresh _:bN."
   (let* ((triples (export-unique-triples (get-triples g)))
          (prefixes (prefix-table-alist (detect-prefixes g triples)))
+         (prefix-index (turtle-prefix-index prefixes))
          (used (make-hash-table :test 'equal))
          (by-subject (make-hash-table :test 'equal))
          (subjects nil)
@@ -1762,7 +1800,7 @@ else with a fresh _:bN."
                (resource-text (x)
                  (if (export-bnode-p x)
                      (gethash x bnode-labels)
-                     (turtle-iri-text (if (stringp x) x (princ-to-string x)) prefixes used)))
+                     (turtle-iri-text (if (stringp x) x (princ-to-string x)) prefix-index used)))
                (list-items (head)
                  ;; The items of the collection starting at HEAD, or :not
                  (let ((path nil) (node head) (result nil))
@@ -1786,8 +1824,8 @@ else with a fresh _:bN."
                    result))
                (write-object (o depth s)
                  (ecase (export-term-kind o)
-                   (:iri (write-string (turtle-iri-text o prefixes used) s))
-                   (:literal (write-string (turtle-literal-text o prefixes used) s))
+                   (:iri (write-string (turtle-iri-text o prefix-index used) s))
+                   (:literal (write-string (turtle-literal-text o prefix-index used) s))
                    (:bnode
                     (cond
                       ((not (gethash o inlined)) (write-string (gethash o bnode-labels) s))
