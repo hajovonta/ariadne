@@ -455,7 +455,11 @@ starts from 2026-12-29; changes before that are only in the git history
   read a bare float infinity (added with `add-triple`), which SBCL can
   only write as `#.SB-EXT:DOUBLE-FLOAT-POSITIVE-INFINITY`: after `#.`
   they accept the four `SB-EXT` single and double float infinity
-  constants and nothing else.
+  constants and nothing else. Both functions now also read with the
+  standard Lisp readtable instead of the caller's `*readtable*`, so a
+  custom readtable active at the call is no longer used for these files.
+  If your saved graphs or transaction logs relied on it, for example on
+  custom reader macros, they no longer read as before.
 - **SPARQL: joins compared literals by value only.** Joins between
   groups, OPTIONAL, MINUS, VALUES and EXISTS joined two literals with the
   same value whatever their datatype or language tag, so
