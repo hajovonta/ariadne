@@ -78,11 +78,13 @@ SPARQL 1.1 conformance:
 
 Known gaps found outside the test suite: `xsd:decimal`, `xsd:float` and
 `xsd:double` literals in data and queries are read as Lisp single floats
-(as double floats in Turtle, N-Triples and RDF/XML data when the number is
-too large for a single float, e.g. `1e40`), so a decimal or double with more than about seven significant digits
-loses precision in arithmetic and comparisons (its lexical form is kept,
-so STR and exports are exact). `INF`, `-INF` and `NaN` in data are kept
-as strings, not as float values.
+(as double floats when the number is too large for a single float, e.g.
+`1e40`, in Turtle, N-Triples and RDF/XML data and in queries), so a
+decimal or double with more than about seven significant digits loses
+precision in arithmetic and comparisons (its lexical form is kept, so STR
+and exports are exact). A number beyond the double range (`1e400`) is an
+ill-typed literal in data and queries. `INF`, `-INF` and `NaN` in data
+are kept as strings, not as float values.
 
 Not run: the result format, federation, entailment, protocol and service
 description suites.
@@ -120,7 +122,11 @@ be a different term from the canonical one with the same value:
 
 Now a literal whose lexical form is not the one Ariadne prints for its
 value keeps that form (`rdf-literal-lexical`) and is a distinct term;
-its value is unchanged, so `=` still compares values.
+its value is unchanged, so `=` still compares values. Pattern matching,
+sameTerm, DISTINCT, GROUP BY and the joins of OPTIONAL, MINUS, VALUES,
+EXISTS and of separate groups all treat it as a distinct term. None of
+the W3C tests join such literals across groups; the fiveam test
+`sparql-joins-keep-lexical-forms-apart` checks that.
 
 ## SPARQL 1.1 Update
 
@@ -364,4 +370,9 @@ What the suite does not check: Ariadne lowercases language tags on import
 (on both sides of the comparison), and it reads `xsd:double` and
 `xsd:decimal` values as single floats (double floats when too large for a
 single float), so a value loses precision although its lexical form is
-kept.
+kept. The expected graph is built by Ariadne's own N-Triples importer,
+which shares code with the Turtle importer: both unescape strings and
+IRIs with the same function (`turtle-unescape`) and convert typed literals with
+`convert-typed-literal`, and a canonical lexical form is printed from the
+parsed value on both sides. A bug in that shared code gives the same
+wrong term on both sides, and the comparison can't see it.

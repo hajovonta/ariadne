@@ -136,9 +136,17 @@ starts from 2026-12-29; changes before that are only in the git history
   has the same value as before, but it is another term: `get-triples
   :object (intern-literal 1 +xsd-integer+)` doesn't find
   `"01"^^xsd:integer`, a SPARQL pattern with `1` doesn't match it (`01`
-  or `"01"^^xsd:integer` does), `sameTerm` with `1` is false, and
-  `DISTINCT` and `GROUP BY` keep the two apart. `=`, `<` and ORDER BY
-  still compare values, so `"01"^^xsd:integer = 1` is true.
+  or `"01"^^xsd:integer` does), `sameTerm` with `1` is false,
+  `DISTINCT` and `GROUP BY` keep the two apart, and joins between
+  groups, OPTIONAL, MINUS, VALUES and EXISTS don't join it with `1` (see
+  Fixed for joins of other literals). `=`, `<` and ORDER BY
+  still compare values, so `"01"^^xsd:integer = 1` is true. A number in
+  a query keeps its form the same way, so `1234567.25` in a query is the
+  literal written `1234567.25`: it matches that number in Turtle data,
+  but no longer a literal made from the Lisp float,
+  `(intern-literal 1234567.25 +xsd-decimal+)`, which prints as
+  `1234567.3` (a query with `1234567.3`, or `FILTER(?v = 1234567.25)`,
+  finds it).
 - **Where a literal is written out, the kept lexical form is used.**
   SPARQL `STR` and `GROUP_CONCAT`, N-Triples and Turtle export,
   `sh:pattern`, `sh:minLength` and `sh:maxLength`, and the rows of the web
@@ -427,7 +435,9 @@ starts from 2026-12-29; changes before that are only in the git history
   `"1e40"^^xsd:double` became an ill-typed literal. Such numbers are now
   read as double floats (the lexical form is kept); numbers beyond the
   double range (`1e400`) are `xsd:double` literals with the token as
-  their value, like other unreadable lexical forms.
+  their value, like other unreadable lexical forms. SPARQL queries and
+  updates read numbers the same way: `1e40` in a query signalled a reader
+  error, and now matches `1e40` in the data.
 - **Importing Turtle, N-Triples or N-Quads could run Lisp code from the
   data.** The lexical form of an `xsd:decimal`, `xsd:float` or
   `xsd:double` literal was read with `read-from-string` while
@@ -436,7 +446,21 @@ starts from 2026-12-29; changes before that are only in the git history
   and for `STRDT` (RDF/XML import was not affected). Lexical forms are now
   checked against the XSD lexical space before they are read, and read
   with `*read-eval*` off; `"#.(...)"^^xsd:decimal` is an ill-typed
-  literal.
+  literal. Three other places read with `*read-eval*` on and now read
+  with it off, so `#.` signals a reader error instead of running code:
+  the Lisp query DSL's casts `xsd:integer`, `xsd:decimal`, `xsd:float`
+  and `xsd:double` of a string value (a DSL filter that cast a value from
+  the data ran code in it; SPARQL's casts were not affected),
+  `load-graph` and `replay-txlog`.
+- **SPARQL: joins compared literals by value only.** Joins between
+  groups, OPTIONAL, MINUS, VALUES and EXISTS joined two literals with the
+  same value whatever their datatype or language tag, so
+  `{ ?x :p ?v } { ?y :q ?v }` joined `"chat"@en` with `"chat"@fr` and
+  `"1"^^xsd:int` with `"1"^^xsd:integer`, while the same patterns in one
+  group did not. Two literals now join when they are the same RDF term
+  (value, datatype, kept lexical form, and language tag compared
+  case-insensitively). A bare Lisp value in the data (from `add-triple`)
+  still joins a literal or bare value with the same value, as before.
 - **W3C SPARQL 1.0: open-eq-01, str-1, str-2, sameTerm-simple,
   sameTerm-eq, sameTerm-not-eq, Equality 1-1 -- graph, Equality 1-2 --
   graph, Numbers: Distinct, All: Distinct and Equality with bool now

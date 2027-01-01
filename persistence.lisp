@@ -18,7 +18,8 @@
 (defun load-graph (path)
   "Load graph from disk."
   (let ((data (with-open-file (s path :direction :input)
-                (read s))))
+                (let ((*read-eval* nil)) ; #. in the file must not run code
+                  (read s)))))
     (let ((g (make-graph :name (getf data :name))))
       (dolist (tr (getf data :triples))
         (add-triple g (first tr) (second tr) (third tr)))

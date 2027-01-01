@@ -1145,3 +1145,63 @@ in Turtle data"
                (mapcar (lambda (r) (mapcar #'ariadne::lit-val r))
                        (sev-query g "" :select "(1 -1e0 AS ?d)")))
         "-1e0 after an operand is subtracted")))
+
+(defun sev-join-graph ()
+  (let ((g (make-graph :name "sev-join")))
+    (import-turtle g "@prefix ex: <http://example.org/> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+ex:a ex:p \"01\"^^xsd:integer . ex:b ex:q 1 . ex:c ex:p 1 .
+ex:t1 ex:r \"1\"^^xsd:boolean . ex:t2 ex:s true . ex:t3 ex:r true .
+ex:l1 ex:la \"chat\"@en . ex:l2 ex:lb \"chat\"@fr . ex:l3 ex:lb \"chat\"@en .")
+    ;; bare Lisp values, as add-triple stores them
+    (add-triple g (sev-iri "n1") (sev-iri "m") 7)
+    (add-triple g (sev-iri "n2") (sev-iri "k") 7)
+    g))
+
+(test sparql-joins-keep-lexical-forms-apart
+  "Joins between groups, OPTIONAL, MINUS, VALUES and EXISTS compare
+literals as RDF terms, as a single BGP does: \"01\"^^xsd:integer doesn't
+join 1, \"1\"^^xsd:boolean doesn't join true, \"chat\"@en doesn't join
+\"chat\"@fr"
+  (let ((g (sev-join-graph)))
+    (is (equal '(("c" "b")) (sev-rows g "?x ex:p ?v . ?y ex:q ?v" :select "?x ?y")))
+    (is (equal '(("c" "b")) (sev-rows g "{?x ex:p ?v} {?y ex:q ?v}" :select "?x ?y")))
+    (is (equal '(("a" nil) ("c" "b"))
+               (sev-rows g "?x ex:p ?v OPTIONAL {?y ex:q ?v}" :select "?x ?y")))
+    (is (equal '(("a")) (sev-rows g "?x ex:p ?v MINUS {?y ex:q ?v}" :select "?x")))
+    (is (equal '(("c")) (sev-rows g "?x ex:p ?v VALUES ?v { 1 }" :select "?x")))
+    (is (equal '(("a")) (sev-rows g "?x ex:p ?v VALUES ?v { 01 }" :select "?x")))
+    (is (equal '(("c")) (sev-rows g "?x ex:p ?v FILTER EXISTS {?y ex:q ?v}" :select "?x")))
+    (is (equal '(("t3" "t2")) (sev-rows g "{?x ex:r ?v} {?y ex:s ?v}" :select "?x ?y")))
+    (is (equal '(("l1" "l3")) (sev-rows g "{?x ex:la ?v} {?y ex:lb ?v}" :select "?x ?y")))))
+
+(test sparql-joins-bare-values-by-value
+  "A bare Lisp value in data still joins the same value from a query or
+from another bare value"
+  (let ((g (sev-join-graph)))
+    (is (equal '(("n1")) (sev-rows g "{?x ex:m ?v} {BIND(7 AS ?v)}" :select "?x")))
+    (is (equal '(("n1" "n2")) (sev-rows g "{?x ex:m ?v} {?y ex:k ?v}" :select "?x ?y")))
+    (is (equal '(("n1")) (sev-rows g "?x ex:m ?v VALUES ?v { 7 }" :select "?x")))))
+
+(test sparql-group-by-keeps-lexical-forms-apart
+  "GROUP BY puts \"01\"^^xsd:integer and 1 in different groups"
+  (let ((g (sev-join-graph)))
+    (is (equal '(("01" 1) ("1" 1))
+               (sort (mapcar (lambda (r) (list (literal-lexical-form (first r)) (ariadne::lit-val (second r))))
+                             (sparql-via-algebra
+                              g "PREFIX ex: <http://example.org/>
+SELECT ?v (COUNT(*) AS ?n) WHERE { ?x ex:p ?v } GROUP BY ?v"))
+                     #'string< :key #'first)))))
+
+(test sparql-large-double-in-query
+  "A double too large for a single float (1e40) is read in a query as in
+Turtle data, and a number beyond the double range (1e400) is the same
+ill-typed literal the Turtle importer makes"
+  (let ((g (make-graph :name "sev-big")))
+    (import-turtle g "@prefix ex: <http://example.org/> . ex:a ex:p 1e40 . ex:b ex:p 1e400 .")
+    (is (equal '(("a")) (sev-rows g "?s ex:p 1e40")))
+    (is (equal '(("b")) (sev-rows g "?s ex:p 1e400")))
+    (is (equal '(("a")) (sev-rows g "?s ex:p ?v FILTER(?v > 1e39)")))
+    (is (equal '((1.0d40))
+               (mapcar (lambda (r) (mapcar #'ariadne::lit-val r))
+                       (sev-query g "" :select "(1e40 AS ?d)"))))))

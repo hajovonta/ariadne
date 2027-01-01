@@ -433,10 +433,16 @@ the suffix after the closing quote (\"\", \"@lang\" or \"^^type\")."
 an optional sign). A number with an exponent is an xsd:double literal,
 as in Turtle data. An integer or decimal is a bare Lisp number when TEXT
 is the form Ariadne prints for it, else a literal that keeps TEXT as its
-lexical form (01, +1, 1.50), so it matches the same literal in the data."
-  (let ((v (let ((*read-eval* nil) (*read-base* 10))
-             (read-from-string (string-left-trim "+" text)))))
-    (cond ((find-if (lambda (c) (char-equal c #\e)) text)
+lexical form (01, +1, 1.50), so it matches the same literal in the data.
+Numbers are read as the importers read them (READ-XSD-NUMBER): a double
+too large for a single float (1e40) is a double float, and a number
+beyond the double range (1e400) is a literal with TEXT as its value."
+  (let* ((exponentp (find-if (lambda (c) (char-equal c #\e)) text))
+         (v (handler-case (read-xsd-number (string-left-trim "+" text))
+              (reader-error () nil))))
+    (cond ((not (realp v))
+           (intern-literal text (if exponentp +xsd-double+ +xsd-decimal+)))
+          (exponentp
            (intern-literal v +xsd-double+ nil text))
           ((string= text (canonical-lexical-form v)) v)
           (t (intern-literal v (if (integerp v) +xsd-integer+ +xsd-decimal+) nil text)))))

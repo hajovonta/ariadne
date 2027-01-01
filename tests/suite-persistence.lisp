@@ -100,3 +100,14 @@
       (is-true (member :person (node-labels g2 "alice")))
       (is (> (length (get-edges g2 :from "alice")) 0)))
     (when (probe-file path) (delete-file path))))
+
+(test load-graph-does-not-evaluate
+  "load-graph reads the file without *read-eval*: #. doesn't run code"
+  (let ((path (merge-pathnames "test-data/test-read-eval.ariadne"
+                               (asdf:system-source-directory :ariadne-tests))))
+    (unwind-protect
+         (progn
+           (with-open-file (s path :direction :output :if-exists :supersede)
+             (write-string "(:name \"x\" :triples ((\"a\" \"b\" #.(+ 40 2))))" s))
+           (signals reader-error (load-graph path)))
+      (when (probe-file path) (delete-file path)))))

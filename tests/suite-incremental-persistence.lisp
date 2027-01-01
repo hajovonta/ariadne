@@ -60,3 +60,14 @@
              (is (= 2 (triple-count g2)))))
       (when (probe-file *test-log-path*) (delete-file *test-log-path*))
       (when (probe-file snap-path) (delete-file snap-path)))))
+
+(test replay-txlog-does-not-evaluate
+  "replay-txlog reads the log without *read-eval*: #. doesn't run code"
+  (let ((g (make-graph)))
+    (unwind-protect
+         (progn
+           (with-open-file (s *test-log-path* :direction :output :if-exists :supersede)
+             (write-string "(:add \"a\" \"b\" #.(+ 40 2))" s))
+           (signals reader-error (replay-txlog g *test-log-path*))
+           (is (= 0 (triple-count g))))
+      (when (probe-file *test-log-path*) (delete-file *test-log-path*)))))

@@ -102,8 +102,26 @@
           (return nil))))))
 
 (defun rdf-term-equal-p (a b)
-  (or (equal a b)
-      (and a b (equal (lit-val a) (lit-val b)))))
+  "Are the values A and B of a shared variable the same RDF term, for
+joins, OPTIONAL, MINUS, VALUES and EXISTS? Two literals are the same term
+when they have the same value, datatype, kept lexical form
+(RDF-LITERAL-LEXICAL) and language tag (compared case-insensitively), as
+in a single BGP: \"01\"^^xsd:integer is not 1, \"1\"^^xsd:boolean is not
+true, \"1\"^^xsd:int is not \"1\"^^xsd:integer and \"chat\"@en is not
+\"chat\"@fr. A bare Lisp value in data (a string, T / NIL, a number) is
+compared by value with another bare value or with a literal that has no
+kept lexical form."
+  (flet ((kept-lexical-p (x) (and (rdf-literal-p x) (rdf-literal-lexical x))))
+    (or (equal a b)
+        (and a b
+             (if (and (rdf-literal-p a) (rdf-literal-p b))
+                 (and (equal (rdf-literal-value a) (rdf-literal-value b))
+                      (equal (rdf-literal-datatype a) (rdf-literal-datatype b))
+                      (equal (rdf-literal-lexical a) (rdf-literal-lexical b))
+                      (string-equal (or (rdf-literal-language a) "")
+                                    (or (rdf-literal-language b) "")))
+                 (and (not (kept-lexical-p a)) (not (kept-lexical-p b))
+                      (equal (lit-val a) (lit-val b))))))))
 
 (defun merge-solutions (mu1 mu2)
   "merge(μ1, μ2) = μ1 ∪ μ2 for compatible mappings."

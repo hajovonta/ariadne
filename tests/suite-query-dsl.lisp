@@ -238,3 +238,17 @@
                               (filter (> (* ?s 2) 100))))))
       (is (= 1 (length results)))
       (is (equal '("alice") (first results))))))
+
+(test filter-xsd-cast-does-not-evaluate-data
+  "The DSL's xsd:integer / xsd:decimal / xsd:double casts read a string
+value without *read-eval*, so #. in data doesn't run code"
+  (let ((g (make-graph)))
+    (add-triple g "a" "n" "42")
+    (is (equal '(("a"))
+               (query g '(select (?who)
+                          (where (?who "n" ?v))
+                          (filter (= (|XSD:INTEGER| ?v) 42))))))
+    (dolist (cast '(|XSD:INTEGER| |XSD:DECIMAL| |XSD:DOUBLE|))
+      (signals reader-error
+        (let ((ariadne::*sparql-semantics* nil))
+          (ariadne::safe-eval (list cast "#.(+ 40 2)")))))))

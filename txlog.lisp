@@ -38,9 +38,10 @@
   "Replay a transaction log file into graph G."
   (with-open-file (s path :direction :input :if-does-not-exist nil)
     (when s
-      (loop for entry = (read s nil nil)
-            while entry do
-            (destructuring-bind (op subj pred obj) entry
-              (case op
-                (:add (add-triple g subj pred obj))
-                (:remove (remove-triple g subj pred obj))))))))
+      (let ((*read-eval* nil)) ; #. in the log must not run code
+        (loop for entry = (read s nil nil)
+              while entry do
+              (destructuring-bind (op subj pred obj) entry
+                (case op
+                  (:add (add-triple g subj pred obj))
+                  (:remove (remove-triple g subj pred obj)))))))))
