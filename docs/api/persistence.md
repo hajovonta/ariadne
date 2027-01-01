@@ -64,3 +64,5 @@ The file is read with `*read-eval*` off and the standard readtable, so it can't 
 A list object is written as the third element of a three-element entry, so it is never taken for a literal.
 
 Files written by earlier versions load unchanged. Those versions wrote an RDF literal as `#<rdf-literal ...>`, the way the literal prints, which `load-graph` and `replay-txlog` could not read. They now read that notation (and the `#<DOUBLE-FLOAT quiet NaN>` an earlier transaction log could contain) as the literal it stands for, and signal a reader error for any other `#<`.
+
+The other way round, earlier versions don't read literal entries correctly. Their `load-graph` loads a file this version wrote without an error but keeps only the VALUE of each literal entry (`"01"^^xsd:integer` becomes the integer 1, `"chat"@fr` the plain string `"chat"`, a NaN `NIL`), and their `replay-txlog` signals an error on a log with literal entries. Open files with literals only with this version or a later one.

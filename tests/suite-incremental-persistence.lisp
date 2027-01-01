@@ -150,7 +150,7 @@ held #<rdf-literal ...>, which replay-txlog could not read"
       (when (probe-file *test-log-path*) (delete-file *test-log-path*)))))
 
 (test replay-txlog-reads-literals-of-earlier-versions
-  "replay-txlog reads the #<rdf-literal ...> notation (and on SBCL the
+  "replay-txlog reads the #<rdf-literal ...> notation (and on SBCL and ECL the
 #<DOUBLE-FLOAT quiet NaN>) earlier versions of txlog-write wrote, as the
 interned literals"
   (let ((int (intern-literal 1 "http://www.w3.org/2001/XMLSchema#integer" nil "01"))
@@ -162,19 +162,19 @@ interned literals"
                         (:ADD \"http://e/a\" \"http://e/lang\" #<rdf-literal \"chat\"@fr>)~%~
                         (:ADD \"http://e/a\" \"http://e/lang2\" #<rdf-literal \"chat\"@fr>)~%~
                         (:REMOVE \"http://e/a\" \"http://e/lang\" #<rdf-literal \"chat\"@fr>)~%")
-             #+sbcl
+             #+(or sbcl ecl)
              (format s "(:ADD \"http://e/a\" \"http://e/nan\" #<rdf-literal #<DOUBLE-FLOAT quiet NaN>^^http://www.w3.org/2001/XMLSchema#double>)~%~
                         (:ADD \"http://e/a\" \"http://e/bare\" #<DOUBLE-FLOAT quiet NaN>)~%"))
            (let ((g (make-graph)))
              (replay-txlog g *test-log-path*)
-             (is (= #+sbcl 4 #-sbcl 2 (triple-count g)))
+             (is (= #+(or sbcl ecl) 4 #-(or sbcl ecl) 2 (triple-count g)))
              (is-true (has-triple-p g "http://e/a" "http://e/int" int))
              (is-true (has-triple-p g "http://e/a" "http://e/lang2" lang))
              (is-false (has-triple-p g "http://e/a" "http://e/lang" lang))
-             #+sbcl
+             #+(or sbcl ecl)
              (let ((nan (triple-object (first (get-triples g :predicate "http://e/nan"))))
                    (bare (triple-object (first (get-triples g :predicate "http://e/bare")))))
                (is (equal "http://www.w3.org/2001/XMLSchema#double" (rdf-literal-datatype nan)))
-               (is (sb-ext:float-nan-p (rdf-literal-value nan)))
-               (is (and (floatp bare) (sb-ext:float-nan-p bare))))))
+               (is-true (ariadne::persisted-nan-p (rdf-literal-value nan)))
+               (is (and (floatp bare) (ariadne::persisted-nan-p bare))))))
       (when (probe-file *test-log-path*) (delete-file *test-log-path*)))))

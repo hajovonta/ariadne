@@ -205,13 +205,19 @@ starts from 2026-12-29; changes before that are only in the git history
   apply as in `SELECT *`. `DESCRIBE` parses its WHERE clause and
   solution modifiers and describes its first resource, as before.
 
-- **Saved graphs and transaction logs with RDF literals are not read by
-  earlier versions.** `save-graph` and the transaction log now write a
-  triple whose object is an RDF literal (or a NaN) as a longer entry
-  (see Fixed), which earlier versions of `load-graph` and
-  `replay-txlog` don't read. Those versions could not read such files
-  either, since they failed on the literal. Files without literals are
-  written as before.
+- **Saved graphs and transaction logs with RDF literals lose their
+  literals in earlier versions.** `save-graph` and the transaction log
+  now write a triple whose object is an RDF literal (or a NaN) as a
+  longer entry (see Fixed). The `load-graph` of earlier versions loads
+  such a file without an error but keeps only the value of each literal
+  entry: `"01"^^xsd:integer` becomes the Lisp integer 1, `"chat"@fr`
+  the plain string `"chat"`, `2.5` of type `xsd:decimal` the bare float
+  2.5, and a NaN becomes `NIL`. Datatypes, language tags and lexical
+  forms are lost. The `replay-txlog` of earlier versions signals an
+  error on such a log, as each entry has more elements than it expects.
+  Open files with literals that this version wrote only with this
+  version or a later one. Files without literals are written as before
+  and load in every version.
 
 - **`import-ntriples` and `import-ntriples-file` fire triggers and
   graph events and write the transaction log.** They added their
@@ -224,8 +230,9 @@ starts from 2026-12-29; changes before that are only in the git history
   logged, as with `add-triple`; a triple the graph already has does
   neither. Code that bulk-loads N-Triples into a graph with triggers,
   event hooks or an active transaction log sees the callbacks run and
-  the log grow during the import; a graph without any of them is loaded
-  as fast as before.
+  the log grow during the import. A graph without any of them is loaded
+  about as fast as before: 200 000 triples took 6.5 to 6.6 s, against
+  6.9 to 7.0 s before, in two pairs of interleaved runs.
 - **`clear-graph` removes the named graphs.** `clear-graph` left the
   named graph lists behind (the documentation said named graph
   associations are preserved), so `get-quads :graph` and `named-graphs`
@@ -759,7 +766,11 @@ starts from 2026-12-29; changes before that are only in the git history
   listed. A rolled back transaction puts each triple back into the named
   graphs it was in when the transaction began. Adding a triple again
   with a graph name it already has no longer scans the triples of that
-  graph.
+  graph. A named graph of more than 16 triples holds them in a hash
+  table, so removing a triple takes it out of its named graphs without
+  walking their triples: removing the 50 000 quads of one named graph
+  takes 0.06 s, where walking the list on each removal took 6.75 s. `get-quads :graph` returns the triples of such a
+  named graph in hash table order.
 - **SPARQL `CLEAR` and `DROP` on ECL.** On Lisps other than SBCL,
   Ariadne could not tell that the current thread held a graph's lock,
   so `CLEAR`, `DROP DEFAULT` and `DROP ALL`, which empty a graph with
@@ -767,7 +778,24 @@ starts from 2026-12-29; changes before that are only in the git history
   error and left the graph
   unchanged, and so did `clear-graph` in an event or trigger callback.
   ECL now asks the lock for its owner, as SBCL does, and on other Lisps
-  Ariadne records the graphs whose lock the current thread took.
+  Ariadne records the graphs whose lock the current thread took. No Lisp
+  other than SBCL and ECL was available, so this last branch was only
+  tested by compiling Ariadne on SBCL with `:sbcl` removed from
+  `*features*`, where the named graph, reactive, graph event,
+  transaction, SPARQL Update and thread safety tests pass.
+- **Graphs with more than a few hundred distinct terms on ECL.** The
+  tables that intern strings and literals were synchronized hash tables,
+  and on ECL 21.2.1 adding to them signalled "Thread already owns this
+  lock" once they grew, so `add-triple` failed after about 400 triples of
+  distinct terms, and large imports, `load-graph` of large files and the
+  concurrent `add-triple` tests failed too. On ECL the tables are no
+  longer synchronized; every access to them already holds Ariadne's
+  intern lock. SBCL is unchanged.
+- **NaN entries of saved graphs and transaction logs on ECL.** Reading
+  the NaN entry that `save-graph` and the transaction log write on SBCL
+  computed `0/0`, which signals `floating-point-invalid-operation` on
+  ECL, so such files did not load there. The NaN is now computed with
+  the invalid operation trap off, as on SBCL.
 - **Reactive trigger documentation.** `docs/api/reactive-triggers.md`
   and the query language guide showed `on-match` callbacks of two
   arguments, the triple and a binding environment, but the callback is

@@ -1941,7 +1941,9 @@ has included."
 are written as EXPORT-NTRIPLES writes them; a graph name is an IRI or a
 blank node."
   (let* ((named (let ((acc nil))
-                  (maphash (lambda (graph-name triples) (push (cons graph-name triples) acc))
+                  (maphash (lambda (graph-name members)
+                             (declare (ignore members))
+                             (push (cons graph-name (named-graph-triples g graph-name)) acc))
                            (graph-graph-index g))
                   (nreverse acc)))
          (default (remove-if #'triple-graph (get-triples g)))

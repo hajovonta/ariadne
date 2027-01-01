@@ -141,6 +141,64 @@ was in when the transaction began"
     (is (equal "http://example.org/g1"
                (triple-graph (first (get-triples g :subject "alice")))))))
 
+(test large-named-graphs-after-removal
+  "get-quads, named-graphs, export-nquads and rollback are right for
+named graphs larger than the ones held in a list, with triples in
+several of them"
+  (let ((g (make-graph)) (n 100))
+    (dotimes (i n)
+      (add-quad g (format nil "http://e/s~D" i) "http://e/p" "http://e/o" "http://e/big")
+      (when (evenp i)
+        (add-quad g (format nil "http://e/s~D" i) "http://e/p" "http://e/o" "http://e/even")))
+    (add-quad g "http://e/x" "http://e/p" "http://e/o" "http://e/small")
+    (is (= n (length (get-quads g :graph "http://e/big"))))
+    (is (= (/ n 2) (length (get-quads g :graph "http://e/even"))))
+    (is (= 1 (length (get-quads g :graph "http://e/big" :subject "http://e/s7"))))
+    (dotimes (i (/ n 2))
+      (remove-triple g (format nil "http://e/s~D" i) "http://e/p" "http://e/o"))
+    (is (equal (loop for i from (/ n 2) below n collect (format nil "http://e/s~D" i))
+               (sort (mapcar #'triple-subject (get-quads g :graph "http://e/big")) #'<
+                     :key (lambda (s) (parse-integer s :start 10)))))
+    (is (= (/ n 4) (length (get-quads g :graph "http://e/even"))))
+    (is (= (+ (/ n 2) (/ n 4) 1) (count #\Newline (export-nquads g))))
+    (handler-case
+        (with-transaction (g)
+          (dotimes (i n)
+            (remove-triple g (format nil "http://e/s~D" i) "http://e/p" "http://e/o"))
+          (error "force rollback"))
+      (error () nil))
+    (is (= (/ n 2) (length (get-quads g :graph "http://e/big"))))
+    (is (= (/ n 4) (length (get-quads g :graph "http://e/even"))))
+    (loop for i from (/ n 2) below n
+          do (remove-triple g (format nil "http://e/s~D" i) "http://e/p" "http://e/o"))
+    (is (null (get-quads g :graph "http://e/big")))
+    (is (null (get-quads g :graph "http://e/even")))
+    (is (equal '("http://e/small") (named-graphs g)))))
+
+(test remove-quads-of-large-named-graph-time
+  "Removing the triples of a large named graph takes about as long as
+removing triples without a graph name. Each removal walked the list of
+its named graph before: 40 000 quads of one graph took about 4 s, the
+same triples without a graph name 0.05 s"
+  (let ((n 40000))
+    (flet ((removal-seconds (graph-name)
+             (let ((g (make-graph)) (keys nil))
+               (dotimes (i n)
+                 (let ((s (format nil "http://e/s~D" i)) (p (format nil "http://e/p~D" i))
+                       (o (format nil "http://e/o~D" i)))
+                   (add-triple g s p o :graph-name graph-name)
+                   (push (list s p o) keys)))
+               ;; Oldest first: the end of the list a named graph had
+               (let ((start (get-internal-real-time)))
+                 (dolist (k (nreverse keys)) (remove-triple g (first k) (second k) (third k)))
+                 (is (= 0 (triple-count g)))
+                 (/ (- (get-internal-real-time) start) internal-time-units-per-second)))))
+      (let ((plain (removal-seconds nil))
+            (quads (removal-seconds "http://e/g")))
+        (is (< quads (+ 0.5 (* 4 plain)))
+            "removing ~D quads took ~,2F s, the same triples without a graph name ~,2F s"
+            n quads plain)))))
+
 ;; =============================================================================
 ;; GRAPH Clause in Queries
 ;; =============================================================================

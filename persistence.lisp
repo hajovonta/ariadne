@@ -25,7 +25,14 @@
   "A quiet NaN of TYPE, :single-float or :double-float."
   (let ((z (ecase type (:single-float 0f0) (:double-float 0d0))))
     #+sbcl (sb-int:with-float-traps-masked (:invalid :divide-by-zero) (/ z z))
-    #-sbcl (/ z z)))
+    ;; ECL signals FLOATING-POINT-INVALID-OPERATION on 0/0 unless the
+    ;; trap is off; SI:TRAP-FPE 'LAST returns the enabled traps
+    #+ecl (let ((traps (si:trap-fpe 'last t)))
+            (unwind-protect
+                 (progn (si:trap-fpe 'floating-point-invalid-operation nil)
+                        (/ z z))
+              (si:trap-fpe traps t)))
+    #-(or sbcl ecl) (/ z z)))
 
 (defun persisted-object-fields (o)
   "The elements save-graph and txlog-write write after the subject and

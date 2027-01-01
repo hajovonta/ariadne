@@ -302,3 +302,25 @@ and a malformed literal entry signals an error"
              (signals error (load-text "(:name \"x\" :triples ((\"a\" \"b\" \"x\" :colour \"red\")))"))
              (signals error (load-text "(:name \"x\" :triples ((\"a\" \"b\" nil :nan :long-float)))")))
         (when (probe-file path) (delete-file path))))))
+
+(test load-graph-reads-nan-entries
+  "A NaN entry, which save-graph writes for a NaN double on SBCL, loads
+as a NaN of its float type also on ECL, where computing the NaN
+signalled FLOATING-POINT-INVALID-OPERATION"
+  (let ((path (merge-pathnames "test-data/test-nan.ariadne"
+                               (asdf:system-source-directory :ariadne-tests))))
+    (unwind-protect
+         (progn
+           (with-open-file (s path :direction :output :if-exists :supersede)
+             (format s "(:name \"x\" :triples ((\"http://e/a\" \"http://e/nan\" nil :datatype \"~Adouble\" :nan :double-float)
+  (\"http://e/a\" \"http://e/bare\" nil :nan :single-float)))" *persist-xsd*))
+           (let* ((g (load-graph path))
+                  (lit (persist-object g "http://e/nan"))
+                  (bare (persist-object g "http://e/bare")))
+             (is (= 2 (triple-count g)))
+             (is (equal (format nil "~Adouble" *persist-xsd*) (rdf-literal-datatype lit)))
+             (is (typep (rdf-literal-value lit) 'double-float))
+             (is-true (ariadne::persisted-nan-p (rdf-literal-value lit)))
+             (is (typep bare 'single-float))
+             (is-true (ariadne::persisted-nan-p bare))))
+      (when (probe-file path) (delete-file path)))))

@@ -7,7 +7,12 @@
 ;;; String Interning
 ;;; ==========================================================================
 
-(defvar *intern-table* (make-hash-table :test 'equal :weakness :value :synchronized t))
+;; Every access to *INTERN-TABLE* and *LITERAL-INTERN* holds *INTERN-LOCK*.
+;; On ECL (21.2.1) they are not :SYNCHRONIZED: adding to a synchronized
+;; hash table there signals "Thread already owns this lock" once the
+;; table grows (at about a thousand interned strings), so a graph could
+;; not hold more than a few hundred distinct triples.
+(defvar *intern-table* (make-hash-table :test 'equal :weakness :value #-ecl :synchronized #-ecl t))
 (defvar *intern-lock* (bt:make-lock "intern-lock"))
 
 (defun intern-string (s)
@@ -44,7 +49,7 @@ rarely needed; GC reclaims dead entries on its own."
   ;; literals don't change, so it never goes stale.
   (exact nil))
 
-(defvar *literal-intern* (make-hash-table :test 'equal :weakness :value :synchronized t))
+(defvar *literal-intern* (make-hash-table :test 'equal :weakness :value #-ecl :synchronized #-ecl t))
 
 (defun canonical-lexical-form (value)
   "The lexical form Ariadne writes for the literal value VALUE: a string
@@ -130,7 +135,8 @@ A bare Lisp value (string, T, NIL, number) gives CANONICAL-LEXICAL-FORM."
    ;; A triple (EQ) -> the graph names it was added with after it was
    ;; made, other than its TRIPLE-GRAPH (see ADD-TRIPLE, TRIPLE-GRAPH-NAMES)
    (triple-graph :initform (make-hash-table :test 'eq) :accessor graph-triple-graph)
-   ;; A graph name -> the triples added with that name (GET-QUADS)
+   ;; A graph name -> the triples added with that name (GET-QUADS), see
+   ;; NAMED-GRAPH-ADD
    (graph-index :initform (make-hash-table :test 'equal) :accessor graph-graph-index)
    (lock :initform (bt:make-lock "graph-lock") :accessor graph-lock)))
 
@@ -221,6 +227,45 @@ when it took it with BT:WITH-LOCK-HELD of its own."
   (when (null (gethash key ht))
     (remhash key ht)))
 
+;;; The triples of a named graph are a list while the graph is small and
+;;; an EQ hash table once it is larger, so that REMOVE-TRIPLE takes a
+;;; triple out of a large named graph without walking its list.
+
+(defconstant +named-graph-list-limit+ 16
+  "The most triples a named graph holds in a list (see NAMED-GRAPH-ADD).")
+
+(defun named-graph-add (g name tr)
+  "Record the triple TR as a triple of the named graph NAME of G."
+  (let* ((index (graph-graph-index g))
+         (members (gethash name index)))
+    (cond ((hash-table-p members) (setf (gethash tr members) t))
+          ((< (length members) +named-graph-list-limit+)
+           (setf (gethash name index) (cons tr members)))
+          (t (let ((table (make-hash-table :test 'eq)))
+               (dolist (x (reverse members)) (setf (gethash x table) t))
+               (setf (gethash tr table) t)
+               (setf (gethash name index) table))))))
+
+(defun named-graph-delete (g name tr)
+  "Take the triple TR out of the named graph NAME of G. A name with no
+triple left is no longer a named graph of G."
+  (let* ((index (graph-graph-index g))
+         (members (gethash name index)))
+    (cond ((hash-table-p members)
+           (remhash tr members)
+           (when (zerop (hash-table-count members))
+             (remhash name index)))
+          (t (index-delete index name tr)))))
+
+(defun named-graph-triples (g name)
+  "The triples of the named graph NAME of G, as a list."
+  (let ((members (gethash name (graph-graph-index g))))
+    (if (hash-table-p members)
+        (let ((acc nil))
+          (maphash (lambda (tr v) (declare (ignore v)) (push tr acc)) members)
+          acc)
+        members)))
+
 ;;; ==========================================================================
 ;;; Add / Remove / Query
 ;;; ==========================================================================
@@ -247,7 +292,7 @@ when it took it with BT:WITH-LOCK-HELD of its own."
           (when (and graph-name (not (equal graph-name (triple-graph existing)))
                      (not (member graph-name (gethash existing (graph-triple-graph g))
                                   :test #'equal)))
-            (push existing (gethash graph-name (graph-graph-index g)))
+            (named-graph-add g graph-name existing)
             (push graph-name (gethash existing (graph-triple-graph g))))
           (return-from add-triple existing)))
       (let ((tr (%make-triple subject predicate object graph-name)))
@@ -260,7 +305,7 @@ when it took it with BT:WITH-LOCK-HELD of its own."
         (nested-push (graph-os g) object subject tr)
         (incf (graph-count g))
         (when graph-name
-          (push tr (gethash graph-name (graph-graph-index g))))
+          (named-graph-add g graph-name tr))
         (when (graph-triggers g)
           (check-triggers g tr))
         (txlog-write g :add subject predicate object)
@@ -299,7 +344,7 @@ first."
         ;; Out of the lists of its named graphs; a name with no triple
         ;; left is no longer a named graph of G (NAMED-GRAPHS)
         (dolist (name (triple-graph-names g tr))
-          (index-delete (graph-graph-index g) name tr))
+          (named-graph-delete g name tr))
         (remhash tr (graph-triple-graph g))
         (decf (graph-count g))
         (txlog-write g :remove subject predicate object)
@@ -389,7 +434,7 @@ lock (GRAPH-LOCK-HELD-P), G is cleared without taking it again."
          (and (or (null subject) (equal subject (triple-subject tr)))
               (or (null predicate) (equal predicate (triple-predicate tr)))
               (or (null object) (equal object (triple-object tr)))))
-       (gethash graph (graph-graph-index g)))
+       (named-graph-triples g graph))
       (get-triples g :subject subject :predicate predicate :object object)))
 
 (defun named-graphs (g)

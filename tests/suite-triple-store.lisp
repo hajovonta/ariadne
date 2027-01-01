@@ -236,3 +236,16 @@
     (add-triple g "alice" "knows" "charlie")
     (let ((results (get-triples g :subject "alice" :object "bob")))
       (is (= 2 (length results))))))
+
+(test many-distinct-terms
+  "A graph holds thousands of distinct terms and literals. On ECL the
+string and literal intern tables were synchronized hash tables, and
+adding to them signalled \"Thread already owns this lock\" once they grew,
+after about 400 triples of distinct terms"
+  (let ((g (make-graph)) (n 3000))
+    (dotimes (i n)
+      (add-triple g (format nil "http://e/s~D" i) (format nil "http://e/p~D" i)
+                  (intern-literal (format nil "v~D" i) "http://e/dt")))
+    (is (= n (triple-count g)))
+    (is (eq (intern-literal "v2999" "http://e/dt")
+            (triple-object (first (get-triples g :subject "http://e/s2999")))))))
