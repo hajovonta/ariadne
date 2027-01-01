@@ -132,3 +132,33 @@ for an add-triple or remove-triple another thread is running"
                     :callback (lambda (evt) (declare (ignore evt)) (clear-graph g)))
     (add-triple g "http://e/a" "http://e/p" "http://e/b")
     (is (= 0 (triple-count g)))))
+
+(test graph-lock-held-p-in-callbacks
+  "graph-lock-held-p is true in a callback that add-triple runs with the
+graph lock held, and false outside it and for another graph"
+  (let ((g (make-graph))
+        (other (make-graph))
+        (seen nil))
+    (is-false (ariadne::graph-lock-held-p g))
+    (on-graph-event g "probe" :event :add
+                    :callback (lambda (evt)
+                                (declare (ignore evt))
+                                (push (list (ariadne::graph-lock-held-p g)
+                                            (ariadne::graph-lock-held-p other))
+                                      seen)))
+    (on-match g :probe :pattern '(?s ?p ?o)
+              :callback (lambda (tr)
+                          (declare (ignore tr))
+                          (push (list (ariadne::graph-lock-held-p g)
+                                      (ariadne::graph-lock-held-p other))
+                                seen)))
+    (add-triple g "http://e/a" "http://e/p" "http://e/b")
+    (is (equal '((t nil) (t nil)) seen))
+    (is-false (ariadne::graph-lock-held-p g))
+    ;; A trigger callback can clear the graph it runs for
+    (let ((h (make-graph)))
+      (on-match h :clear :pattern '(?s ?p ?o)
+                :callback (lambda (tr) (declare (ignore tr)) (clear-graph h)))
+      (add-quad h "http://e/a" "http://e/p" "http://e/b" "http://e/g")
+      (is (= 0 (triple-count h)))
+      (is (null (named-graphs h))))))

@@ -11,7 +11,7 @@
 
 (defun start-txlog (g path)
   "Start logging all mutations to PATH. Appends to existing log."
-  (bt:with-lock-held ((graph-lock g))
+  (with-graph-lock (g)
     (let ((stream (open path :direction :output
                              :if-exists :append
                              :if-does-not-exist :create)))
@@ -19,7 +19,7 @@
 
 (defun stop-txlog (g)
   "Stop logging and close the log file."
-  (bt:with-lock-held ((graph-lock g))
+  (with-graph-lock (g)
     (let ((stream (graph-txlog-stream g)))
       (when stream
         (force-output stream)

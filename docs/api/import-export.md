@@ -12,7 +12,7 @@ Functions for reading and writing RDF serialization formats.
 (import-ntriples g string &key reuse-bnode-labels) → integer
 ```
 
-Import N-Triples from a string. Returns the number of triples the document writes, comments and blank lines not counted; a triple the graph already has, or one the document writes twice, is counted each time. Supports URIs, typed literals, language-tagged strings, and blank nodes.
+Import N-Triples from a string. Returns the number of triples the document writes, comments and blank lines not counted; a triple the graph already has, or one the document writes twice, is counted each time. Supports URIs, typed literals, language-tagged strings, and blank nodes. Each triple new to the graph fires its `on-match` triggers and `:add` graph events and is written to its transaction log, as with `add-triple`; this holds for every importer.
 
 Blank nodes: a label the document writes (`_:b0`) names one node throughout the document. The blank nodes of two documents are different nodes, as RDF defines: when G does not have a node `_:b0` yet, the label is kept as written; when G already has one (from an earlier import, say), the document's `_:b0` names a fresh `_:anonN` instead, one that is not a label the document wrote before and not a node of G. So importing two N-Triples dumps that both use `_:b0` into one graph gives two blank nodes, `_:b0` and `_:anon1`. With `:reuse-bnode-labels t` a written label is always kept, so it names the node G already has (the behaviour of earlier versions, for documents that are meant to share nodes, such as one document imported in chunks). `import-ntriples-file`, `import-nquads`, `stream-import-ntriples` and `stream-import-nquads` follow the same rule, with one mapping for the whole string or file.
 
@@ -201,7 +201,7 @@ Export all triples as N-Quads format. Triples with graph names include the fourt
 (stream-import-ntriples g path &key reuse-bnode-labels) → integer
 ```
 
-Stream N-Triples from a file line by line. Memory-efficient for large files that don't fit as strings: besides the graph, it keeps only a table of the blank node labels the file writes. Returns the number of triples the file writes, counted as for [`import-ntriples`](#import-ntriples). Blank node labels are per file as for `import-ntriples`, with one mapping for the whole file. Unlike `import-ntriples-file`, it adds each triple with `add-triple`, so graph events and triggers fire.
+Stream N-Triples from a file line by line. Memory-efficient for large files that don't fit as strings: besides the graph, it keeps only a table of the blank node labels the file writes. Returns the number of triples the file writes, counted as for [`import-ntriples`](#import-ntriples). Blank node labels are per file as for `import-ntriples`, with one mapping for the whole file. It adds each triple with `add-triple`, so graph events and triggers fire, as they do for `import-ntriples-file`.
 
 ```lisp
 (stream-import-ntriples g #p"/data/large-dataset.nt")

@@ -55,6 +55,93 @@ was added to a second graph or without a graph name"
       (is (= 2 (length graphs))))))
 
 ;; =============================================================================
+;; Named graphs after removal
+;; =============================================================================
+
+(test remove-triple-leaves-named-graph
+  "A removed quad is no longer in its graph, and a graph with no triple
+left is no longer a named graph"
+  (let ((g (make-graph)))
+    (add-quad g "alice" "knows" "bob" "http://example.org/g1")
+    (add-quad g "carol" "knows" "dave" "http://example.org/g2")
+    (remove-triple g "alice" "knows" "bob")
+    (is (null (get-quads g :graph "http://example.org/g1")))
+    (is (equal '("http://example.org/g2") (named-graphs g)))
+    (is (= 1 (length (get-quads g :graph "http://example.org/g2"))))
+    (remove-triples g :subject "carol")
+    (is (null (get-quads g :graph "http://example.org/g2")))
+    (is (null (named-graphs g)))))
+
+(test remove-triple-in-several-named-graphs
+  "A triple added to several graphs, first with or without a graph name,
+leaves all of them when it is removed"
+  (let ((g (make-graph)))
+    (add-quad g "alice" "knows" "bob" "http://example.org/g1")
+    (add-quad g "alice" "knows" "bob" "http://example.org/g2")
+    (add-quad g "carol" "knows" "dave" "http://example.org/g2")
+    (add-triple g "eve" "knows" "frank")
+    (add-quad g "eve" "knows" "frank" "http://example.org/g3")
+    (remove-triple g "alice" "knows" "bob")
+    (remove-triple g "eve" "knows" "frank")
+    (is (null (get-quads g :graph "http://example.org/g1")))
+    (is (null (get-quads g :graph "http://example.org/g3")))
+    (is (equal '("carol") (mapcar #'triple-subject
+                                  (get-quads g :graph "http://example.org/g2"))))
+    (is (equal '("http://example.org/g2") (named-graphs g)))
+    ;; Added again, the triple is only in the graph it is added with now
+    (add-quad g "alice" "knows" "bob" "http://example.org/g2")
+    (is (null (get-quads g :graph "http://example.org/g1")))
+    (is (= 2 (length (get-quads g :graph "http://example.org/g2"))))
+    (is (not (search "g1" (export-nquads g))))))
+
+(test clear-graph-empties-named-graphs
+  "clear-graph removes the named graphs with the triples"
+  (let ((g (make-graph)))
+    (add-quad g "alice" "knows" "bob" "http://example.org/g1")
+    (add-quad g "alice" "knows" "bob" "http://example.org/g2")
+    (clear-graph g)
+    (is (null (get-quads g :graph "http://example.org/g1")))
+    (is (null (get-quads g :graph "http://example.org/g2")))
+    (is (null (named-graphs g)))
+    (is (string= "" (export-nquads g)))
+    (add-quad g "carol" "knows" "dave" "http://example.org/g2")
+    (is (equal '("http://example.org/g2") (named-graphs g)))
+    (is (= 1 (length (get-quads g :graph "http://example.org/g2"))))))
+
+(test sparql-clear-empties-named-graphs
+  "SPARQL CLEAR DEFAULT on a graph with quads removes its named graphs"
+  (let ((g (make-graph)))
+    (add-quad g "http://e/a" "http://e/p" "http://e/b" "http://example.org/g1")
+    (add-triple g "http://e/c" "http://e/p" "http://e/d")
+    (is (= 2 (sparql-update g "CLEAR DEFAULT")))
+    (is (= 0 (triple-count g)))
+    (is (null (get-quads g :graph "http://example.org/g1")))
+    (is (null (named-graphs g)))))
+
+(test rollback-restores-named-graphs
+  "A rolled back transaction leaves each triple in the named graphs it
+was in when the transaction began"
+  (let ((g (make-graph)))
+    (add-quad g "alice" "knows" "bob" "http://example.org/g1")
+    (add-triple g "carol" "knows" "dave")
+    (add-quad g "carol" "knows" "dave" "http://example.org/g1")
+    (handler-case
+        (with-transaction (g)
+          (add-quad g "eve" "knows" "frank" "http://example.org/g2")
+          (add-quad g "alice" "knows" "bob" "http://example.org/g3")
+          (error "force rollback"))
+      (error () nil))
+    (is (= 2 (triple-count g)))
+    (is (equal '("http://example.org/g1") (named-graphs g)))
+    (is (equal '("alice" "carol")
+               (sort (mapcar #'triple-subject (get-quads g :graph "http://example.org/g1"))
+                     #'string<)))
+    ;; carol was added without a graph name first, as before
+    (is (null (triple-graph (first (get-triples g :subject "carol")))))
+    (is (equal "http://example.org/g1"
+               (triple-graph (first (get-triples g :subject "alice")))))))
+
+;; =============================================================================
 ;; GRAPH Clause in Queries
 ;; =============================================================================
 

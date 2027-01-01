@@ -2454,7 +2454,7 @@ error propagates and the remaining events do not fire. Any other graph
 class (e.g. PARTITIONED-GRAPH, or a subclass with its own REMOVE-TRIPLE
 methods) gets REMOVE-TRIPLE for each triple. Returns the number removed."
   (if (eq (class-of graph) (find-class 'graph))
-      (bt:with-lock-held ((graph-lock graph))
+      (with-graph-lock (graph)
         (let ((triples (get-triples graph)))
           (clear-graph graph)
           (dolist (tr triples)

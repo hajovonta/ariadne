@@ -88,7 +88,7 @@ after it as ADD-TRIPLE does, so the lock order does not change."
                (and (typep g 'graph)
                     (nth-value 1 (gethash term (graph-graph-index g)))))))
     (if (typep g 'graph)
-        (bt:with-lock-held ((graph-lock g)) (has-term-p))
+        (with-graph-lock (g) (has-term-p))
         (has-term-p))))
 
 (defun written-bnode-label-p (term)
@@ -149,7 +149,9 @@ it names the node G already has (the behaviour of earlier versions).
 Returns the number of triples the stream writes, a triple G already has
 included. Each triple is added with ADD-TRIPLE-FAST under the GRAPH-LOCK
 of G, so ADD-TRIPLE and REMOVE-TRIPLE calls of other threads on G do not
-corrupt its indexes."
+corrupt its indexes. As with ADD-TRIPLE, each triple new to G fires the
+on-match triggers and :add graph events of G and is written to its
+transaction log."
   (with-graph-import-lock (g)
     (let ((term (make-written-bnode-mapper g reuse-bnode-labels)))
       (loop for line = (read-line stream nil nil)
@@ -165,8 +167,14 @@ corrupt its indexes."
                           (pred (intern-string pred))
                           (obj (let ((o (funcall term obj)))
                                  (if (rdf-literal-p o) o (intern-string o)))))
-                      (bt:with-lock-held ((graph-lock g))
-                        (add-triple-fast g subj pred obj)))
+                      (with-graph-lock (g)
+                        ;; What ADD-TRIPLE does after adding a new triple
+                        (let ((tr (add-triple-fast g subj pred obj)))
+                          (when tr
+                            (when (graph-triggers g)
+                              (check-triggers g tr))
+                            (txlog-write g :add subj pred obj)
+                            (fire-graph-events g :add subj pred obj)))))
                     (incf count)))))
             finally (return count)))))
 

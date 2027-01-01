@@ -998,8 +998,8 @@ Register callbacks that fire when triples matching a pattern are added.
 ;; Register a trigger
 (on-match g :alert-new-person
   :pattern '(?person "type" "person")
-  :callback (lambda (triple env)
-              (format t "New person: ~A~%" (cdr (assoc '?person env)))))
+  :callback (lambda (triple)
+              (format t "New person: ~A~%" (triple-subject triple))))
 
 ;; Now adding a matching triple fires the callback
 (add-triple g "alice" "type" "person")
@@ -1200,7 +1200,7 @@ What the lock does not give:
 - **Operations of several triples are not atomic.** A SPARQL `INSERT` or `DELETE`, an import, `remove-triples` and `merge-graphs-into` make one call per triple, and other threads can see the graph between them. `with-transaction` rolls back on error, but it does not isolate: other threads see its changes before it finishes, and a rollback (`clear-graph`, then the snapshot's triples added again) also discards what other threads added to the graph in the meantime.
 - **Imports into one graph run one after another.** The importers (`import-turtle`, `import-ntriples`, `import-nquads`, `import-rdf-xml`, `import-json-ld` and the streaming imports) hold an import lock of the graph for the whole import, so the documents that concurrent threads import into one graph keep their blank nodes apart. This lock is separate from the graph lock above; `add-triple` does not take it, so other writers are not held back. Imports into different graphs run in parallel.
 
-Callbacks: graph event callbacks (`on-graph-event`) and trigger callbacks (`on-match`) run inside `add-triple` or `remove-triple` (and SPARQL `CLEAR`) while that call holds the graph lock, which is not recursive. A callback can read the graph, call `clear-graph` on it, and write to another graph. A callback that adds or removes triples of its own graph (`add-triple`, `remove-triple` or an import) signals a "Recursive lock attempt" error. Two graphs whose callbacks write to each other can deadlock when both are written from different threads at the same time.
+Callbacks: graph event callbacks (`on-graph-event`) and trigger callbacks (`on-match`) run inside `add-triple`, `remove-triple`, `import-ntriples` and `import-ntriples-file` (and SPARQL `CLEAR`) while that call holds the graph lock, which is not recursive. A callback can read the graph, call `clear-graph` on it (which sees that the current thread holds the lock and does not take it again), and write to another graph. A callback that adds or removes triples of its own graph (`add-triple`, `remove-triple` or an import) signals a recursive lock error. Two graphs whose callbacks write to each other can deadlock when both are written from different threads at the same time.
 
 ```lisp
 ;; Concurrent writes from several threads: every triple is added

@@ -60,7 +60,7 @@ Manually start a transaction by capturing a snapshot of the current graph state.
 (rollback-transaction transaction) → nil
 ```
 
-Restore the graph to the state captured when the transaction was started. All changes made since `begin-transaction` are discarded.
+Restore the graph to the state captured when the transaction was started. All changes made since `begin-transaction` are discarded, and each triple is back in the named graphs (`add-quad`) it was in then.
 
 ```lisp
 (add-triple g "existing" "triple" "here")

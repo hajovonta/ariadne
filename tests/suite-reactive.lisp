@@ -76,3 +76,17 @@
       :pattern '(?x "type" "b")
       :callback (lambda (tr) (declare (ignore tr))))
     (is (= 2 (length (graph-triggers g))))))
+
+(test on-match-fires-on-import-ntriples
+  "import-ntriples fires a trigger for each matching triple new to the graph"
+  (let ((g (make-graph))
+        (fired nil))
+    (add-triple g "http://e/old" "http://e/type" "http://e/alert")
+    (on-match g :alert-trigger
+      :pattern '(?x "http://e/type" "http://e/alert")
+      :callback (lambda (triple) (push (triple-subject triple) fired)))
+    (import-ntriples g (format nil "<http://e/old> <http://e/type> <http://e/alert> .~%~
+                                    <http://e/new> <http://e/type> <http://e/alert> .~%~
+                                    <http://e/new> <http://e/type> <http://e/info> .~%~
+                                    <http://e/new> <http://e/type> <http://e/alert> .~%"))
+    (is (equal '("http://e/new") fired))))

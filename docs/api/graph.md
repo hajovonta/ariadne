@@ -83,7 +83,7 @@ Return the number of triples currently stored in the graph. Duplicates are never
 (clear-graph graph) → nil
 ```
 
-Remove all triples and reset all indexes. Named graph associations and triggers are preserved.
+Remove all triples and reset all indexes. The named graphs go with the triples, so `named-graphs` returns NIL afterwards; triggers and graph event hooks are kept.
 
 ```lisp
 (let ((g (make-graph)))

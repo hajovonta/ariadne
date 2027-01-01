@@ -98,3 +98,22 @@ replay-txlog reads it back; #. with any other symbol is refused"
              (signals reader-error (replay-txlog g3 *test-log-path*))
              (is (= 0 (triple-count g3)))))
       (when (probe-file *test-log-path*) (delete-file *test-log-path*)))))
+
+(test txlog-records-import-ntriples
+  "Triples that import-ntriples adds are written to the transaction log"
+  (let ((g (make-graph)))
+    (unwind-protect
+         (progn
+           (start-txlog g *test-log-path*)
+           (import-ntriples g (format nil "<http://e/a> <http://e/p> <http://e/b> .~%~
+                                           <http://e/a> <http://e/p> <http://e/c> .~%~
+                                           <http://e/a> <http://e/p> <http://e/b> .~%"))
+           (stop-txlog g)
+           ;; The triple written twice is logged once
+           (is (= 2 (length (uiop:read-file-lines *test-log-path*))))
+           (let ((g2 (make-graph)))
+             (replay-txlog g2 *test-log-path*)
+             (is (= 2 (triple-count g2)))
+             (is-true (has-triple-p g2 "http://e/a" "http://e/p" "http://e/b"))
+             (is (= 2 (length (get-triples g2 :subject "http://e/a"))))))
+      (when (probe-file *test-log-path*) (delete-file *test-log-path*)))))

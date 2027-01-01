@@ -81,3 +81,17 @@
     (on-graph-event g "hook1" :event :add :url "http://localhost:9999/hook")
     (let ((hook (first (graph-events g))))
       (is (string= "http://localhost:9999/hook" (getf hook :url))))))
+
+(test event-fires-on-import-ntriples
+  "import-ntriples fires an :add event for each triple new to the graph"
+  (let ((g (make-graph :name "evt-import"))
+        (fired nil))
+    (add-triple g "http://ex.org/a" "http://ex.org/b" "http://ex.org/c")
+    (on-graph-event g "hook1" :event :add
+                    :callback (lambda (evt) (push evt fired)))
+    (import-ntriples g (format nil "<http://ex.org/a> <http://ex.org/b> <http://ex.org/c> .~%~
+                                    <http://ex.org/s> <http://ex.org/p> <http://ex.org/o> .~%"))
+    (is (= 1 (length fired)))
+    (is (eq :add (getf (first fired) :event)))
+    (is (string= "http://ex.org/s" (getf (first fired) :subject)))
+    (is (string= "http://ex.org/o" (getf (first fired) :object)))))

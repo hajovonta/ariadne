@@ -162,6 +162,25 @@ starts from 2026-12-29; changes before that are only in the git history
 
 ### Changed
 
+- **`import-ntriples` and `import-ntriples-file` fire triggers and
+  graph events and write the transaction log.** They added their
+  triples without the work `add-triple` does after adding a triple, so
+  `on-match` triggers and `:add` callbacks of `on-graph-event` did not
+  run for them and the triples were missing from the transaction log
+  (`start-txlog`), which then no longer replayed to the graph. The other
+  importers add their triples with `add-triple` and were not affected.
+  Now each triple new to the graph fires the triggers and events and is
+  logged, as with `add-triple`; a triple the graph already has does
+  neither. Code that bulk-loads N-Triples into a graph with triggers,
+  event hooks or an active transaction log sees the callbacks run and
+  the log grow during the import; a graph without any of them is loaded
+  as fast as before.
+- **`clear-graph` removes the named graphs.** `clear-graph` left the
+  named graph lists behind (the documentation said named graph
+  associations are preserved), so `get-quads :graph` and `named-graphs`
+  still returned the removed triples and graph names. Now the named
+  graphs go with the triples (see Fixed).
+
 - **`export-json-ld` writes literals as JSON-LD value objects and
   writes every value.** An `rdf-literal` was handed to the JSON writer
   as a Lisp structure, which wrote it as
@@ -587,6 +606,39 @@ starts from 2026-12-29; changes before that are only in the git history
   well.
 
 ### Fixed
+
+- **`get-quads` and `named-graphs` after removals.** `remove-triple`
+  (and so `remove-triples`, SPARQL `DELETE` and `with-transaction`
+  rollbacks), `clear-graph` and SPARQL `CLEAR` (and `DROP DEFAULT` and
+  `DROP ALL`) of a graph with quads left the removed triples in the
+  lists of their named graphs, so `get-quads :graph` and `named-graphs`
+  returned, and `export-nquads` wrote, triples the graph no longer
+  had, and a graph name stayed
+  listed after its last triple was removed. Now a removed triple leaves
+  every named graph it was added to, also when it was added to several
+  with `add-quad`, and a graph name with no triples left is no longer
+  listed. A rolled back transaction puts each triple back into the named
+  graphs it was in when the transaction began. Adding a triple again
+  with a graph name it already has no longer scans the triples of that
+  graph.
+- **SPARQL `CLEAR` and `DROP` on ECL.** On Lisps other than SBCL,
+  Ariadne could not tell that the current thread held a graph's lock,
+  so `CLEAR`, `DROP DEFAULT` and `DROP ALL`, which empty a graph with
+  `clear-graph` while they hold its lock, signalled a recursive lock
+  error and left the graph
+  unchanged, and so did `clear-graph` in an event or trigger callback.
+  ECL now asks the lock for its owner, as SBCL does, and on other Lisps
+  Ariadne records the graphs whose lock the current thread took.
+- **Reactive trigger documentation.** `docs/api/reactive-triggers.md`
+  and the query language guide showed `on-match` callbacks of two
+  arguments, the triple and a binding environment, but the callback is
+  called with the triple only, so the examples signalled an argument
+  count error. The examples now take one argument and read the terms
+  with `triple-subject` and `triple-object`. The cascading example,
+  which added triples to its own graph from the callback and so
+  signalled a recursive lock error, is replaced by examples that write
+  to another graph or add the collected triples after `add-triple`
+  returns.
 
 - **`export-json-ld` and `import-json-ld` round trip literals.**
   `import-json-ld` stored the object `export-json-ld` wrote for a literal
