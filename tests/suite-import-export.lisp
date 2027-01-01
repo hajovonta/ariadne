@@ -497,6 +497,8 @@ same label in a second import into the graph names another node, unless
   "Generated labels continue after the last one generated for the graph,
 so an import into a graph that earlier imports filled with [ ] nodes does
 not probe past all their labels"
+  #-sbcl (fiveam:skip "counts calls with SBCL's sb-int:encapsulate")
+  #+sbcl
   (let ((g (make-graph))
         (doc "<http://e/s> <http://e/p> [ <http://e/q> 1 ], [ <http://e/q> 2 ], [ <http://e/q> 3 ] .")
         (calls 0))
@@ -508,6 +510,135 @@ not probe past all their labels"
     (is (= 603 (length (graph-blank-nodes g))))
     (is (<= calls 3) "~D label probes for 3 generated labels" calls)
     (is (member "_:anon603" (graph-blank-nodes g) :test #'equal))))
+
+(defun concurrent-import-shared-trials (import doc &key (threads 4) (trials 80))
+  "The number of TRIALS in which THREADS threads that each call IMPORT on
+one new graph with DOC, a document about the single blank node it writes
+as _:x, left fewer than THREADS distinct subjects, i.e. two documents
+shared a node, or an import signalled an error."
+  (loop repeat trials
+        count (let* ((g (make-graph))
+                     (ths (loop repeat threads
+                                collect (bt:make-thread
+                                         (lambda ()
+                                           (handler-case (progn (funcall import g doc) :ok)
+                                             (error () :error)))))))
+                (or (member :error (mapcar #'bt:join-thread ths))
+                    (< (length (remove-duplicates (mapcar #'triple-subject (get-triples g))
+                                                  :test #'equal))
+                       threads)))))
+
+(test import-concurrent-documents-keep-blank-nodes-apart
+  "Documents imported into one graph by concurrent threads keep their
+blank nodes apart: every importer holds the graph's import lock for the
+whole import"
+  (let ((ttl (format nil "~{_:x <http://e/p~D> 1 .~%~}" (loop for i below 50 collect i)))
+        (nt (format nil "~{_:x <http://e/p~D> \"1\" .~%~}" (loop for i below 50 collect i)))
+        (nq (format nil "~{_:x <http://e/p~D> \"1\" <http://e/g> .~%~}"
+                    (loop for i below 50 collect i)))
+        ;; A character string: cxml:parse reads a base string as octets
+        (rdf-xml (coerce (format nil "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" ~
+xmlns:e=\"http://e/\"><rdf:Description rdf:nodeID=\"x\">~{<e:p~D>1</e:p~:*~D>~}~
+</rdf:Description></rdf:RDF>" (loop for i below 50 collect i))
+                         '(simple-array character (*)))))
+    (loop for (name import doc) in (list (list "import-turtle" #'import-turtle ttl)
+                                         (list "import-ntriples" #'import-ntriples nt)
+                                         (list "import-nquads" #'import-nquads nq)
+                                         (list "import-rdf-xml" #'import-rdf-xml rdf-xml))
+          do (let ((shared (concurrent-import-shared-trials import doc)))
+               (is (= 0 shared) "~A: documents shared a node in ~D of 80 trials"
+                   name shared)))))
+
+(test import-turtle-labels-restart-after-clear-graph
+  "clear-graph forgets the numbers generated for the graph, so the first
+import after it gets the labels of the first import into a new graph"
+  (let ((g (make-graph))
+        (doc "<http://e/s> <http://e/p> [ <http://e/q> 1 ] , ( 2 ) ."))
+    (import-turtle g doc)
+    (let ((first-labels (graph-blank-nodes g)))
+      (is (equal '("_:anon1" "_:list2") first-labels))
+      (clear-graph g)
+      (import-turtle g doc)
+      (is (equal first-labels (graph-blank-nodes g))))))
+
+(test import-ntriples-written-label-per-document
+  "A blank node label an N-Triples document writes names one node in that
+document and is kept as written when the graph does not have it yet; the
+same label in a second import into the graph names another node, unless
+:reuse-bnode-labels is true"
+  (let ((g (make-graph)))
+    (import-ntriples g "<http://e/a> <http://e/p> _:b0 .
+_:b0 <http://e/q> \"1\" .")
+    (is (equal '("_:b0") (graph-blank-nodes g)) "a new label is kept as written")
+    (import-ntriples g "<http://e/b> <http://e/p> _:b0 .
+_:b0 <http://e/q> \"2\" .")
+    (is (= 4 (triple-count g)))
+    (is (= 2 (length (graph-blank-nodes g))))
+    (is (equal '("1") (mapcar #'rdf-literal-value (objects-of g "_:b0" "http://e/q")))
+        "the first document's node keeps its triples")
+    (let ((b (first (objects-of g "http://e/b" "http://e/p"))))
+      (is (equal "_:anon1" b))
+      (is (equal '("2") (mapcar #'rdf-literal-value (objects-of g b "http://e/q")))
+          "the renamed label names one node throughout the second document"))
+    (import-ntriples g "<http://e/c> <http://e/p> _:b0 ." :reuse-bnode-labels t)
+    (is (equal '("_:b0") (objects-of g "http://e/c" "http://e/p"))
+        ":reuse-bnode-labels keeps the shared node"))
+  (let ((g (make-graph)))
+    (import-ntriples g "_:x <http://e/p> \"0\" .")
+    ;; _:x is renamed to _:anon1, which this document also writes, in the
+    ;; same line and in a later one
+    (import-ntriples g "_:x <http://e/p> _:anon1 .
+_:anon1 <http://e/q> \"2\" .
+_:x <http://e/r> \"3\" .")
+    (is (= 4 (triple-count g)))
+    (is (= 3 (length (graph-blank-nodes g))))
+    (let* ((x (first (remove "_:x" (mapcar #'triple-subject
+                                          (get-triples g :predicate "http://e/p"))
+                             :test #'equal)))
+           (anon1 (first (objects-of g x "http://e/p"))))
+      (is (not (equal x anon1)) "a renamed label and a written one stay apart")
+      (is (equal '("3") (mapcar #'rdf-literal-value (objects-of g x "http://e/r"))))
+      (is (equal '("2") (mapcar #'rdf-literal-value (objects-of g anon1 "http://e/q")))))))
+
+(test import-ntriples-file-and-stream-label-per-file
+  "import-ntriples-file and stream-import-ntriples keep one label mapping
+for the whole file and give a label the graph already has a new node"
+  (let ((path (merge-pathnames "test-data/test-bnode-per-file.nt"
+                               (asdf:system-source-directory :ariadne-tests))))
+    (with-open-file (s path :direction :output :if-exists :supersede)
+      (format s "_:b0 <http://e/p> \"1\" .~%_:b0 <http://e/q> \"2\" .~%"))
+    (unwind-protect
+         (dolist (import (list #'import-ntriples-file #'stream-import-ntriples
+                               #'stream-import-nquads))
+           (let ((g (make-graph)))
+             (funcall import g path)
+             (is (equal '("_:b0") (graph-blank-nodes g)))
+             (funcall import g path)
+             (is (= 4 (triple-count g)))
+             (is (= 2 (length (graph-blank-nodes g))))
+             (let ((b (remove "_:b0" (graph-blank-nodes g) :test #'equal)))
+               (is (= 2 (length (get-triples g :subject (first b))))
+                   "one node for the label throughout the second file"))
+             (funcall import g path :reuse-bnode-labels t)
+             (is (= 4 (triple-count g)) ":reuse-bnode-labels adds to _:b0")))
+      (delete-file path))))
+
+(test import-nquads-written-label-per-document
+  "import-nquads gives blank node labels, also those of graph names, a node
+per document"
+  (let ((g (make-graph))
+        (doc "_:x <http://e/p> \"1\" _:g .
+<http://e/s> <http://e/p> _:x _:g ."))
+    (import-nquads g doc)
+    (is (equal '("_:x") (graph-blank-nodes g)))
+    (is (= 2 (length (get-quads g :graph "_:g"))))
+    (import-nquads g doc)
+    (is (= 4 (triple-count g)))
+    (is (= 2 (length (graph-blank-nodes g))))
+    (is (= 2 (length (get-quads g :graph "_:g"))) "the second document's graph is another")
+    (is (= 2 (length (get-quads g :graph "_:anon2"))))
+    (import-nquads g doc :reuse-bnode-labels t)
+    (is (= 4 (triple-count g)))))
 
 (test import-ntriples-escapes
   "N-Triples literals and IRIs replace all escapes of the grammar,

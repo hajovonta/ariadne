@@ -4,36 +4,157 @@
 (in-package #:ariadne)
 
 ;;; ==========================================================================
+;;; Blank node labels of importers
+;;; ==========================================================================
+
+(defvar *bnode-high-water* (make-hash-table :test 'eq :weakness :key)
+  "Graph -> hash table from a label kind (\"anon\", \"list\", \"rdfxml\")
+to the last number an importer generated a _:KINDn label with for that
+graph. Accessed with *BNODE-HIGH-WATER-LOCK* held. CLEAR-GRAPH drops the
+graph's entry.")
+
+(defvar *graph-import-locks* (make-hash-table :test 'eq :weakness :key)
+  "Graph -> the lock WITH-GRAPH-IMPORT-LOCK holds for the whole of an
+import into that graph. Accessed with *BNODE-HIGH-WATER-LOCK* held.")
+
+(defvar *bnode-high-water-lock* (bt:make-lock "bnode-high-water"))
+
+(defun reserve-bnode-number (g kind counter)
+  "The number n of the next blank node label _:KINDn an importer generates
+for the graph G: one more than COUNTER or than the last number reserved
+for G and KIND, whichever is higher. It is recorded as the last one, so
+later imports into G start after it instead of probing past every label
+earlier imports generated. Each call returns a number no other call
+returned for G and KIND (until CLEAR-GRAPH of G), also across threads;
+this alone does not make the label free in G, which the importer checks,
+and the importers hold WITH-GRAPH-IMPORT-LOCK so that imports into G do
+not interleave between that check and the triples they add. With G NIL,
+(1+ COUNTER)."
+  (if (null g)
+      (1+ counter)
+      (bt:with-lock-held (*bnode-high-water-lock*)
+        (let* ((marks (or (gethash g *bnode-high-water*)
+                          (setf (gethash g *bnode-high-water*)
+                                (make-hash-table :test 'equal))))
+               (n (1+ (max counter (gethash kind marks 0)))))
+          (setf (gethash kind marks) n)))))
+
+(defmethod clear-graph :after (g)
+  "The first import into G after CLEAR-GRAPH numbers its generated blank
+node labels as the first import into a new graph does."
+  (bt:with-lock-held (*bnode-high-water-lock*)
+    (remhash g *bnode-high-water*)))
+
+(defun graph-import-lock (g)
+  "The import lock of the graph G (see WITH-GRAPH-IMPORT-LOCK), made at
+the first import into G."
+  (bt:with-lock-held (*bnode-high-water-lock*)
+    (or (gethash g *graph-import-locks*)
+        (setf (gethash g *graph-import-locks*)
+              (bt:make-recursive-lock "graph-import")))))
+
+(defmacro with-graph-import-lock ((g) &body body)
+  "Run BODY holding the import lock of the graph G (nothing with G NIL).
+Every importer holds it for the whole import, so imports into one graph
+run one after another: an import decides whether a blank node label is
+new to G before it adds the triples with the label, and no other import
+into G can add the label in between. ADD-TRIPLE does not take this lock,
+so other writers to G are not held back. It is a recursive lock, separate
+from the GRAPH-LOCK that ADD-TRIPLE takes."
+  (let ((graph (gensym "G")) (fn (gensym "BODY")))
+    `(let ((,graph ,g))
+       (flet ((,fn () ,@body))
+         (if ,graph
+             (bt:with-recursive-lock-held ((graph-import-lock ,graph)) (,fn))
+             (,fn))))))
+
+(defun graph-has-term-p (g term &optional graph-name)
+  "True when TERM is the subject, predicate or object of a triple of G, the
+name of a named graph of G, or GRAPH-NAME. Uses the indexes of G."
+  (or (equal term graph-name)
+      (get-triples g :subject term)
+      (get-triples g :object term)
+      (get-triples g :predicate term)
+      (and (typep g 'graph)
+           (nth-value 1 (gethash term (graph-graph-index g))))))
+
+(defun written-bnode-label-p (term)
+  "True when TERM is a blank node label (_:x) as the N-Triples tokenizer
+returns it."
+  (and (stringp term) (> (length term) 1)
+       (char= #\_ (char term 0)) (char= #\: (char term 1))))
+
+(defun make-written-bnode-mapper (g reuse-bnode-labels)
+  "A function from a term of one N-Triples or N-Quads document (one call
+of an importer) to the term to add to G. A blank node label the document
+writes names one node throughout the document: it is kept as written
+unless G already has a node with that label when it first occurs, then it
+names a fresh _:anonN (RESERVE-BNODE-NUMBER) that is not a label the
+document wrote before and not a node of G. A label written later that
+equals such a fresh label is in G by then, so it names another fresh
+node. Other terms are returned unchanged. With REUSE-BNODE-LABELS true,
+every term is returned unchanged (labels are shared with G)."
+  (if reuse-bnode-labels
+      #'identity
+      (let ((nodes (make-hash-table :test 'equal))
+            (generated (make-hash-table :test 'equal)))
+        (flet ((fresh ()
+                 (loop for n = (reserve-bnode-number g "anon" 0)
+                       for label = (format nil "_:anon~D" n)
+                       unless (or (gethash label nodes) (graph-has-term-p g label))
+                         do (setf (gethash label generated) t)
+                            (return label))))
+          (lambda (term)
+            (if (written-bnode-label-p term)
+                (or (gethash term nodes)
+                    (setf (gethash term nodes)
+                          (if (or (gethash term generated) (graph-has-term-p g term))
+                              (fresh)
+                              term)))
+                term))))))
+
+;;; ==========================================================================
 ;;; N-Triples Import
 ;;; ==========================================================================
 
-(defun import-ntriples (g data)
-  "Import N-Triples format string into graph G."
+(defun import-ntriples (g data &key reuse-bnode-labels)
+  "Import N-Triples format string into graph G. Blank node labels are per
+document as IMPORT-NTRIPLES-STREAM describes."
   (with-input-from-string (s data)
-    (import-ntriples-stream g s)))
+    (import-ntriples-stream g s :reuse-bnode-labels reuse-bnode-labels)))
 
-(defun import-ntriples-stream (g stream)
-  "Import N-Triples from a character stream, line by line."
-  (loop for line = (read-line stream nil nil)
-        with count fixnum = 0
-        while line do
-        (let ((trimmed (string-trim '(#\Space #\Tab #\Return) line)))
-          (when (and (> (length trimmed) 0)
-                     (char/= #\# (char trimmed 0)))
-            (multiple-value-bind (subj pred obj)
-                (parse-ntriple-line trimmed)
-              (when (and subj pred obj)
-                (add-triple-fast g
-                  (intern-string subj)
-                  (intern-string pred)
-                  (if (rdf-literal-p obj) obj (intern-string obj)))
-                (incf count)))))
-        finally (return count)))
+(defun import-ntriples-stream (g stream &key reuse-bnode-labels)
+  "Import N-Triples from a character stream, line by line.
+Blank nodes: a label the stream writes (_:x) names one node throughout the
+stream. It is kept as written unless G already has a node with that label;
+then it names a fresh _:anonN, since the blank nodes of two documents are
+different nodes. With REUSE-BNODE-LABELS true the label is always kept, so
+it names the node G already has (the behaviour of earlier versions)."
+  (with-graph-import-lock (g)
+    (let ((term (make-written-bnode-mapper g reuse-bnode-labels)))
+      (loop for line = (read-line stream nil nil)
+            with count fixnum = 0
+            while line do
+            (let ((trimmed (string-trim '(#\Space #\Tab #\Return) line)))
+              (when (and (> (length trimmed) 0)
+                         (char/= #\# (char trimmed 0)))
+                (multiple-value-bind (subj pred obj)
+                    (parse-ntriple-line trimmed)
+                  (when (and subj pred obj)
+                    (let ((subj (funcall term subj))
+                          (obj (funcall term obj)))
+                      (add-triple-fast g
+                        (intern-string subj)
+                        (intern-string pred)
+                        (if (rdf-literal-p obj) obj (intern-string obj))))
+                    (incf count)))))
+            finally (return count)))))
 
-(defun import-ntriples-file (g path)
-  "Import N-Triples from a file (streaming, constant memory)."
+(defun import-ntriples-file (g path &key reuse-bnode-labels)
+  "Import N-Triples from a file (streaming). Blank node labels are per
+file as IMPORT-NTRIPLES-STREAM describes."
   (with-open-file (s path :direction :input :external-format :utf-8)
-    (import-ntriples-stream g s)))
+    (import-ntriples-stream g s :reuse-bnode-labels reuse-bnode-labels)))
 
 (defun parse-ntriple-line (line)
   "Parse a single N-Triples line into subject, predicate, object."
@@ -614,11 +735,14 @@ always kept, so it names the node G already has (the behaviour of earlier
 versions). [ ] and ( ) nodes get labels _:anonN and _:listN, with n
 greater than BNODE-COUNTER-START and than every n generated before for G,
 skipping labels the document writes and nodes G has. GRAPH-NAME puts
-every triple of the document into that named graph."
+every triple of the document into that named graph. Imports into one
+graph run one after another (WITH-GRAPH-IMPORT-LOCK), so the blank nodes
+of documents imported by concurrent threads stay apart too."
   (let ((prefixes (make-hash-table :test 'equal))
         (tokens (turtle-tokenize data)))
-    (turtle-parse-tokens g tokens prefixes bnode-counter-start graph-name base-uri
-                         reuse-bnode-labels)))
+    (with-graph-import-lock (g)
+      (turtle-parse-tokens g tokens prefixes bnode-counter-start graph-name base-uri
+                           reuse-bnode-labels))))
 
 (defun turtle-tokenize (data)
   "Tokenize Turtle input into a flat list of tokens.
@@ -868,39 +992,6 @@ named graph every triple of the document goes into (NIL for none).")
 (defvar *turtle-written-bnode-node* nil
   "Bound by TURTLE-PARSE-TOKENS to a function from a blank node label the
 document writes (_:x) to the blank node it names in the target graph.")
-
-(defvar *bnode-high-water* (make-hash-table :test 'eq :weakness :key)
-  "Graph -> hash table from a label kind (\"anon\", \"list\", \"rdfxml\")
-to the last number an importer generated a _:KINDn label with for that
-graph. Accessed with *BNODE-HIGH-WATER-LOCK* held.")
-
-(defvar *bnode-high-water-lock* (bt:make-lock "bnode-high-water"))
-
-(defun reserve-bnode-number (g kind counter)
-  "The number n of the next blank node label _:KINDn an importer generates
-for the graph G: one more than COUNTER or than the last number reserved
-for G and KIND, whichever is higher. It is recorded as the last one, so
-later imports into G start after it instead of probing past every label
-earlier imports generated, and two threads never get the same n. With G
-NIL, (1+ COUNTER)."
-  (if (null g)
-      (1+ counter)
-      (bt:with-lock-held (*bnode-high-water-lock*)
-        (let* ((marks (or (gethash g *bnode-high-water*)
-                          (setf (gethash g *bnode-high-water*)
-                                (make-hash-table :test 'equal))))
-               (n (1+ (max counter (gethash kind marks 0)))))
-          (setf (gethash kind marks) n)))))
-
-(defun graph-has-term-p (g term &optional graph-name)
-  "True when TERM is the subject, predicate or object of a triple of G, the
-name of a named graph of G, or GRAPH-NAME. Uses the indexes of G."
-  (or (equal term graph-name)
-      (get-triples g :subject term)
-      (get-triples g :object term)
-      (get-triples g :predicate term)
-      (and (typep g 'graph)
-           (nth-value 1 (gethash term (graph-graph-index g))))))
 
 (defun turtle-fresh-bnode-label (kind counter)
   "Return a label _:KINDn that *TURTLE-TAKEN-BNODE-LABEL-P* does not
@@ -1748,19 +1839,27 @@ else with a fresh _:bN."
 ;;; N-Quads Import
 ;;; ==========================================================================
 
-(defun import-nquads (g data)
-  "Import N-Quads format (triples with optional graph name)."
-  (with-input-from-string (s data)
-    (loop for line = (read-line s nil nil)
-          while line do
-          (let ((trimmed (string-trim '(#\Space #\Tab #\Return) line)))
-            (when (and (> (length trimmed) 0)
-                       (char/= #\# (char trimmed 0)))
-              (let ((tokens (tokenize-ntriple trimmed)))
-                (when (>= (length tokens) 3)
-                  (if (>= (length tokens) 4)
-                      (add-quad g (first tokens) (second tokens) (third tokens) (fourth tokens))
-                      (add-triple g (first tokens) (second tokens) (third tokens))))))))))
+(defun import-nquads (g data &key reuse-bnode-labels)
+  "Import N-Quads format (triples with optional graph name). Blank node
+labels, also those of graph names, are per document as
+IMPORT-NTRIPLES-STREAM describes; REUSE-BNODE-LABELS true keeps them as
+written."
+  (with-graph-import-lock (g)
+    (let ((term (make-written-bnode-mapper g reuse-bnode-labels)))
+      (with-input-from-string (s data)
+        (loop for line = (read-line s nil nil)
+              while line do
+              (let ((trimmed (string-trim '(#\Space #\Tab #\Return) line)))
+                (when (and (> (length trimmed) 0)
+                           (char/= #\# (char trimmed 0)))
+                  (let ((tokens (tokenize-ntriple trimmed)))
+                    (when (>= (length tokens) 3)
+                      (let ((subj (funcall term (first tokens)))
+                            (obj (funcall term (third tokens))))
+                        (if (>= (length tokens) 4)
+                            (add-quad g subj (second tokens) obj
+                                      (funcall term (fourth tokens)))
+                            (add-triple g subj (second tokens) obj))))))))))))
 
 
 ;;; ==========================================================================

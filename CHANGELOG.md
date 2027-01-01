@@ -134,20 +134,40 @@ starts from 2026-12-29; changes before that are only in the git history
 
 ### Changed
 
-- **`import-turtle` and `import-rdf-xml` give each document its own
-  blank nodes.** A blank node label written in the document (`_:x` in
-  Turtle, `rdf:nodeID="x"` in RDF/XML) was always stored as written, so
+- **The importers give each document its own blank nodes.** A blank
+  node label written in the document (`_:x` in Turtle, N-Triples and
+  N-Quads, `rdf:nodeID="x"` in RDF/XML) was always stored as written, so
   the same label in two imports into one graph named one node and the
   two documents' triples about it were merged. RDF gives every document
   its own blank nodes. Now a written label is kept as written when the
   graph does not have a node with that label yet, as before; when the
   graph already has one, the label names a fresh node (`_:anonN` in
-  Turtle, `_:rdfxmlN` in RDF/XML) throughout that document. Loading one
+  Turtle, N-Triples and N-Quads, `_:rdfxmlN` in RDF/XML) throughout that
+  document. This applies to `import-turtle`, `import-rdf-xml`,
+  `import-ntriples`, `import-ntriples-file`, `import-nquads`,
+  `stream-import-ntriples` and `stream-import-nquads`; the streaming
+  functions keep one label mapping for the whole file. Loading one
   document into a new graph gives the same labels as before. Code that
   imports several documents which are meant to share blank nodes by
-  label can pass the new keyword `:reuse-bnode-labels t` to either
-  function to get the old behaviour. `import-ntriples` and
-  `import-nquads` keep labels as written, as before.
+  label can pass the new keyword `:reuse-bnode-labels t` to any of these
+  functions to get the old behaviour. This includes code that splits one
+  document into chunks and imports them one after another:
+  `(import-turtle g "<s> <p> _:n .")` followed by
+  `(import-turtle g "_:n <q> 1 .")` now gives two blank nodes (`_:n` and
+  `_:anon1`) unless the second call passes `:reuse-bnode-labels t`. As a
+  result, `docker-entrypoint.lisp`, which loads every `/data/*.ttl` and
+  `/data/*.nt` file into one graph, no longer merges blank nodes of
+  separate files that use the same label.
+
+- **Imports into one graph run one after another.** Every importer
+  above holds a lock of the target graph for the whole import, so the
+  documents that concurrent threads import into one graph keep their
+  blank nodes apart. Before, two threads could both find a label new to
+  the graph and merge their nodes. Threads importing into one graph now
+  wait for each other; imports into different graphs still run in
+  parallel, and `add-triple` does not take this lock. `import-ntriples`
+  and `import-ntriples-file`, which add triples without the graph's
+  lock, are no longer run at the same time on one graph by two threads.
 
 - **`export-turtle` output looks different.** The output is now
   deterministic: `@prefix` lines are sorted and only the prefixes the
@@ -163,8 +183,15 @@ starts from 2026-12-29; changes before that are only in the git history
   or `mailto:a@example.org`, is now written as an IRI (`<urn:x:y>`)
   instead of as a string literal; a bare string without a scheme, such as
   `"Alice"`, or with such a character, such as `"ID:<1>"` or
-  `"C:\\temp"`, is still written as a string literal, and a string
-  starting with `_:` is a blank node. A bare double float is now
+  `"C:\\temp"`, is written as a string literal, and a string starting
+  with `_:` is a blank node. This changes the kind of some terms on a
+  Turtle round trip: earlier versions wrote every string with `://` as
+  an IRI, also with such a character, so `http://example.org/a|b` and
+  `http://example.org/{x}` were written as `ex:a|b` and `ex:{x}` and read
+  back as IRIs. They are not valid IRIs; they are now written as string
+  literals and read back as `xsd:string` literals, while
+  `export-ntriples` still writes them as IRIs with the characters
+  escaped (`<http://example.org/a\u007Cb>`). A bare double float is now
   an `xsd:double` in both `export-turtle` and `export-ntriples` (it was
   an `xsd:decimal` in N-Triples), the datatype SPARQL `DATATYPE` gives
   it.
@@ -468,8 +495,10 @@ starts from 2026-12-29; changes before that are only in the git history
   graph already has as a node or graph name, and its number is greater
   than every number generated before for the graph, so numbering
   continues across imports into one graph and an import does not probe
-  past the labels of earlier imports.
-  For the first import into a graph and without such a clash the
+  past the labels of earlier imports. `clear-graph` (and so a transaction
+  rollback and SPARQL `CLEAR`) starts the numbering again.
+  For the first import into a graph (or the first after `clear-graph`)
+  and without such a clash the
   generated labels are the same as before, and `:bnode-counter-start`
   still sets the first number. Importing the same document with `[ ]` or
   `( )` twice into one graph now adds its blank nodes twice, as merging

@@ -46,7 +46,8 @@ Import RDF/XML data from a string (parsed with cxml-stp). A plain literal is sto
 Blank nodes:
 
 - `rdf:nodeID="x"` names the blank node `_:x` throughout the document. When the graph already has a node `_:x` (from an earlier import, say), the document's `x` names a fresh `_:rdfxmlN` instead, as the blank nodes of two documents are different nodes. With `:reuse-bnode-labels t` it is always `_:x`, the node the graph may already have.
-- A node element without `rdf:about` or `rdf:nodeID`, and the object of a property element with `rdf:parseType="Resource"`, is a new blank node `_:rdfxmlN`. A node element nested in a property element is one node: the property's object and the subject of its own properties and type. The numbers count per graph and skip labels the document writes with `rdf:nodeID` and nodes the graph already has.
+- A node element without `rdf:about` or `rdf:nodeID`, and the object of a property element with `rdf:parseType="Resource"`, is a new blank node `_:rdfxmlN`. A node element nested in a property element is one node: the property's object and the subject of its own properties and type. The numbers count per graph (`clear-graph` starts them again) and skip labels the document writes with `rdf:nodeID` and nodes the graph already has.
+- Imports into one graph run one after another, as for [`import-ntriples`](import-export.md#import-ntriples), so the documents that concurrent threads import into one graph keep their blank nodes apart.
 
 ## `import-json-ld`
 

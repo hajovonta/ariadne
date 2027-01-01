@@ -705,7 +705,7 @@ Supported features:
 - URI references (`<http://...>`)
 - Typed literals (`"30"^^<xsd:integer>` → an `rdf-literal` with the CL integer 30 as value; a non-canonical lexical form such as `"030"` is kept, see [api/import-export.md](api/import-export.md))
 - Language-tagged strings (`"Alice"@en`)
-- Blank nodes (`_:b1`)
+- Blank nodes (`_:b1`); a label names a node of its own per document, see [api/import-export.md](api/import-export.md#import-ntriples)
 
 ### Turtle
 
@@ -1186,7 +1186,7 @@ Interactive browser-based graph viewer at `http://localhost:8080/`.
 
 ## 19. Thread Safety
 
-All graph mutations (`add-triple`, `remove-triple`) are protected by a lock. Multiple threads can safely read and write to the same graph concurrently.
+All graph mutations (`add-triple`, `remove-triple`) are protected by a lock. Multiple threads can safely read and write to the same graph concurrently. The importers (`import-turtle`, `import-ntriples`, `import-nquads`, `import-rdf-xml` and the streaming imports) also hold an import lock of the graph for the whole import, so imports into one graph run one after another and their documents keep their blank nodes apart.
 
 ```lisp
 ;; Safe concurrent writes from multiple threads

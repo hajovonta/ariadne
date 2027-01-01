@@ -9,10 +9,14 @@ Functions for reading and writing RDF serialization formats.
 ## import-ntriples
 
 ```lisp
-(import-ntriples g string) → integer
+(import-ntriples g string &key reuse-bnode-labels) → integer
 ```
 
 Import N-Triples from a string. Returns the number of triples imported. Supports URIs, typed literals, language-tagged strings, and blank nodes.
+
+Blank nodes: a label the document writes (`_:b0`) names one node throughout the document. The blank nodes of two documents are different nodes, as RDF defines: when G does not have a node `_:b0` yet, the label is kept as written; when G already has one (from an earlier import, say), the document's `_:b0` names a fresh `_:anonN` instead, one that is not a label the document wrote before and not a node of G. So importing two N-Triples dumps that both use `_:b0` into one graph gives two blank nodes, `_:b0` and `_:anon1`. With `:reuse-bnode-labels t` a written label is always kept, so it names the node G already has (the behaviour of earlier versions, for documents that are meant to share nodes, such as one document imported in chunks). `import-ntriples-file`, `import-nquads`, `stream-import-ntriples` and `stream-import-nquads` follow the same rule, with one mapping for the whole string or file.
+
+Imports into one graph run one after another: every importer (`import-ntriples`, `import-ntriples-file`, `import-nquads`, the `stream-import-` functions, `import-turtle` and `import-rdf-xml`) holds an import lock of the graph for the whole import, so the documents that concurrent threads import into one graph keep their blank nodes apart. Imports into different graphs run in parallel, and `add-triple` does not take the import lock.
 
 ```lisp
 (import-ntriples g
@@ -43,10 +47,10 @@ A literal is an interned `rdf-literal` with a value, a datatype and a language t
 ## import-ntriples-file
 
 ```lisp
-(import-ntriples-file g path) → integer
+(import-ntriples-file g path &key reuse-bnode-labels) → integer
 ```
 
-Import N-Triples from a file path.
+Import N-Triples from a file path, reading it line by line. Blank node labels are per file as for [`import-ntriples`](#import-ntriples).
 
 ```lisp
 (import-ntriples-file g #p"/data/dbpedia-cities.nt")
@@ -91,7 +95,8 @@ With `:graph-name` every triple of the document goes into that named graph, incl
 Blank nodes are strings starting with `_:`:
 
 - A blank node label written in the document (`_:x`) names one node throughout the document. The blank nodes of two documents are different nodes, as RDF defines: when G does not have a node `_:x` yet, the label is kept as written; when G already has one (from an earlier import, say), the document's `_:x` names a fresh `_:anonN` instead. So importing `_:x ex:p 1 .` and then `_:x ex:p 2 .` into one graph gives two blank nodes, `_:x` and `_:anon1`. With `:reuse-bnode-labels t` a written label is always kept, so it names the node G already has (the behaviour of earlier versions, for documents that are meant to share nodes).
-- A `[ ... ]` node gets a generated label `_:anonN` and each node of a `( ... )` collection a label `_:listN`. For the first import into a graph the first number is `:bnode-counter-start` plus one (the default 0 gives `_:anon1` or `_:list1`, `:bnode-counter-start 10` gives `_:anon11`), and each further generated label takes the next number. Numbering continues across imports into the same graph: each number is also greater than every number import-turtle generated for G before (per kind, `anon` or `list`), so an import does not have to probe past the labels earlier imports made. A generated label never equals a label written anywhere in the same document, a blank node already in G (as subject, predicate, object or named graph) or the `:graph-name`; such a number is skipped. So two imports into one graph that both use `[ ]` get two blank nodes (`_:anon1` and `_:anon2`), and the labels of the first import into a graph are the same as in earlier versions.
+- A `[ ... ]` node gets a generated label `_:anonN` and each node of a `( ... )` collection a label `_:listN`. For the first import into a graph the first number is `:bnode-counter-start` plus one (the default 0 gives `_:anon1` or `_:list1`, `:bnode-counter-start 10` gives `_:anon11`), and each further generated label takes the next number. Numbering continues across imports into the same graph: each number is also greater than every number import-turtle generated for G before (per kind, `anon` or `list`), so an import does not have to probe past the labels earlier imports made. A generated label never equals a label written anywhere in the same document, a blank node already in G (as subject, predicate, object or named graph) or the `:graph-name`; such a number is skipped. So two imports into one graph that both use `[ ]` get two blank nodes (`_:anon1` and `_:anon2`). `clear-graph` (and so a transaction rollback and SPARQL `CLEAR`) starts the numbering of G again, so the labels of the first import into a graph, or the first after `clear-graph`, are the same as in earlier versions.
+- Imports into one graph run one after another (see [`import-ntriples`](#import-ntriples)), so the documents that concurrent threads import into one graph keep their blank nodes apart.
 
 ```lisp
 (import-turtle g
@@ -155,10 +160,10 @@ ex:alice a foaf:Person ;
 ## import-nquads
 
 ```lisp
-(import-nquads g string) → integer
+(import-nquads g string &key reuse-bnode-labels) → integer
 ```
 
-Import N-Quads from a string. Like N-Triples but with an optional fourth element specifying the graph name.
+Import N-Quads from a string. Like N-Triples but with an optional fourth element specifying the graph name. Blank node labels, also those of graph names, are per document as for [`import-ntriples`](#import-ntriples).
 
 ```lisp
 (import-nquads g
@@ -191,10 +196,10 @@ Export all triples as N-Quads format. Triples with graph names include the fourt
 ## stream-import-ntriples
 
 ```lisp
-(stream-import-ntriples g path) → integer
+(stream-import-ntriples g path &key reuse-bnode-labels) → integer
 ```
 
-Stream N-Triples from a file line by line. Memory-efficient for large files that don't fit as strings.
+Stream N-Triples from a file line by line. Memory-efficient for large files that don't fit as strings: besides the graph, it keeps only a table of the blank node labels the file writes. Blank node labels are per file as for [`import-ntriples`](#import-ntriples), with one mapping for the whole file.
 
 ```lisp
 (stream-import-ntriples g #p"/data/large-dataset.nt")
@@ -206,7 +211,7 @@ Stream N-Triples from a file line by line. Memory-efficient for large files that
 ## stream-import-nquads
 
 ```lisp
-(stream-import-nquads g path) → integer
+(stream-import-nquads g path &key reuse-bnode-labels) → integer
 ```
 
 Stream N-Quads from a file line by line. Preserves graph names. Tested at 3.6M triples (drugbank, 34 seconds).
